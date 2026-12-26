@@ -76,7 +76,7 @@ internal class NxmRecoveryLedger(context: Context, private val state: MutableSta
         val row = rows.singleOrNull { it.modId == modId && it.fileId == fileId } ?: return
         // Only these explicit refusals can be known not to allocate a native job.
         val refused = admission != null && admission.reason in setOf("STORAGE_UNAVAILABLE", "INVALID_IDENTITY",
-            "ALREADY_ACTIVE", "PAUSED", "VERIFY_REQUIRED", "REVIEW_PENDING", "QUEUE_FULL")
+            "ALREADY_ACTIVE", "PAUSED", "VERIFY_REQUIRED", "REVIEW_PENDING", "QUEUE_FULL", "AUTH_EXPIRED")
         val next = runCatching { NxmRecoveryPolicy.complete(row, native.list(), refused) }
             .getOrElse { row.copy(phase = Phase.VERIFY_REQUIRED) }
         persist(rows.map { if (it == row) next else it })

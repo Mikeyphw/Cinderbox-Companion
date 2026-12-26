@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from cbnx06_persistent_debug_signing import EXPECTED_CERT
 
 APP = "com.sdvsync"
 BROWSERS = ("io.github.forkmaintainers.iceraven", "org.mozilla.firefox",
@@ -168,12 +169,45 @@ def qualify(before, after):
             "device": after["device"], "proof": proof, "installationQualified": False}
 
 
+def hosted_artifact(directory, source):
+    """Cross-check the retrieved hosted APK and both existing CI attestations."""
+    def read_record(name):
+        path = directory / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536,
+                "missing or unsafe artifact attestation")
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json)
+    apk = directory / "app-debug.apk"
+    require(apk.is_file() and not apk.is_symlink() and 0 < apk.stat().st_size <= 1024**3,
+            "missing or unsafe debug APK")
+    digest = hashlib.sha256()
+    with apk.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    build = read_record("SOURCE_ATTESTATION.json")
+    signer = read_record("SIGNER_ATTESTATION.json")
+    require(build.get("schema") == "cbnx06-hosted-debug-apk-v1" and
+            signer.get("schema") == "cbnx06-persistent-debug-signer-v1", "wrong artifact schema")
+    for record in (build, signer):
+        require(record.get("source_sha") == source and record.get("apk_sha256") == actual
+                and record.get("release_qualified") is False, "artifact binding mismatch")
+    require(all(build.get(flag) is False for flag in (
+        "physical_arm64_qualified", "live_firefox_qualified", "live_nexus_qualified")) and
+        signer.get("application_id") == APP and signer.get("signing_config") == "ciDebug" and
+        signer.get("certificate_sha256") == EXPECTED_CERT and
+        signer.get("matches_observed_installed_signer") is True and
+        signer.get("installed_apk_bytes_verified_equal") is False and
+        signer.get("physical_qualified") is False, "signer or qualification attestation mismatch")
+    return actual
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=("before", "after"))
     p.add_argument("--serial", required=True)
     p.add_argument("--source", required=True, help="source SHA from hosted artifact metadata")
-    p.add_argument("--apk-sha256", required=True, help="SHA-256 of the installed hosted debug APK")
+    p.add_argument("--apk-sha256", help="SHA-256 of the installed hosted debug APK")
+    p.add_argument("--artifact-dir", type=Path, help="extracted certificate-pinned hosted APK and attestations")
     p.add_argument("--browser", choices=BROWSERS, required=True)
     p.add_argument("--target", action="append", required=True, help="mod:file; repeat for 2–8 files")
     p.add_argument("--baseline", type=Path, required=True)
@@ -181,8 +215,13 @@ def main():
                    help="I use the supplied v2.6.0 script with legacy extension disabled and no manual NXM injection")
     args = p.parse_args()
     try:
-        require(re.fullmatch(r"[a-f0-9]{40}", args.source) and
-                re.fullmatch(r"[a-f0-9]{64}", args.apk_sha256), "invalid source/APK hash")
+        require(re.fullmatch(r"[a-f0-9]{40}", args.source), "invalid source hash")
+        if args.artifact_dir is not None:
+            digest = hosted_artifact(args.artifact_dir, args.source)
+            require(args.apk_sha256 is None or args.apk_sha256 == digest, "explicit APK hash mismatch")
+            args.apk_sha256 = digest
+        require(args.apk_sha256 is not None and re.fullmatch(r"[a-f0-9]{64}", args.apk_sha256),
+                "invalid or missing APK hash")
         current = snapshot(args)
         if args.mode == "before":
             fd = os.open(args.baseline, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

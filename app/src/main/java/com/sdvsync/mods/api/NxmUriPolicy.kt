@@ -7,7 +7,9 @@ import java.util.Locale
 
 /** Strictly validates externally supplied NXM links before any API or filesystem operation. */
 object NxmUriPolicy {
-    data class Request(val modId: String, val fileId: String, val key: String, val expires: String)
+    data class Request(val modId: String, val fileId: String, val key: String, val expires: String) {
+        override fun toString() = "NXM request(modId=$modId, fileId=$fileId, authorization=redacted)"
+    }
 
     private val pathPattern = Regex("/mods/([1-9][0-9]{0,11})/files/([1-9][0-9]{0,11})")
     private val keyPattern = Regex("[A-Za-z0-9._~+/=-]{1,512}")

@@ -54,8 +54,8 @@ import com.sdvsync.mods.ModDownloadManager
 import com.sdvsync.mods.api.NexusModSource
 import com.sdvsync.mods.api.NxmUriPolicy
 import com.sdvsync.mods.api.NxmAdmissionQueue
+import com.sdvsync.mods.api.NxmAdmissionDrain
 import com.sdvsync.mods.api.NxmRecoveryLedger
-import com.sdvsync.mods.ModDownloadAdmission
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.SupervisorJob
@@ -300,42 +300,25 @@ internal object NxmAdmissionRuntime {
     }
 
     private suspend fun drain(nexusSource: NexusModSource, downloadManager: ModDownloadManager) {
-        while (true) {
-            val parsed = queue.next() ?: return
-            var message = "Resolution failed; request a fresh Nexus link."
-            var receipt: ModDownloadAdmission? = null
-            try {
-                if (parsed.expires.toLongOrNull()?.let { it > System.currentTimeMillis() / 1000L } != true) {
-                    Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_EXPIRED")
-                    message = "Authorization expired while waiting; request a fresh Nexus link."
-                    continue
-                }
-                Log.i(NXM_DIAG_TAG, "NXM_URL_RESOLUTION_STARTED")
+        NxmAdmissionDrain(
+            queue = queue,
+            resolve = { parsed ->
                 val url = nexusSource.getDownloadUrl(parsed.modId, parsed.fileId, parsed.key, parsed.expires)
                 val modName = try {
                     nexusSource.getModDetails(parsed.modId).name
                 } catch (_: Exception) {
                     "Mod #${parsed.modId}"
                 }
-                val jobId = ledger?.prepareDispatch(parsed.modId, parsed.fileId)
-                if (jobId == null) {
-                    message = "Cannot persist request dispatch; native download was not started."
-                    continue
-                }
-                Log.i(NXM_DIAG_TAG, "NXM_DOWNLOAD_MANAGER_REQUESTED")
-                val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)
-                receipt = admission
-                message = admission.userMessage
-                Log.i(NXM_DIAG_TAG, "NXM_MANAGER_RETURNED_NOT_STAGED_PROOF")
-            } catch (_: Exception) {
-                // Never log exception text or a credential-bearing URL.
-                Log.i(NXM_DIAG_TAG, "NXM_RESOLUTION_OR_DOWNLOAD_FAILURE")
-            } finally {
-                ledger?.complete(parsed.modId, parsed.fileId, receipt)
-                queue.finish(parsed, message)
-                Log.i(NXM_DIAG_TAG, "NXM_INFLIGHT_RELEASED")
-            }
-        }
+                NxmAdmissionDrain.Resolved(url, modName)
+            },
+            prepareDispatch = { parsed -> ledger?.prepareDispatch(parsed.modId, parsed.fileId) },
+            dispatch = { parsed, resolved, jobId ->
+                val (url, modName) = resolved
+                downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)
+            },
+            complete = { parsed, receipt -> ledger?.complete(parsed.modId, parsed.fileId, receipt) },
+            event = { event -> Log.i(NXM_DIAG_TAG, event.name) }
+        ).drain()
     }
 }
 

@@ -2,6 +2,9 @@ name: CB-NX06 Physical Acceptance Evidence Contract and Debug APK
 on:
   pull_request:
     paths:
+      - 'scripts/devtool/cbus04_physical_acceptance.py'
+      - 'scripts/devtool/test_cbus04_physical_acceptance.py'
+      - 'docs/CBUS01_USERSCRIPT_INTEROP.md'
       - 'scripts/devtool/cbnx06_physical_acceptance.py'
       - 'scripts/devtool/cbnx06_physical_acceptance_tests.py'
       - 'scripts/devtool/cbnx06_source_gate.py'
