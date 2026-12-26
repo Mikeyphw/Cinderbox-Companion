@@ -2,6 +2,8 @@ package com.sdvsync.mods
 
 import android.content.Context
 import com.sdvsync.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +28,14 @@ internal object NexusPairingBridge {
     private const val CODE_MS = 2 * 60_000L
     private const val CHALLENGE_MS = 60_000L
     private val guard = Any()
+    private val legacyOptIn = MutableStateFlow(false)
+    val legacyEnabled = legacyOptIn.asStateFlow()
+
+    /** Process-only fallback; disabling closes the listener and revokes all capabilities. */
+    fun setLegacyOptIn(enabled: Boolean) = synchronized(guard) {
+        if (!enabled) stopLocked()
+        legacyOptIn.value = enabled
+    }
     private val random = SecureRandom()
     private var listener: ServerSocket? = null
     private var token: String? = null
@@ -82,6 +92,7 @@ internal object NexusPairingBridge {
     }
 
     fun start(context: Context): Snapshot = synchronized(guard) {
+        check(BuildConfig.CBNX_LAB || legacyOptIn.value) { "Legacy pairing is disabled" }
         stopLocked()
         check(NexusPairingInbox.initializeForLocalPairing(context)) { "Inbox unavailable" }
         activePrivateReviewRoot.set(context.applicationContext.filesDir)

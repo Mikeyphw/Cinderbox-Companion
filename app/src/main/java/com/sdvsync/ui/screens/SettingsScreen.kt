@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.sdvsync.BuildConfig
+import com.sdvsync.mods.NexusPairingBridge
 import com.sdvsync.R
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
@@ -506,15 +507,24 @@ fun SettingsScreen(
                     Text("Cinderbox accepts consecutive browser requests into a bounded session queue. Check Browser requests and Downloads for each file; browser 'started' is not proof of native admission or installation.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Custom extension pairing below is legacy and is not required for standard NXM links. Disable the legacy extension during userscript testing to avoid duplicate handling.",
+                    Text("Custom extension pairing is not required for standard NXM links. Disable or remove the legacy extension in Firefox to avoid duplicate handling.",
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
             SettingsSectionGap()
 
-            // CB-NX03A: legacy optional, short-lived, read-only Firefox pairing.
-            NexusPairingPanel()
-            SettingsSectionGap()
+            // US05: historical pairing remains an explicit, process-only fallback until physical qualification.
+            val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
+            if (!BuildConfig.CBNX_LAB) {
+                OutlinedButton(onClick = { NexusPairingBridge.setLegacyOptIn(!legacyEnabled) },
+                    modifier = Modifier.testTag("cbus05.legacy.toggle")) {
+                    Text(if (legacyEnabled) "Disable legacy Firefox pairing" else "Enable temporary legacy pairing")
+                }
+            }
+            if (BuildConfig.CBNX_LAB || legacyEnabled) {
+                NexusPairingPanel()
+                SettingsSectionGap()
+            }
 
             // Mods - Nexus API Key
             NexusApiKeySection(

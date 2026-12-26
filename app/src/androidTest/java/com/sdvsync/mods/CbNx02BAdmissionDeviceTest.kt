@@ -1,6 +1,9 @@
 package com.sdvsync.mods
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.sdvsync.mods.api.NxmUriPolicy
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -58,7 +61,14 @@ class CbNx02BAdmissionDeviceTest {
         // US03: use isolated preferences and the real journal, with no network or service start.
         val state = MutableStateFlow(NxmRecoveryLedger.Snapshot())
         val ledger = NxmRecoveryLedger(context, state)
-        assertTrue(ledger.begin("50535", "190561"))
+        // Android's standard external VIEW shape, with synthetic authorization only.
+        val now = System.currentTimeMillis() / 1000
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
+            "nxm://stardewvalley/mods/50535/files/190561?key=a%2Bb%2Fc%3D&expires=${now + 120}&user_id=42"))
+        val parsed = requireNotNull(NxmUriPolicy.parse(intent.data.toString(), now))
+        assertEquals("a+b/c=", parsed.key)
+        assertEquals("190561", parsed.fileId)
+        assertTrue(ledger.begin(parsed.modId, parsed.fileId))
         val requestedId = ledger.prepareDispatch("50535", "190561")!!
         val journal = ModDownloadJournal(context)
         val next = journal.admit("Another exact file", "nexus", "50535", "190561", requestedId)
@@ -67,7 +77,10 @@ class CbNx02BAdmissionDeviceTest {
         assertEquals("190561", journal.list().first { it.id == next.jobId }.fileId)
         assertFalse(journal.admit("Collision", "nexus", "50535", "190562", requestedId).accepted)
         assertFalse(journal.admit("Invalid id", "nexus", "50535", "190562", "bad-id").accepted)
-        assertTrue(ledger.begin("50535", "190563"))
+        val second = Intent(Intent.ACTION_VIEW, Uri.parse(
+            "nxm://stardewvalley/mods/50535/files/190563?key=other&expires=${now + 120}&user_id=42"))
+        val secondParsed = requireNotNull(NxmUriPolicy.parse(second.data.toString(), now))
+        assertTrue(ledger.begin(secondParsed.modId, secondParsed.fileId))
         // Simulate process restart without a completion write for the dispatched request.
         journal.markInterrupted()
         val recovered = MutableStateFlow(NxmRecoveryLedger.Snapshot())

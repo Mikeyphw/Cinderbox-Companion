@@ -8,14 +8,20 @@ import org.junit.Test
 class CbNx01HandoffTest {
     @Test fun selectedModAndFileRemainInBrowserHandoff() {
         assertEquals(
-            "https://www.nexusmods.com/stardewvalley/mods/123?tab=files&cinderbox_file=456&cinderbox_mode=nxm&cinderbox_request=sample-request-0001&file_id=456&nmm=1",
-            NexusBrowserHandoff.createUrl("123", "456", "sample-request-0001")
+            "https://www.nexusmods.com/stardewvalley/mods/123?tab=files&file_id=456&nmm=1",
+            NexusBrowserHandoff.createUrl("123", "456")
         )
         for (bad in listOf("", "0", "-1", "1/2", "3?tab=posts", "9999999999999")) {
             assertNull(NexusBrowserHandoff.createUrl(bad, "456"))
             assertNull(NexusBrowserHandoff.createUrl("123", bad))
         }
-        assertNull(NexusBrowserHandoff.createUrl("123", "456", "bad&switch=1"))
+        val url = requireNotNull(NexusBrowserHandoff.createUrl("123", "456"))
+        assertEquals(true, NexusBrowserHandoff.isCanonical(url))
+        for (bad in listOf(url + "&file_id=999", url + "#fragment", url + "&cinderbox_mode=nxm",
+            url.replace("www.nexusmods.com", "www.nexusmods.com.evil.example"),
+            url.replace("https://", "https://user@"), url.replace("123?", "0123?"))) {
+            assertEquals(bad, false, NexusBrowserHandoff.isCanonical(bad))
+        }
     }
 
     @Test fun onlyValidNxmMayStartDownload() {

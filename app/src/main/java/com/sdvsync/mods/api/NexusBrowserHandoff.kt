@@ -1,16 +1,15 @@
 package com.sdvsync.mods.api
 
-import java.util.UUID
-
-/** Cinderbox-owned bridge parameters; Nexus Mods does not interpret these values. */
+/** Standard Nexus exact-file page; no extension-specific parameters or credentials. */
 object NexusBrowserHandoff {
     private val positiveId = Regex("[1-9][0-9]{0,11}")
-    private val safeRequestId = Regex("[A-Za-z0-9-]{8,64}")
+    private val canonical = Regex("https://www\\.nexusmods\\.com/stardewvalley/mods/([1-9][0-9]{0,11})[?]tab=files&file_id=([1-9][0-9]{0,11})&nmm=1")
 
-    fun createUrl(modId: String, fileId: String, requestId: String = UUID.randomUUID().toString()): String? {
-        if (!positiveId.matches(modId) || !positiveId.matches(fileId) ||
-            !safeRequestId.matches(requestId)) return null
+    fun createUrl(modId: String, fileId: String): String? {
+        if (!positiveId.matches(modId) || !positiveId.matches(fileId)) return null
         return "https://www.nexusmods.com/stardewvalley/mods/$modId" +
-            "?tab=files&cinderbox_file=$fileId&cinderbox_mode=nxm&cinderbox_request=$requestId&file_id=$fileId&nmm=1"
+            "?tab=files&file_id=$fileId&nmm=1"
     }
+
+    fun isCanonical(url: String): Boolean = canonical.matches(url)
 }

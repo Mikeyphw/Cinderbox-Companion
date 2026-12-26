@@ -16,11 +16,9 @@ object NexusBrowserLauncher {
     )
 
     fun open(context: Context, url: String) {
-        // Only our HTTPS, exact-file bridge URLs may use this launcher.
+        // Reject extension parameters, fragments, credentials, duplicate keys and foreign hosts.
+        if (!NexusBrowserHandoff.isCanonical(url)) return
         val uri = Uri.parse(url)
-        if (uri.scheme != "https" || uri.host != "www.nexusmods.com" ||
-            uri.getQueryParameter("cinderbox_mode") != "nxm" ||
-            uri.getQueryParameter("cinderbox_file").isNullOrBlank()) return
         for (packageName in compatibleBrowserPackages) {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {

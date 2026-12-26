@@ -51,9 +51,11 @@ fun ModDownloadsScreen(
     selectedJobId: String? = null
 ) {
     val context = LocalContext.current
+    val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
+    val showLegacy = BuildConfig.CBNX_LAB || legacyEnabled
     var companionState by remember { mutableStateOf(NexusPairingBridge.snapshot()) }
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(showLegacy) {
+        while (showLegacy) {
             companionState = NexusPairingBridge.snapshot()
             delay(2000L)
         }
@@ -314,7 +316,7 @@ fun ModDownloadsScreen(
                 }
             }
         }
-        Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+        if (showLegacy) Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
             shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
                 .testTag("cbnx05b.downloads.companion")) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
