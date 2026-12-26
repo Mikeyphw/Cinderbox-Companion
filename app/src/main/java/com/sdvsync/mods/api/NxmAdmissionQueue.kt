@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Bounded FIFO with exact-file identity; credentials are never in the observable snapshot. */
 internal class NxmAdmissionQueue(private val capacity: Int = 32) {
     init { require(capacity in 1..128) }
-    enum class Offer { START_WORKER, QUEUED, DUPLICATE, FULL }
+    enum class Offer { START_WORKER, QUEUED, DUPLICATE, FULL, TRACKING_REFUSED }
     data class Identity(val modId: String, val fileId: String)
     data class Outcome(val identity: Identity, val message: String)
     data class Snapshot(val waiting: List<Identity> = emptyList(),
@@ -21,7 +21,7 @@ internal class NxmAdmissionQueue(private val capacity: Int = 32) {
 
     private fun identity(request: NxmUriPolicy.Request) = Identity(request.modId, request.fileId)
 
-    @Synchronized fun offer(request: NxmUriPolicy.Request): Offer {
+    @Synchronized fun offer(request: NxmUriPolicy.Request, beforeEnqueue: () -> Boolean = { true }): Offer {
         val id = identity(request)
         if (active?.let(::identity) == id || pending.any { identity(it) == id }) {
             record(id, "Duplicate: already awaiting admission.")
@@ -32,6 +32,11 @@ internal class NxmAdmissionQueue(private val capacity: Int = 32) {
             record(id, "Admission queue full; retry this file.")
             publish()
             return Offer.FULL
+        }
+        if (!beforeEnqueue()) {
+            record(id, "Request tracking unavailable or requires attention.")
+            publish()
+            return Offer.TRACKING_REFUSED
         }
         pending.addLast(request)
         val result = if (running) Offer.QUEUED else {

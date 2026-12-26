@@ -45,7 +45,7 @@ assert not re.search(r'\.put\("(?:url|nxm|key|expires|token|cookie|downloadUrl)"
 assert not re.search(r'setProperty\("(?:url|nxm|key|expires|token|cookie|downloadUrl)"', review)
 require('app/src/main/java/com/sdvsync/MainActivity.kt', [
     'ModDownloadsScreen(', 'SnackbarHost(hostState = snackbar',
-    'startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)',
+    'startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)',
     'cinderbox_open_downloads', 'highlightedDownloadJobId'])
 require('app/src/main/java/com/sdvsync/ui/viewmodels/ModDetailViewModel.kt', [
     'downloadManager.startDownload(url, modName, modId, source, fileId)'])
@@ -173,7 +173,7 @@ assert 'source.equals("nexus", ignoreCase = true) && source != "nexus"' in ledge
 
 # Nexus NXM and manual-review paths must surface refused admissions and preserve receipts.
 require('app/src/main/java/com/sdvsync/MainActivity.kt', [
-    'val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)',
+    'val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)',
     'message = admission.userMessage', 'queue.finish(parsed, message)'])
 require('app/src/main/java/com/sdvsync/ui/viewmodels/ModDetailViewModel.kt', [
     'if (!admission.accepted)', 'error = admission.userMessage'])

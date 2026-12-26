@@ -59,8 +59,10 @@ def mutate_negative_tests(manager, ledger, service, runner):
         method=s[s.index('fun admit('):s.index('fun create(')]
         return 'synchronized(lock)' in method and method.index('val duplicate = rows.firstOrNull') < method.index('write(rows)')
     assert atomic_check(ledger)
-    assert not atomic_check(ledger.replace('fun admit(name: String, source: String, modId: String, fileId: String): ModDownloadAdmission = synchronized(lock) {',
-        'fun admit(name: String, source: String, modId: String, fileId: String): ModDownloadAdmission = run {'))
+    start, end = ledger.index('fun admit('), ledger.index('fun create(')
+    method = ledger[start:end]
+    assert 'synchronized(lock)' in method
+    assert not atomic_check(ledger[:start] + method.replace('synchronized(lock)', 'run', 1) + ledger[end:])
     states=ledger[ledger.index('private val protectedStatuses'):ledger.index('private val known')]
     for token in ('"PAUSED"','"VERIFY_REQUIRED"','"REVIEW_REQUIRED"','"BLOCKED"'):
         assert token in states

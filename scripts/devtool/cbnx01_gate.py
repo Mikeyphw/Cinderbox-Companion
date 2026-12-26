@@ -15,7 +15,7 @@ required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt',
                 ['cinderbox_file=$fileId', 'cinderbox_mode=nxm', 'cinderbox_request=$requestId'])
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
                 ['NxmUriPolicy.parse(uri.toString())', 'NxmAdmissionRuntime.submit(parsed, nexusSource, downloadManager)',
-                 'queue.next()', 'queue.finish(parsed, message)', 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)'])
+                 'queue.next()', 'queue.finish(parsed, message)', 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ApprovedModDetailScreen.kt',
                 ['cbnx01.browser-handoff', 'NexusBrowserHandoff.createUrl(mod.modId, file.fileId)',
                  'NexusBrowserLauncher.open(context, url)',
@@ -79,3 +79,21 @@ required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt',
                 ['cbus02.downloads.admission', 'NxmAdmissionRuntime.state.collectAsState()'])
 print('CBUS02_BOUNDED_ADMISSION_SOURCE_PASS')
+
+# US03: credential-free durable intent record precedes dispatch, exact native ID correlation.
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmRecoveryLedger.kt',
+                ['put("id", row.id).put("modId", row.modId)', 'put("fileId", row.fileId).put("phase", row.phase.name)',
+                 '.commit()', 'NxmRecoveryPolicy.reconcile(rows, native.list())', 'Phase.DISPATCHING'])
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmRecoveryPolicy.kt',
+                ['it.id == row.id', 'it.source == "nexus"', 'it.modId == row.modId', 'it.fileId == row.fileId',
+                 'Phase.VERIFY_REQUIRED', 'Phase.REAUTH_REQUIRED'])
+required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
+                ['queue.offer(parsed) { ledger?.begin(parsed.modId, parsed.fileId) == true }',
+                 'ledger?.prepareDispatch(parsed.modId, parsed.fileId)', 'if (jobId == null)',
+                 'ledger?.complete(parsed.modId, parsed.fileId, receipt)'])
+required_tokens('app/src/main/java/com/sdvsync/mods/ModDownloadJournal.kt',
+                ['requestedJobId ?: UUID.randomUUID().toString()', 'rows.any { it.id == id }'])
+required_tokens('app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt',
+                ['NxmRecoveryPolicy.exactReceipt(row, records)', 'cbus03.recovery.retry-exact',
+                 'NexusBrowserHandoff.createUrl(row.modId, row.fileId)'])
+print('CBUS03_DURABLE_RECOVERY_SOURCE_PASS')

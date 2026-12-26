@@ -1,6 +1,7 @@
 package com.sdvsync
 
 import android.content.Intent
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -53,6 +54,10 @@ import com.sdvsync.mods.ModDownloadManager
 import com.sdvsync.mods.api.NexusModSource
 import com.sdvsync.mods.api.NxmUriPolicy
 import com.sdvsync.mods.api.NxmAdmissionQueue
+import com.sdvsync.mods.api.NxmRecoveryLedger
+import com.sdvsync.mods.ModDownloadAdmission
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.SupervisorJob
 import com.sdvsync.steam.SteamAuthenticator
 import com.sdvsync.steam.SteamBackgroundService
@@ -250,6 +255,7 @@ class MainActivity : ComponentActivity() {
                 "Nexus request received; awaiting native admission."
             NxmAdmissionQueue.Offer.DUPLICATE -> "That exact file is already awaiting admission."
             NxmAdmissionQueue.Offer.FULL -> "Browser admission queue is full. Retry this file later."
+            NxmAdmissionQueue.Offer.TRACKING_REFUSED -> "Request tracking unavailable or requires attention. Check Downloads."
         }
         nxmNotice = message
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -260,16 +266,27 @@ class MainActivity : ComponentActivity() {
 // Redacted, fixed-code Android log tag. Do not include URI data or auth credentials.
 private const val NXM_DIAG_TAG = "CBNX01_NXM_RX"
 
-/** Process-local credential queue: no Activity reference, no disk persistence, one resolver. */
+/** Process-local credential queue: no Activity reference, no credential persistence, one resolver. */
 internal object NxmAdmissionRuntime {
     private val queue = NxmAdmissionQueue()
     val state = queue.state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutableRecovery = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+    val recoveryState = mutableRecovery.asStateFlow()
+    private var ledger: NxmRecoveryLedger? = null
+
+    fun initialize(context: Context) {
+        check(!BuildConfig.CBNX_LAB)
+        check(ledger == null)
+        ledger = runCatching { NxmRecoveryLedger(context.applicationContext, mutableRecovery) }.getOrNull()
+    }
+
+    fun dismissRecovery(id: String): Boolean = ledger?.dismiss(id) == true
 
     fun submit(parsed: NxmUriPolicy.Request, nexusSource: NexusModSource,
                downloadManager: ModDownloadManager): NxmAdmissionQueue.Offer {
         check(!BuildConfig.CBNX_LAB)
-        val result = queue.offer(parsed)
+        val result = queue.offer(parsed) { ledger?.begin(parsed.modId, parsed.fileId) == true }
         when (result) {
             NxmAdmissionQueue.Offer.START_WORKER -> scope.launch {
                 drain(nexusSource, downloadManager)
@@ -277,6 +294,7 @@ internal object NxmAdmissionRuntime {
             NxmAdmissionQueue.Offer.QUEUED -> Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_QUEUED")
             NxmAdmissionQueue.Offer.DUPLICATE -> Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_DUPLICATE")
             NxmAdmissionQueue.Offer.FULL -> Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_FULL")
+            NxmAdmissionQueue.Offer.TRACKING_REFUSED -> Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_TRACKING_REFUSED")
         }
         return result
     }
@@ -285,6 +303,7 @@ internal object NxmAdmissionRuntime {
         while (true) {
             val parsed = queue.next() ?: return
             var message = "Resolution failed; request a fresh Nexus link."
+            var receipt: ModDownloadAdmission? = null
             try {
                 if (parsed.expires.toLongOrNull()?.let { it > System.currentTimeMillis() / 1000L } != true) {
                     Log.i(NXM_DIAG_TAG, "NXM_ADMISSION_EXPIRED")
@@ -298,14 +317,21 @@ internal object NxmAdmissionRuntime {
                 } catch (_: Exception) {
                     "Mod #${parsed.modId}"
                 }
+                val jobId = ledger?.prepareDispatch(parsed.modId, parsed.fileId)
+                if (jobId == null) {
+                    message = "Cannot persist request dispatch; native download was not started."
+                    continue
+                }
                 Log.i(NXM_DIAG_TAG, "NXM_DOWNLOAD_MANAGER_REQUESTED")
-                val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)
+                val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)
+                receipt = admission
                 message = admission.userMessage
                 Log.i(NXM_DIAG_TAG, "NXM_MANAGER_RETURNED_NOT_STAGED_PROOF")
             } catch (_: Exception) {
                 // Never log exception text or a credential-bearing URL.
                 Log.i(NXM_DIAG_TAG, "NXM_RESOLUTION_OR_DOWNLOAD_FAILURE")
             } finally {
+                ledger?.complete(parsed.modId, parsed.fileId, receipt)
                 queue.finish(parsed, message)
                 Log.i(NXM_DIAG_TAG, "NXM_INFLIGHT_RELEASED")
             }
