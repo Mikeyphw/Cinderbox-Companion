@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.sdvsync.mods.api.NxmUriPolicy
+import com.sdvsync.mods.api.NxmAdmissionDrain
+import com.sdvsync.mods.api.NxmAdmissionQueue
+import kotlinx.coroutines.runBlocking
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -102,6 +105,62 @@ class CbNx02BAdmissionDeviceTest {
         val broken = MutableStateFlow(NxmRecoveryLedger.Snapshot())
         assertFalse(NxmRecoveryLedger(corrupt, broken).begin("50535", "190561"))
         assertFalse(broken.value.available)
+        qualifySharedDrainAndReviewRecovery()
+    }
+
+    /** US06: exercise the production drain against real private ledger, native journal and review queue. */
+    private fun qualifySharedDrainAndReviewRecovery() = runBlocking {
+        val context = fixture()
+        val state = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+        val ledger = NxmRecoveryLedger(context, state)
+        val journal = ModDownloadJournal(context)
+        val queue = NxmAdmissionQueue()
+        val now = System.currentTimeMillis() / 1000
+        for (file in 1..4) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
+                "nxm://stardewvalley/mods/50535/files/${file}?key=synthetic&expires=${now + 120}"))
+            val request = requireNotNull(NxmUriPolicy.parse(intent.data.toString(), now))
+            assertEquals(if (file == 1) NxmAdmissionQueue.Offer.START_WORKER else NxmAdmissionQueue.Offer.QUEUED,
+                queue.offer(request) { ledger.begin(request.modId, request.fileId) })
+        }
+        val review = ModReviewQueue(context.filesDir)
+        val input = File(context.filesDir, "fixture.txt").apply { writeText("synthetic bytes") }
+        NxmAdmissionDrain(queue, { parsed ->
+            if (parsed.fileId == "1") throw java.io.IOException("offline synthetic")
+            NxmAdmissionDrain.Resolved("https://example.invalid", "Synthetic")
+        }, { parsed -> ledger.prepareDispatch(parsed.modId, parsed.fileId) },
+            { parsed, _, id ->
+                val admitted = journal.admit("Synthetic", "nexus", parsed.modId, parsed.fileId, id)
+                assertTrue(admitted.accepted)
+                if (parsed.fileId == "2") {
+                    assertTrue(journal.update(id, "DOWNLOADING"))
+                    assertTrue(journal.update(id, "VALIDATING"))
+                    review.enqueue(input, "Synthetic", "nexus", parsed.modId, parsed.fileId, id)
+                    assertTrue(journal.update(id, "REVIEW_REQUIRED"))
+                }
+                admitted
+            }, { parsed, receipt -> ledger.complete(parsed.modId, parsed.fileId, receipt) },
+            now = { now }).drain()
+        assertEquals(3, journal.list().size)
+        assertEquals(NxmRecoveryPolicy.Phase.REAUTH_REQUIRED, state.value.rows.single { it.fileId == "1" }.phase)
+        val reviewed = state.value.rows.single { it.fileId == "2" }
+        assertEquals(reviewed.id, review.receipt().jobId)
+        assertEquals("2", review.receipt().fileId)
+        assertNotNull(review.archive())
+        assertFalse(journal.admit("Duplicate", "nexus", "50535", "2").accepted)
+        File(context.filesDir, "mod-review-pending.zip").appendText("tampered")
+        assertNull(review.archive())
+        assertTrue(review.hasPending())
+        journal.markInterrupted()
+        val restarted = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+        NxmRecoveryLedger(context, restarted)
+        for (file in listOf("2", "3", "4")) {
+            val row = restarted.value.rows.single { it.fileId == file }
+            assertEquals(NxmRecoveryPolicy.Phase.RECORDED, row.phase)
+            assertEquals(row.id, NxmRecoveryPolicy.exactReceipt(row, journal.list())?.id)
+        }
+        assertEquals("REVIEW_REQUIRED", journal.list().single { it.id == reviewed.id }.status)
+        assertEquals(2, journal.list().count { it.status == "INTERRUPTED" })
     }
 
     @Test fun multipleJournalInstancesAdmitSameFileOnlyOnce() {

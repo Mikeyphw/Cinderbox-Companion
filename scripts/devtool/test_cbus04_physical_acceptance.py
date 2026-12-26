@@ -2,7 +2,11 @@ import copy
 import unittest
 import xml.etree.ElementTree as ET
 import json
-from cbus04_physical_acceptance import SCRIPT_SHA, parse_prefs, project, qualify, exact_targets
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
+from cbnx06_persistent_debug_signing import EXPECTED_CERT
+from cbus04_physical_acceptance import SCRIPT_SHA, parse_prefs, project, qualify, exact_targets, hosted_artifact
 
 
 class PhysicalEvidenceTest(unittest.TestCase):
@@ -67,3 +71,33 @@ class PhysicalEvidenceTest(unittest.TestCase):
         for values in (["1:2"], ["1:2","1:2"], ["1:2","0:3"]):
             with self.assertRaises(ValueError):
                 exact_targets(values)
+
+    def test_pinned_hosted_artifact_binding(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            apk = root / "app-debug.apk"
+            apk.write_bytes(b"synthetic fixture")
+            sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            source = "a"*40
+            build = dict(schema="cbnx06-hosted-debug-apk-v1", source_sha=source,
+                         apk_sha256=sha, release_qualified=False, physical_arm64_qualified=False,
+                         live_firefox_qualified=False, live_nexus_qualified=False)
+            signer = dict(schema="cbnx06-persistent-debug-signer-v1", source_sha=source,
+                          apk_sha256=sha, release_qualified=False, application_id="com.sdvsync",
+                          signing_config="ciDebug", certificate_sha256=EXPECTED_CERT,
+                          matches_observed_installed_signer=True, installed_apk_bytes_verified_equal=False,
+                          physical_qualified=False)
+            (root / "SOURCE_ATTESTATION.json").write_text(json.dumps(build))
+            (root / "SIGNER_ATTESTATION.json").write_text(json.dumps(signer))
+            self.assertEqual(sha, hosted_artifact(root, source))
+            with self.assertRaises(ValueError):
+                hosted_artifact(root, "b"*40)
+            for key, value in (("certificate_sha256", "0"*64), ("physical_qualified", True),
+                               ("apk_sha256", "0"*64), ("application_id", "wrong")):
+                (root / "SIGNER_ATTESTATION.json").write_text(json.dumps(dict(signer, **{key: value})))
+                with self.assertRaises(ValueError):
+                    hosted_artifact(root, source)
+            (root / "SIGNER_ATTESTATION.json").write_text(json.dumps(signer))
+            apk.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                hosted_artifact(root, source)

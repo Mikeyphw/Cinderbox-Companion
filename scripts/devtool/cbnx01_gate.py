@@ -15,7 +15,7 @@ required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt',
                 ['?tab=files&file_id=$fileId&nmm=1', 'fun isCanonical(url: String)'])
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
                 ['NxmUriPolicy.parse(uri.toString())', 'NxmAdmissionRuntime.submit(parsed, nexusSource, downloadManager)',
-                 'queue.next()', 'queue.finish(parsed, message)', 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)'])
+                 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ApprovedModDetailScreen.kt',
                 ['cbnx01.browser-handoff', 'NexusBrowserHandoff.createUrl(mod.modId, file.fileId)',
                  'NexusBrowserLauncher.open(context, url)',
@@ -51,8 +51,10 @@ required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt', [
     'private const val NXM_DIAG_TAG = "CBNX01_NXM_RX"',
     '"NXM_RECEIVED_VIEW"', '"NXM_PARSE_REJECTED"', '"NXM_PARSE_ACCEPTED"',
-    '"NXM_URL_RESOLUTION_STARTED"', '"NXM_RESOLUTION_OR_DOWNLOAD_FAILURE"',
-    '"NXM_MANAGER_RETURNED_NOT_STAGED_PROOF"'])
+    'event = { event -> Log.i(NXM_DIAG_TAG, event.name) }'])
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmAdmissionDrain.kt', [
+    'NXM_URL_RESOLUTION_STARTED', 'NXM_RESOLUTION_OR_DOWNLOAD_FAILURE',
+    'NXM_MANAGER_RETURNED_NOT_STAGED_PROOF', 'queue.next()', 'queue.finish(parsed, message)'])
 print('CBNX01_Q01_HF02_DIRECT_ID_NAVIGATION_SOURCE_PASS')
 print('CBNX01_CINDERBOX_SOURCE_PASS_RUNTIME_NOT_QUALIFIED')
 
@@ -74,7 +76,7 @@ required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmAdmissionQueue.kt',
                  'pending.removeFirst()', 'running = false', 'Offer.DUPLICATE', 'Offer.FULL',
                  'Snapshot(pending.map(::identity)'])
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
-                ['NXM_ADMISSION_EXPIRED', 'NXM_ADMISSION_DUPLICATE', 'NXM_ADMISSION_FULL',
+                ['NXM_ADMISSION_DUPLICATE', 'NXM_ADMISSION_FULL',
                  'NXM_ADMISSION_QUEUED', 'check(!BuildConfig.CBNX_LAB)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt',
                 ['cbus02.downloads.admission', 'NxmAdmissionRuntime.state.collectAsState()'])
@@ -89,7 +91,7 @@ required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmRecoveryPolicy.kt',
                  'Phase.VERIFY_REQUIRED', 'Phase.REAUTH_REQUIRED'])
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
                 ['queue.offer(parsed) { ledger?.begin(parsed.modId, parsed.fileId) == true }',
-                 'ledger?.prepareDispatch(parsed.modId, parsed.fileId)', 'if (jobId == null)',
+                 'ledger?.prepareDispatch(parsed.modId, parsed.fileId)',
                  'ledger?.complete(parsed.modId, parsed.fileId, receipt)'])
 required_tokens('app/src/main/java/com/sdvsync/mods/ModDownloadJournal.kt',
                 ['requestedJobId ?: UUID.randomUUID().toString()', 'rows.any { it.id == id }'])
@@ -114,3 +116,14 @@ import sys
 subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
                 '-s', str(ROOT / 'scripts/devtool'), '-p', 'test_cbus04_physical_acceptance.py'], check=True)
 print('CBUS04_SYNTHETIC_EVIDENCE_GATE_PASS_PHYSICAL_PENDING')
+
+# US06: same worker used by runtime and offline acceptance; expiry before network and dispatch.
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmAdmissionDrain.kt',
+                ['NXM_ADMISSION_EXPIRED', 'if (expired(parsed))', 'if (jobId == null)',
+                 'complete(parsed, receipt)', 'NXM_RECOVERY_COMPLETION_FAILED', 'queue.finish(parsed, message)'])
+required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
+                ['NxmAdmissionDrain(', 'prepareDispatch = { parsed ->', 'dispatch = { parsed, resolved, jobId ->'])
+worker = (ROOT / 'app/src/main/java/com/sdvsync/mods/api/NxmAdmissionDrain.kt').read_text()
+assert worker.count('if (expired(parsed))') == 3
+assert worker.index('val resolved = resolve(parsed)') < worker.index('val jobId = prepareDispatch(parsed)') < worker.index('val admission = dispatch(parsed, resolved, jobId)')
+print('CBUS06_SHARED_DRAIN_SOURCE_PASS_RUNTIME_PENDING')

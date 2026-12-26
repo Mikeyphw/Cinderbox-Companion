@@ -2,6 +2,11 @@ name: CB-NX02 Native Downloads and Exact-File Receipts
 on:
   pull_request:
     paths:
+      - 'app/src/main/java/com/sdvsync/mods/api/NxmAdmission*.kt'
+      - 'app/src/test/java/com/sdvsync/mods/api/NxmAdmission*.kt'
+      - 'app/src/androidTest/java/com/sdvsync/mods/CbNx02BAdmissionDeviceTest.kt'
+      - 'scripts/devtool/cbus04_physical_acceptance.py'
+      - 'scripts/devtool/test_cbus04_physical_acceptance.py'
       - 'app/src/main/java/com/sdvsync/mods/NexusCompanionPrivacyPolicy.kt'
       - 'app/src/test/java/com/sdvsync/mods/NexusCompanionPrivacyPolicyTest.kt'
       - 'app/src/main/java/com/sdvsync/mods/NexusPairingInbox.kt'
