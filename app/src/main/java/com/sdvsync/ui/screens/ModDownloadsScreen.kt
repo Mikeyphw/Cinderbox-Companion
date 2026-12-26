@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sdvsync.NxmAdmissionRuntime
+import com.sdvsync.BuildConfig
 import com.sdvsync.mods.ModDownloadJournal
 import com.sdvsync.mods.ModDownloadManager
 import com.sdvsync.mods.ModDownloadPreferences
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.sdvsync.mods.ModQueueControlPolicy
 import com.sdvsync.mods.ModReviewQueue
+import com.sdvsync.mods.api.NxmRecoveryPolicy
 import com.sdvsync.mods.api.NexusBrowserHandoff
 import com.sdvsync.mods.api.NexusBrowserLauncher
 import com.sdvsync.mods.models.ModDownloadState
@@ -48,9 +51,11 @@ fun ModDownloadsScreen(
     selectedJobId: String? = null
 ) {
     val context = LocalContext.current
+    val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
+    val showLegacy = BuildConfig.CBNX_LAB || legacyEnabled
     var companionState by remember { mutableStateOf(NexusPairingBridge.snapshot()) }
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(showLegacy) {
+        while (showLegacy) {
             companionState = NexusPairingBridge.snapshot()
             delay(2000L)
         }
@@ -234,7 +239,84 @@ fun ModDownloadsScreen(
             color = Dark.Ink, fontWeight = FontWeight.Bold)
         Text("$current active · $pausedCount paused · $attention need attention · $reviewCount awaiting review",
             style = MaterialTheme.typography.bodyMedium, color = Dark.Muted)
-        Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+        if (!BuildConfig.CBNX_LAB) {
+            val admission by NxmAdmissionRuntime.state.collectAsState()
+            val recovery by NxmAdmissionRuntime.recoveryState.collectAsState()
+            var detailsOpen by remember { mutableStateOf(false) }
+            var dismissRequest by remember { mutableStateOf<String?>(null) }
+            if (dismissRequest != null) {
+                AlertDialog(onDismissRequest = { dismissRequest = null },
+                    title = { Text("Dismiss browser request tracking?") },
+                    text = { Text("Inspect Downloads and installed Mods before dismissing an uncertain request. This removes tracking only; it does not cancel, install, or delete any mod.") },
+                    confirmButton = { TextButton(onClick = {
+                        NxmAdmissionRuntime.dismissRecovery(dismissRequest!!)
+                        dismissRequest = null
+                    }) { Text("Dismiss tracking") } },
+                    dismissButton = { TextButton(onClick = { dismissRequest = null }) { Text("Keep") } })
+            }
+            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
+                    .testTag("cbus02.downloads.admission")) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Browser requests", style = MaterialTheme.typography.titleSmall, color = Dark.Ink)
+                    Text("${admission.waiting.size} waiting · ${if (admission.resolving == null) 0 else 1} resolving",
+                        style = MaterialTheme.typography.bodySmall, color = Dark.Muted)
+                    Text("Authorization stays in memory; exact-file recovery is saved. Admitted downloads appear below.",
+                        style = MaterialTheme.typography.bodySmall, color = Dark.Muted)
+                    if (!recovery.available) {
+                        Text("Browser request tracking unavailable. New requests are refused until tracking can be read.",
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        val attentionCount = recovery.rows.count {
+                            it.phase in setOf(NxmRecoveryPolicy.Phase.REAUTH_REQUIRED,
+                                NxmRecoveryPolicy.Phase.REFUSED, NxmRecoveryPolicy.Phase.VERIFY_REQUIRED)
+                        }
+                        Text("$attentionCount browser requests need attention",
+                            style = MaterialTheme.typography.bodySmall, color = Dark.Muted,
+                            modifier = Modifier.testTag("cbus03.recovery.count"))
+                    }
+                    TextButton(onClick = { detailsOpen = !detailsOpen }) {
+                        Text(if (detailsOpen) "Hide request details" else "Show request details")
+                    }
+                    if (detailsOpen) {
+                        admission.resolving?.let { Text("Resolving mod ${it.modId}, file ${it.fileId}") }
+                        admission.waiting.forEach { Text("Waiting: mod ${it.modId}, file ${it.fileId}") }
+                        recovery.rows.filterNot { it.phase in setOf(NxmRecoveryPolicy.Phase.WAITING,
+                            NxmRecoveryPolicy.Phase.DISPATCHING) }.forEach { row ->
+                            val native = NxmRecoveryPolicy.exactReceipt(row, records)
+                            val status = when (row.phase) {
+                                NxmRecoveryPolicy.Phase.REAUTH_REQUIRED -> "Fresh authorization required"
+                                NxmRecoveryPolicy.Phase.REFUSED -> "Native admission refused"
+                                NxmRecoveryPolicy.Phase.RECORDED -> if (native != null)
+                                    "Native record: ${native.status}" else "Previously recorded; no matching current journal row"
+                                NxmRecoveryPolicy.Phase.VERIFY_REQUIRED -> "Dispatch outcome uncertain; inspect Downloads and Mods"
+                                else -> "Pending"
+                            }
+                            Text("Mod ${row.modId}, file ${row.fileId}: $status",
+                                style = MaterialTheme.typography.bodySmall, color = Dark.Ink)
+                            if (row.phase in setOf(NxmRecoveryPolicy.Phase.REAUTH_REQUIRED, NxmRecoveryPolicy.Phase.REFUSED)) {
+                                TextButton(onClick = {
+                                    NexusBrowserHandoff.createUrl(row.modId, row.fileId)?.let {
+                                        NexusBrowserLauncher.open(context, it)
+                                    }
+                                }, modifier = Modifier.testTag("cbus03.recovery.retry-exact")) {
+                                    Text("Request fresh link")
+                                }
+                            }
+                            TextButton(onClick = { dismissRequest = row.id },
+                                modifier = Modifier.testTag("cbus03.recovery.dismiss")) {
+                                Text("Dismiss tracking")
+                            }
+                        }
+                        admission.recent.asReversed().forEach {
+                            Text("Mod ${it.identity.modId}, file ${it.identity.fileId}: ${it.message}",
+                                style = MaterialTheme.typography.bodySmall, color = Dark.Ink)
+                        }
+                    }
+                }
+            }
+        }
+        if (showLegacy) Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
             shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
                 .testTag("cbnx05b.downloads.companion")) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

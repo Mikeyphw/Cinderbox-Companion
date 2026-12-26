@@ -19,8 +19,8 @@ import java.nio.charset.StandardCharsets
 class CbNx03PairingDeviceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Before fun before() { NexusPairingBridge.stop() }
-    @After fun after() { NexusPairingBridge.stop() }
+    @Before fun before() { NexusPairingBridge.setLegacyOptIn(true) }
+    @After fun after() { NexusPairingBridge.setLegacyOptIn(false) }
 
     private fun request(method: String, path: String, body: String = "",
                         headers: Map<String, String> = emptyMap()): Pair<Int, JSONObject> {
@@ -85,7 +85,11 @@ class CbNx03PairingDeviceTest {
     }
 
     @Test fun optInRequiredAndLoopbackOnly() {
+        NexusPairingBridge.setLegacyOptIn(false)
         assertFalse(NexusPairingBridge.snapshot().listening)
+        assertFalse(NexusPairingBridge.legacyEnabled.value)
+        assertTrue(runCatching { NexusPairingBridge.start(context) }.isFailure)
+        NexusPairingBridge.setLegacyOptIn(true)
         val snapshot = NexusPairingBridge.start(context)
         assertTrue(snapshot.listening)
         assertEquals(9, requireNotNull(snapshot.code).length)
@@ -103,6 +107,12 @@ class CbNx03PairingDeviceTest {
             assertTrue(rebound.listening)
             assertEquals(200, request("GET", "/v1/hello").first)
         }
+        NexusPairingBridge.setLegacyOptIn(false)
+        val closed = NexusPairingBridge.snapshot()
+        assertFalse(closed.listening)
+        assertFalse(closed.connected)
+        assertFalse(closed.handoffEnabled)
+        assertNull(closed.code)
     }
 
     // Safe fixed-step failure labels; never include tokens, NXM URLs or response bodies.

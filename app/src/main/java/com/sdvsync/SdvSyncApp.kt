@@ -23,6 +23,7 @@ class SdvSyncApp : Application() {
         // Expiring Nexus links are not persisted and are never silently retried.
         runCatching { ModDownloadJournal(this).markInterrupted() }
         if (!BuildConfig.CBNX_LAB) {
+            NxmAdmissionRuntime.initialize(this)
             AndroidSteamMachineId.initialize(this)
             SteamDiagnostics.initialize(this)
         }

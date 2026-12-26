@@ -16,11 +16,9 @@ object NexusBrowserLauncher {
     )
 
     fun open(context: Context, url: String) {
-        // Only our HTTPS, exact-file bridge URLs may use this launcher.
+        // Reject extension parameters, fragments, credentials, duplicate keys and foreign hosts.
+        if (!NexusBrowserHandoff.isCanonical(url)) return
         val uri = Uri.parse(url)
-        if (uri.scheme != "https" || uri.host != "www.nexusmods.com" ||
-            uri.getQueryParameter("cinderbox_mode") != "nxm" ||
-            uri.getQueryParameter("cinderbox_file").isNullOrBlank()) return
         for (packageName in compatibleBrowserPackages) {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
@@ -35,7 +33,7 @@ object NexusBrowserLauncher {
             }
         }
         Toast.makeText(context,
-            "Iceraven or Firefox with Stardew Nexus Download Queue is needed for automatic handoff; opening Nexus normally.",
+            "Preferred Firefox browser not found; opening the exact Nexus file in another browser. Use Mod manager download to return to Cinderbox.",
             Toast.LENGTH_LONG).show()
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {

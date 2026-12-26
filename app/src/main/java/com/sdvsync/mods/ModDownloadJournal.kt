@@ -143,7 +143,8 @@ class ModDownloadJournal(private val context: Context) {
     }
 
     /** Atomic check/allocate/persist under the SAME lock across manager instances. */
-    fun admit(name: String, source: String, modId: String, fileId: String): ModDownloadAdmission = synchronized(lock) {
+    fun admit(name: String, source: String, modId: String, fileId: String,
+              requestedJobId: String? = null): ModDownloadAdmission = synchronized(lock) {
         if (source.isBlank() || source.length > 30 ||
             (source.equals("nexus", ignoreCase = true) && source != "nexus") ||
             (source == "nexus" && (!positiveId.matches(modId) || !positiveId.matches(fileId)))) {
@@ -173,7 +174,11 @@ class ModDownloadJournal(private val context: Context) {
                 return@synchronized ModDownloadAdmission(reason = "REVIEW_PENDING")
             }
         }
-        val id = UUID.randomUUID().toString()
+        // Browser tracking may supply its locally allocated UUID, never an external identifier.
+        val id = requestedJobId ?: UUID.randomUUID().toString()
+        if (requestedJobId != null && (source != "nexus" ||
+            !runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false) ||
+            rows.any { it.id == id })) return@synchronized ModDownloadAdmission(reason = "INVALID_IDENTITY")
         val now = System.currentTimeMillis()
         val nextOrder = maxOf(now, (rows.maxOfOrNull { it.queuePosition } ?: 0L) + 1L)
         rows.add(0, ModDownloadRecord(id, name.take(120), source, modId.take(16),

@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.sdvsync.BuildConfig
+import com.sdvsync.mods.NexusPairingBridge
 import com.sdvsync.R
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
@@ -494,9 +495,36 @@ fun SettingsScreen(
             }
             SettingsSectionGap()
 
-            // CB-NX03A: optional, short-lived, read-only Firefox pairing.
-            NexusPairingPanel()
+            SectionHeader("Nexus browser downloads")
+            Spacer(Modifier.height(8.dp))
+            StardewCard {
+                Column(Modifier.fillMaxWidth().padding(12.dp)
+                    .testTag("cbus01.userscript.guide"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Nexus Batch Download", style = MaterialTheme.typography.bodyMedium)
+                    Text("Use the upstream userscript in a compatible Firefox userscript manager. On Nexus, choose Mod manager download and allow Cinderbox to open the link. A Nexus API key must be configured below.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Cinderbox accepts consecutive browser requests into a bounded session queue. Check Browser requests and Downloads for each file; browser 'started' is not proof of native admission or installation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Custom extension pairing is not required for standard NXM links. Disable or remove the legacy extension in Firefox to avoid duplicate handling.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             SettingsSectionGap()
+
+            // US05: historical pairing remains an explicit, process-only fallback until physical qualification.
+            val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
+            if (!BuildConfig.CBNX_LAB) {
+                OutlinedButton(onClick = { NexusPairingBridge.setLegacyOptIn(!legacyEnabled) },
+                    modifier = Modifier.testTag("cbus05.legacy.toggle")) {
+                    Text(if (legacyEnabled) "Disable legacy Firefox pairing" else "Enable temporary legacy pairing")
+                }
+            }
+            if (BuildConfig.CBNX_LAB || legacyEnabled) {
+                NexusPairingPanel()
+                SettingsSectionGap()
+            }
 
             // Mods - Nexus API Key
             NexusApiKeySection(

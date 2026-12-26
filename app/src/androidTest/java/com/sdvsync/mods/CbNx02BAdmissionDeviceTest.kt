@@ -1,10 +1,16 @@
 package com.sdvsync.mods
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.sdvsync.mods.api.NxmUriPolicy
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.sdvsync.mods.api.NxmRecoveryLedger
+import com.sdvsync.mods.api.NxmRecoveryPolicy
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -19,6 +25,7 @@ class CbNx02BAdmissionDeviceTest {
         private val suffix = UUID.randomUUID().toString()
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             super.getSharedPreferences("$name-hf02-$suffix", mode)
+        override fun getApplicationContext(): Context = this
         override fun getFilesDir(): File = File(baseContext.cacheDir, "cbnx-hf02-$suffix").apply { mkdirs() }
     }
     private fun fixture() = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -51,9 +58,50 @@ class CbNx02BAdmissionDeviceTest {
     @Test fun differentExactFileCanAdmitWithoutModLevelLock() {
         val context = fixture()
         journalForState(context, "PAUSED")
-        val next = ModDownloadJournal(context).admit("Another exact file", "nexus", "50535", "190561")
+        // US03: use isolated preferences and the real journal, with no network or service start.
+        val state = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+        val ledger = NxmRecoveryLedger(context, state)
+        // Android's standard external VIEW shape, with synthetic authorization only.
+        val now = System.currentTimeMillis() / 1000
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
+            "nxm://stardewvalley/mods/50535/files/190561?key=a%2Bb%2Fc%3D&expires=${now + 120}&user_id=42"))
+        val parsed = requireNotNull(NxmUriPolicy.parse(intent.data.toString(), now))
+        assertEquals("a+b/c=", parsed.key)
+        assertEquals("190561", parsed.fileId)
+        assertTrue(ledger.begin(parsed.modId, parsed.fileId))
+        val requestedId = ledger.prepareDispatch("50535", "190561")!!
+        val journal = ModDownloadJournal(context)
+        val next = journal.admit("Another exact file", "nexus", "50535", "190561", requestedId)
         assertTrue(next.userMessage, next.accepted)
-        assertEquals("190561", ModDownloadJournal(context).list().first { it.id == next.jobId }.fileId)
+        assertEquals(requestedId, next.jobId)
+        assertEquals("190561", journal.list().first { it.id == next.jobId }.fileId)
+        assertFalse(journal.admit("Collision", "nexus", "50535", "190562", requestedId).accepted)
+        assertFalse(journal.admit("Invalid id", "nexus", "50535", "190562", "bad-id").accepted)
+        val second = Intent(Intent.ACTION_VIEW, Uri.parse(
+            "nxm://stardewvalley/mods/50535/files/190563?key=other&expires=${now + 120}&user_id=42"))
+        val secondParsed = requireNotNull(NxmUriPolicy.parse(second.data.toString(), now))
+        assertTrue(ledger.begin(secondParsed.modId, secondParsed.fileId))
+        // Simulate process restart without a completion write for the dispatched request.
+        journal.markInterrupted()
+        val recovered = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+        NxmRecoveryLedger(context, recovered)
+        assertEquals(NxmRecoveryPolicy.Phase.RECORDED,
+            recovered.value.rows.single { it.fileId == "190561" }.phase)
+        assertEquals(NxmRecoveryPolicy.Phase.REAUTH_REQUIRED,
+            recovered.value.rows.single { it.fileId == "190563" }.phase)
+        val raw = context.getSharedPreferences("cbus03_nxm_requests_v1", Context.MODE_PRIVATE)
+            .getString("rows", "")!!
+        val json = org.json.JSONArray(raw)
+        for (index in 0 until json.length()) {
+            assertEquals(setOf("id", "modId", "fileId", "phase"),
+                json.getJSONObject(index).keys().asSequence().toSet())
+        }
+        val corrupt = fixture()
+        assertTrue(corrupt.getSharedPreferences("cbus03_nxm_requests_v1", Context.MODE_PRIVATE)
+            .edit().putString("rows", "corrupt").commit())
+        val broken = MutableStateFlow(NxmRecoveryLedger.Snapshot())
+        assertFalse(NxmRecoveryLedger(corrupt, broken).begin("50535", "190561"))
+        assertFalse(broken.value.available)
     }
 
     @Test fun multipleJournalInstancesAdmitSameFileOnlyOnce() {

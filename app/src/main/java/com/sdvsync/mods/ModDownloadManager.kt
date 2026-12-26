@@ -16,7 +16,7 @@ class ModDownloadManager(private val context: Context) {
     val progress: StateFlow<ModDownloadProgress> = _progress.asStateFlow()
 
     fun startDownload(url: String, modName: String, modId: String, source: String,
-                      fileId: String = ""): ModDownloadAdmission {
+                      fileId: String = "", requestedJobId: String? = null): ModDownloadAdmission {
         // Storage preflight precedes journal allocation. A failed preflight leaves no ghost QUEUED row.
         val storageReady = runCatching {
             StoragePreflight.requireWritable(File(CinderboxPaths.MODS_DIR))
@@ -27,7 +27,7 @@ class ModDownloadManager(private val context: Context) {
             return refused("INVALID_IDENTITY", modName)
         }
         val journal = ModDownloadJournal(context)
-        val admission = try { journal.admit(modName, source, modId, fileId) }
+        val admission = try { journal.admit(modName, source, modId, fileId, requestedJobId) }
                         catch (_: Exception) { ModDownloadAdmission(reason = "JOURNAL_UNAVAILABLE") }
         if (!admission.accepted) return refused(admission.reason, modName)
         val id = admission.jobId ?: return refused("JOURNAL_UNAVAILABLE", modName)
