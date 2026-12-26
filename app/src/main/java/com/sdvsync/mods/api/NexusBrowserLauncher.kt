@@ -35,7 +35,7 @@ object NexusBrowserLauncher {
             }
         }
         Toast.makeText(context,
-            "Iceraven or Firefox with Stardew Nexus Download Queue is needed for automatic handoff; opening Nexus normally.",
+            "Preferred Firefox browser not found; opening the exact Nexus file in another browser. Use Mod manager download to return to Cinderbox.",
             Toast.LENGTH_LONG).show()
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {

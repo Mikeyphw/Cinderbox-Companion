@@ -227,6 +227,11 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.CBNX_LAB) { intent?.data = null; return }
         val uri = intent?.data ?: return
         if (uri.scheme != "nxm") return
+        // Only a browser/mod-manager VIEW handoff may request a native download.
+        if (intent.action != Intent.ACTION_VIEW) {
+            intent.data = null
+            return
+        }
 
         val parsed = NxmUriPolicy.parse(uri.toString())
         Log.i(NXM_DIAG_TAG, if (parsed == null) "NXM_PARSE_REJECTED" else "NXM_PARSE_ACCEPTED")

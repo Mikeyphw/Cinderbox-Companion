@@ -56,3 +56,14 @@ required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt', [
 print('CBNX01_Q01_HF02_DIRECT_ID_NAVIGATION_SOURCE_PASS')
 print('CBNX01_CINDERBOX_SOURCE_PASS_RUNTIME_NOT_QUALIFIED')
 
+
+# CB-US01: upstream userscript interop is source-checked; no real browser qualification.
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt',
+                ['&file_id=$fileId&nmm=1'])
+required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
+                ['if (intent.action != Intent.ACTION_VIEW)', 'intent.data = null'])
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusModSource.kt',
+                ['.addQueryParameter("key", nxmKey)', '.addQueryParameter("expires", nxmExpires)'])
+required_tokens('app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt',
+                ['cbus01.userscript.guide', 'send one file at a time', 'not required for standard NXM links'])
+print('CBUS01_STAGED_INTEROP_SOURCE_PASS')

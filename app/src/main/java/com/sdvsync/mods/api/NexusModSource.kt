@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -228,7 +229,10 @@ class NexusModSource(private val httpClient: OkHttpClient, private val dataStore
 
             val baseUrl = "$BASE_URL/games/$GAME_DOMAIN/mods/$modId/files/$fileId/download_link.json"
             val url = if (nxmKey != null && nxmExpires != null) {
-                "$baseUrl?key=$nxmKey&expires=$nxmExpires"
+                baseUrl.toHttpUrl().newBuilder()
+                    .addQueryParameter("key", nxmKey)
+                    .addQueryParameter("expires", nxmExpires)
+                    .build().toString()
             } else {
                 baseUrl
             }

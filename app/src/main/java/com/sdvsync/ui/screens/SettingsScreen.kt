@@ -494,7 +494,25 @@ fun SettingsScreen(
             }
             SettingsSectionGap()
 
-            // CB-NX03A: optional, short-lived, read-only Firefox pairing.
+            SectionHeader("Nexus browser downloads")
+            Spacer(Modifier.height(8.dp))
+            StardewCard {
+                Column(Modifier.fillMaxWidth().padding(12.dp)
+                    .testTag("cbus01.userscript.guide"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Nexus Batch Download", style = MaterialTheme.typography.bodyMedium)
+                    Text("Use the upstream userscript in a compatible Firefox userscript manager. On Nexus, choose Mod manager download and allow Cinderbox to open the link. A Nexus API key must be configured below.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("For now, send one file at a time and confirm it appears in Downloads before sending another. Browser 'started' is not proof of native admission or installation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Custom extension pairing below is legacy and is not required for standard NXM links. Disable the legacy extension during userscript testing to avoid duplicate handling.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            SettingsSectionGap()
+
+            // CB-NX03A: legacy optional, short-lived, read-only Firefox pairing.
             NexusPairingPanel()
             SettingsSectionGap()
 
