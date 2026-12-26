@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sdvsync.NxmAdmissionRuntime
+import com.sdvsync.BuildConfig
 import com.sdvsync.mods.ModDownloadJournal
 import com.sdvsync.mods.ModDownloadManager
 import com.sdvsync.mods.ModDownloadPreferences
@@ -234,6 +236,32 @@ fun ModDownloadsScreen(
             color = Dark.Ink, fontWeight = FontWeight.Bold)
         Text("$current active · $pausedCount paused · $attention need attention · $reviewCount awaiting review",
             style = MaterialTheme.typography.bodyMedium, color = Dark.Muted)
+        if (!BuildConfig.CBNX_LAB) {
+            val admission by NxmAdmissionRuntime.state.collectAsState()
+            var detailsOpen by remember { mutableStateOf(false) }
+            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
+                    .testTag("cbus02.downloads.admission")) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Browser requests", style = MaterialTheme.typography.titleSmall, color = Dark.Ink)
+                    Text("${admission.waiting.size} waiting · ${if (admission.resolving == null) 0 else 1} resolving",
+                        style = MaterialTheme.typography.bodySmall, color = Dark.Muted)
+                    Text("Waiting requests are session-only; admitted downloads appear below.",
+                        style = MaterialTheme.typography.bodySmall, color = Dark.Muted)
+                    TextButton(onClick = { detailsOpen = !detailsOpen }) {
+                        Text(if (detailsOpen) "Hide request details" else "Show request details")
+                    }
+                    if (detailsOpen) {
+                        admission.resolving?.let { Text("Resolving mod ${it.modId}, file ${it.fileId}") }
+                        admission.waiting.forEach { Text("Waiting: mod ${it.modId}, file ${it.fileId}") }
+                        admission.recent.asReversed().forEach {
+                            Text("Mod ${it.identity.modId}, file ${it.identity.fileId}: ${it.message}",
+                                style = MaterialTheme.typography.bodySmall, color = Dark.Ink)
+                        }
+                    }
+                }
+            }
+        }
         Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
             shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
                 .testTag("cbnx05b.downloads.companion")) {

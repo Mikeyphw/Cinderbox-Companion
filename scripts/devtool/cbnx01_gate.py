@@ -14,8 +14,8 @@ required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmUriPolicy.kt',
 required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt',
                 ['cinderbox_file=$fileId', 'cinderbox_mode=nxm', 'cinderbox_request=$requestId'])
 required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
-                ['NxmUriPolicy.parse(uri.toString())', 'nxmInFlight.compareAndSet(false, true)',
-                 'nxmInFlight.set(false)', 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)'])
+                ['NxmUriPolicy.parse(uri.toString())', 'NxmAdmissionRuntime.submit(parsed, nexusSource, downloadManager)',
+                 'queue.next()', 'queue.finish(parsed, message)', 'downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ApprovedModDetailScreen.kt',
                 ['cbnx01.browser-handoff', 'NexusBrowserHandoff.createUrl(mod.modId, file.fileId)',
                  'NexusBrowserLauncher.open(context, url)',
@@ -65,5 +65,17 @@ required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
 required_tokens('app/src/main/java/com/sdvsync/mods/api/NexusModSource.kt',
                 ['.addQueryParameter("key", nxmKey)', '.addQueryParameter("expires", nxmExpires)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt',
-                ['cbus01.userscript.guide', 'send one file at a time', 'not required for standard NXM links'])
+                ['cbus01.userscript.guide', 'bounded session queue', 'not required for standard NXM links'])
 print('CBUS01_STAGED_INTEROP_SOURCE_PASS')
+
+# US02: FIFO, exact identity, bounded capacity, and atomic worker handoff.
+required_tokens('app/src/main/java/com/sdvsync/mods/api/NxmAdmissionQueue.kt',
+                ['@Synchronized fun offer', '@Synchronized fun next', '@Synchronized fun finish',
+                 'pending.removeFirst()', 'running = false', 'Offer.DUPLICATE', 'Offer.FULL',
+                 'Snapshot(pending.map(::identity)'])
+required_tokens('app/src/main/java/com/sdvsync/MainActivity.kt',
+                ['NXM_ADMISSION_EXPIRED', 'NXM_ADMISSION_DUPLICATE', 'NXM_ADMISSION_FULL',
+                 'NXM_ADMISSION_QUEUED', 'check(!BuildConfig.CBNX_LAB)'])
+required_tokens('app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt',
+                ['cbus02.downloads.admission', 'NxmAdmissionRuntime.state.collectAsState()'])
+print('CBUS02_BOUNDED_ADMISSION_SOURCE_PASS')

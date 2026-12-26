@@ -503,7 +503,7 @@ fun SettingsScreen(
                     Text("Nexus Batch Download", style = MaterialTheme.typography.bodyMedium)
                     Text("Use the upstream userscript in a compatible Firefox userscript manager. On Nexus, choose Mod manager download and allow Cinderbox to open the link. A Nexus API key must be configured below.",
                         style = MaterialTheme.typography.bodySmall)
-                    Text("For now, send one file at a time and confirm it appears in Downloads before sending another. Browser 'started' is not proof of native admission or installation.",
+                    Text("Cinderbox accepts consecutive browser requests into a bounded session queue. Check Browser requests and Downloads for each file; browser 'started' is not proof of native admission or installation.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Custom extension pairing below is legacy and is not required for standard NXM links. Disable the legacy extension during userscript testing to avoid duplicate handling.",

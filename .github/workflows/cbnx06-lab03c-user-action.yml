@@ -42,5 +42,20 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleCbnxLab
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleCbnxLab 2>&1 | tee "$log"; then
+              break
+            fi
+            # Retry only the observed dependency transport failure, not Kotlin/test failures.
+            if ! grep -q 'Received status code 429 from server' "$log" ||
+               ! grep -q 'Could not resolve all files for configuration' "$log" ||
+               grep -Eq '^e: |[0-9]+ tests completed, [1-9][0-9]* failed' "$log" ||
+               [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Dependency HTTP 429; retrying after bounded backoff ($attempt/3)"
+            sleep "$((attempt * 30))"
+          done
           echo 'LAB03C_HOSTED_SOURCE_ONLY_NO_PHYSICAL_CLAIM'

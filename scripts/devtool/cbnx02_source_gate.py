@@ -174,7 +174,7 @@ assert 'source.equals("nexus", ignoreCase = true) && source != "nexus"' in ledge
 # Nexus NXM and manual-review paths must surface refused admissions and preserve receipts.
 require('app/src/main/java/com/sdvsync/MainActivity.kt', [
     'val admission = downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId)',
-    'nxmNotice = admission.userMessage'])
+    'message = admission.userMessage', 'queue.finish(parsed, message)'])
 require('app/src/main/java/com/sdvsync/ui/viewmodels/ModDetailViewModel.kt', [
     'if (!admission.accepted)', 'error = admission.userMessage'])
 reviewvm=require('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt', [

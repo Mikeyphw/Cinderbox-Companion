@@ -22,6 +22,6 @@ Reference: Nexus Batch Download (Listing Pages) v2.6.0, GPL-3.0-or-later, SHA-25
 
 ## Remaining work
 
-CB-US02 must replace the existing single-flight drop with bounded serial admission and deterministic duplicate policy; do not claim batch reliability yet. CB-US03 adds recovery/identity qualification. CB-US04 tests physical Firefox/userscript-manager behavior. CB-US05 retires legacy extension/pairing only after qualification; CB-US06 runs full acceptance. Existing legacy and LAB CI stay intact for now.
+CB-US02 replaces the single-flight drop with a 32-request process-local FIFO, including the active resolver. Exact mod/file duplicates in the FIFO are refused; the existing atomic journal independently refuses protected duplicate downloads. Expiry is checked again before resolution. The Downloads screen exposes waiting, resolving and the last 32 redacted results. Pending authorizations do not survive process death and must be resent; journal-admitted downloads retain their normal recovery semantics. Do not claim browser delivery reliability yet. CB-US03 adds recovery/identity qualification. CB-US04 tests physical Firefox/userscript-manager behavior. CB-US05 retires legacy extension/pairing only after qualification; CB-US06 runs full acceptance. Existing legacy and LAB CI stay intact for now.
 
 No live Firefox, Nexus, Android device, or release qualification is implied by source checks.
