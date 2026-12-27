@@ -12,6 +12,10 @@ import java.util.*;
 /** USF02/03: temporary authenticated listener, optional identity-only batch admission. */
 public final class UserscriptProbe {
     public static final int PORT = 38473;
+    public static final String WAKE_URI = "cinderbox-companion://userscript/connect";
+    /** Exact, credential-free wake signal. Never authority for registration or admission. */
+    public static boolean isWakeUri(String value) { return WAKE_URI.equals(value); }
+
     public static final UserscriptProbe INSTANCE = new UserscriptProbe(PORT, 600_000, 120_000);
     private final int port;
     private final long windowMs, codeMs;

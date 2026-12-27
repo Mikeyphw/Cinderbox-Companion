@@ -140,23 +140,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!BuildConfig.CBNX_LAB) lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val trust = File(noBackupFilesDir, "userscript-trusted-browser-v1")
-                val probe = UserscriptProbe.INSTANCE
-                if (probe.hasRememberedBrowser(trust))
-                    probe.resumeRememberedDownloads(File(filesDir, "userscript-batches-v1"),
-                        File(filesDir, "userscript-batch-runs-v1"),
-                        UserscriptNativeAdmission(applicationContext, nexusSource, downloadManager), trust)
-            }.onFailure { Log.w(NXM_DIAG_TAG, "USF09_RECONNECT_UNAVAILABLE") }
+        resumeUserscriptBridge(false)
+    }
+
+    private fun resumeUserscriptBridge(wake: Boolean) {
+        if (BuildConfig.CBNX_LAB) return
+        lifecycleScope.launch {
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching {
+                    val trust = File(noBackupFilesDir, "userscript-trusted-browser-v1")
+                    val probe = UserscriptProbe.INSTANCE
+                    if (!probe.hasRememberedBrowser(trust)) false
+                    else {
+                        probe.resumeRememberedDownloads(File(filesDir, "userscript-batches-v1"),
+                            File(filesDir, "userscript-batch-runs-v1"),
+                            UserscriptNativeAdmission(applicationContext, nexusSource, downloadManager), trust)
+                        probe.snapshot().let { it.listening && it.remembered }
+                    }
+                }
+            }
+            if (result.isFailure) Log.w(NXM_DIAG_TAG, "USF10_RECONNECT_UNAVAILABLE")
+            if (wake) nxmNotice = when {
+                result.isFailure -> "Cinderbox connection unavailable. Check Settings."
+                result.getOrDefault(false) -> "Browser connection ready. Return to Nexus to continue."
+                else -> "Enable direct connection in Cinderbox Settings once."
+            }
         }
     }
+
+    private fun isUserscriptWakeScheme(intent: Intent?): Boolean =
+        intent?.data?.scheme.equals("cinderbox-companion", ignoreCase = true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        openDownloadsRequested = intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
-        highlightedDownloadJobId = intent?.getStringExtra("cinderbox_download_job_id")
+        openDownloadsRequested = !isUserscriptWakeScheme(intent) && intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
+        highlightedDownloadJobId = if (isUserscriptWakeScheme(intent)) null else intent?.getStringExtra("cinderbox_download_job_id")
         handleIncomingIntent(intent)
         // Only launch a foreground service from a STARTED (visible) Activity.
         // The service remains active while the app is backgrounded and until logout/opt-out.
@@ -215,7 +234,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra("cinderbox_open_downloads", false)) {
+        if (!isUserscriptWakeScheme(intent) && intent.getBooleanExtra("cinderbox_open_downloads", false)) {
             highlightedDownloadJobId = intent.getStringExtra("cinderbox_download_job_id")
             openDownloadsRequested = true
         }
@@ -230,6 +249,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         val uri = intent.data
+        if (isUserscriptWakeScheme(intent)) {
+            // Consume every variant; malformed wake links never become imports or Nexus requests.
+            intent.data = null
+            if (intent.action == Intent.ACTION_VIEW && UserscriptProbe.isWakeUri(uri?.toString()))
+                resumeUserscriptBridge(true)
+            return
+        }
         if (uri?.scheme.equals("nxm", ignoreCase = true)) {
             // Safe physical-device witness; never log uri.toString(), auth keys, or URLs.
             Log.i(NXM_DIAG_TAG, if (intent.action == Intent.ACTION_VIEW)

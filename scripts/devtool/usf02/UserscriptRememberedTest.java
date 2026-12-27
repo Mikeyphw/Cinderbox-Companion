@@ -21,6 +21,11 @@ public class UserscriptRememberedTest {
             ("cb-usf09-reconnect:"+challenge).getBytes(StandardCharsets.US_ASCII)));
     }
     public static void main(String[] args)throws Exception{
+        check(UserscriptProbe.isWakeUri("cinderbox-companion://userscript/connect"));
+        for(String uri:new String[]{null,"cinderbox-companion://userscript/connect?batch=1",
+            "cinderbox-companion://userscript/connect#token","cinderbox-companion://userscript/connect/",
+            "cinderbox-companion://evil/connect","nxm://stardewvalley/mods/1/files/2"})
+            check(!UserscriptProbe.isWakeUri(uri));
         Path root=Files.createTempDirectory("cb-usf09");
         File directory=root.resolve("registry").toFile(),runs=root.resolve("runs").toFile(),trust=root.resolve("trust").toFile();
         UserscriptDownloadCoordinator.Admission adapter=new UserscriptDownloadCoordinator.Admission(){

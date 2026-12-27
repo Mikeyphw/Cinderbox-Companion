@@ -26,6 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - run: python3 scripts/devtool/usf02/wake_contract.py
       - run: |
           mkdir -p /tmp/usf02-classes
           javac --release 11 -d /tmp/usf02-classes app/src/main/java/com/sdvsync/mods/UserscriptProbe.java app/src/main/java/com/sdvsync/mods/UserscriptBatchRegistry.java app/src/main/java/com/sdvsync/mods/UserscriptDownloadCoordinator.java app/src/main/java/com/sdvsync/mods/UserscriptInstallPolicyStore.java app/src/main/java/com/sdvsync/mods/UserscriptOutcomeStore.java scripts/devtool/usf02/*.java
