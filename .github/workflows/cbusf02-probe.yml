@@ -1,0 +1,26 @@
+name: CB-USF02 transport probe
+on:
+  pull_request:
+    paths:
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptProbe.java'
+      - 'app/src/main/java/com/sdvsync/ui/screens/UserscriptProbePanel.kt'
+      - 'app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt'
+      - 'scripts/devtool/usf02/**'
+      - '.github/workflows/cbusf02-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: |
+          mkdir -p /tmp/usf02-classes
+          javac --release 11 -d /tmp/usf02-classes app/src/main/java/com/sdvsync/mods/UserscriptProbe.java scripts/devtool/usf02/UserscriptProbeTest.java
+          java -cp /tmp/usf02-classes UserscriptProbeTest

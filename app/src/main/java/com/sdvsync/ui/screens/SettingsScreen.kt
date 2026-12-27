@@ -513,6 +513,9 @@ fun SettingsScreen(
             }
             SettingsSectionGap()
 
+            UserscriptProbePanel()
+            SettingsSectionGap()
+
             // US05: historical pairing remains an explicit, process-only fallback until physical qualification.
             val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
             if (!BuildConfig.CBNX_LAB) {
