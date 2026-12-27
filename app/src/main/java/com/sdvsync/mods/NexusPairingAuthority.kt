@@ -21,7 +21,8 @@ internal object NexusPairingAuthority {
     private val nexusKey = Regex("(?i)^Nexus:([1-9][0-9]{0,11})$")
 
     private data class Installed(val uniqueId: String, val version: String, val enabled: Boolean)
-    private data class Inventory(val qualified: Boolean, val linked: Map<String, List<Installed>>)
+    private data class Inventory(val qualified: Boolean, val linked: Map<String, List<Installed>>,
+                                 val duplicateIds: Set<String> = emptySet())
 
     private fun JSONObject.stringCI(name: String): String? {
         val key = keys().asSequence().firstOrNull { it.equals(name, ignoreCase = true) } ?: return null
@@ -38,10 +39,12 @@ internal object NexusPairingAuthority {
         if (Files.isSymbolicLink(modsDir.toPath()) || !modsDir.isDirectory || !modsDir.canRead()) {
             return Inventory(false, emptyMap())
         }
-        val children = modsDir.listFiles() ?: return Inventory(false, emptyMap())
-        if (children.size > MAX_FOLDERS) return Inventory(false, emptyMap())
         val found = linkedMapOf<String, MutableList<Installed>>()
+        val ids = mutableSetOf<String>()
+        val duplicateIds = mutableSetOf<String>()
         return try {
+            val children = ModTreePaths.manifests(modsDir)
+            if (children.size > MAX_FOLDERS) return Inventory(false, emptyMap())
             for (folder in children.sortedBy { it.name.lowercase(Locale.ROOT) }) {
                 if (Files.isSymbolicLink(folder.toPath())) return Inventory(false, emptyMap())
                 if (!folder.isDirectory) continue
@@ -56,6 +59,8 @@ internal object NexusPairingAuthority {
                 if (!uniqueId.matches(id) || !versionPattern.matches(version)) {
                     return Inventory(false, emptyMap())
                 }
+                val canonicalId = id.lowercase(Locale.ROOT)
+                if (!ids.add(canonicalId)) duplicateIds += canonicalId
                 val rawKeys = json.arrayCI("UpdateKeys") ?: continue
                 if (rawKeys.length() > 32) return Inventory(false, emptyMap())
                 val seen = mutableSetOf<String>()
@@ -65,11 +70,11 @@ internal object NexusPairingAuthority {
                     val nexusId = match.groupValues[1]
                     if (positiveId.matches(nexusId) && seen.add(nexusId)) {
                         found.getOrPut(nexusId) { mutableListOf() }.add(
-                            Installed(id.lowercase(Locale.ROOT), version, !folder.name.startsWith(".")))
+                            Installed(canonicalId, version, !ModTreePaths.disabled(ModTreePaths.relative(modsDir, folder))))
                     }
                 }
             }
-            Inventory(true, found)
+            Inventory(true, found, duplicateIds)
         } catch (_: Exception) {
             // An inaccessible manifest must not masquerade as a clean inventory.
             Inventory(false, emptyMap())
@@ -100,7 +105,7 @@ internal object NexusPairingAuthority {
             val manifestState = when {
                 !inventory.qualified -> "UNKNOWN"
                 entries.isEmpty() -> "NOT_LINKED"
-                entries.size != 1 || distinct.size != 1 -> "AMBIGUOUS"
+                entries.size != 1 || distinct.size != 1 || distinct.any { it in inventory.duplicateIds } -> "AMBIGUOUS"
                 entries.single().enabled -> "PRESENT"
                 else -> "DISABLED_PRESENT"
             }

@@ -66,6 +66,26 @@ class ModSelectionPolicyTest {
         assertTrue(p.blockers.any { it.message.contains("collision") })
         val malformed = ModSelectionPolicy.preview(listOf(mod("X", "../X")),setOf("X"),false)
         assertTrue(malformed.blockers.any { it.message.contains("Unsafe folder") })
+        assertTrue(malformed.steps.isEmpty())
+        // Even a no-op must report unsafe inventory, not produce an apparently safe plan.
+        val noOp = ModSelectionPolicy.preview(listOf(mod("X", "Category/../X")),setOf("X"),true)
+        assertTrue(noOp.blockers.any { it.message.contains("Unsafe folder") })
+    }
+
+    @Test fun nestedPathsPreserveCategoryAndDetectCaseInsensitiveCollision() {
+        val selected = mod("A", "Content/Packs/.Alpha", false)
+        val other = mod("B", "Frameworks/Alpha", true)
+        val safe = ModSelectionPolicy.preview(listOf(selected, other), setOf("A"), true)
+        assertTrue(safe.blockers.isEmpty())
+        assertEquals("Content/Packs/Alpha", safe.steps.single().toFolder)
+
+        val collision = mod("B", "content/packs/alpha", true)
+        val blocked = ModSelectionPolicy.preview(listOf(selected, collision), setOf("A"), true)
+        assertTrue(blocked.blockers.any { it.message.contains("collision") })
+
+        val hidden = ModSelectionPolicy.preview(listOf(mod("X", ".Category/X", false)), setOf("X"), true)
+        assertTrue(hidden.blockers.any { it.message.contains("Hidden category") })
+        assertTrue(hidden.steps.isEmpty())
     }
 
     @Test fun emptyAndOversizeSelectionNeverProduceExecutablePlan() {

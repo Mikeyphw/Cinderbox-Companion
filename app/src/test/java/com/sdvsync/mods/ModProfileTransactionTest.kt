@@ -102,4 +102,18 @@ class ModProfileTransactionTest {
             assertTrue(File(root, "private/m8-profile-transaction.properties").exists())
         } finally { root.deleteRecursively() }
     }
+    @Test fun nestedProfileRecoveryRestoresOriginalLocation() {
+        val (root, mods, tx) = fixture()
+        try {
+            val category = File(mods, "Content/Packs").apply { mkdirs() }
+            val source = File(category, "alpha").apply { mkdir() }
+            val target = File(category, ".alpha")
+            tx.prepare(listOf(ProfileFolderMove("Content/Packs/alpha", "Content/Packs/.alpha")))
+            assertTrue(source.renameTo(target))
+            assertTrue(ModProfileTransaction(File(root, "private"), mods).recover())
+            assertTrue(source.isDirectory)
+            assertFalse(target.exists())
+        } finally { root.deleteRecursively() }
+    }
+
 }

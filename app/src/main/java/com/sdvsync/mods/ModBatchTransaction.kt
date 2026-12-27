@@ -10,8 +10,9 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 
-/** A validated extracted mod folder, destined for exactly one Mods/ direct child. */
-internal data class BatchModEntry(val targetName: String, val sourceFolder: File)
+/** A validated extracted mod folder, destined for exactly one validated Mods-relative folder. */
+internal data class BatchModEntry(val targetName: String, val sourceFolder: File,
+                                  val mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE)
 
 /**
  * Journaled all-or-rollback ZIP installation. All incoming files are staged on the Mods
@@ -32,22 +33,40 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
         require(!exists(modsDir) || modsDir.isDirectory) { "Mods folder unavailable" }
     }
     private fun safeName(name: String): File {
-        require(name.isNotBlank() && name != "." && name != ".." &&
-            '/' !in name && '\\' !in name && '\u0000' !in name &&
-            !name.startsWith(".m9-batch-")) { "Unsafe mod folder name" }
         safeRoot()
-        val child = File(modsDir, name)
-        require(!Files.isSymbolicLink(child.toPath()) &&
-            child.canonicalFile.parentFile == modsDir.canonicalFile) { "Unsafe mod folder path" }
-        return child
+        return ModTreePaths.resolve(modsDir, name)
     }
     private fun cleanTree(directory: File) {
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath())) { "Unsafe mod tree" }
         directory.walkTopDown().onEnter { folder ->
             require(!Files.isSymbolicLink(folder.toPath())) { "Symlink in mod tree" }
+            val names = requireNotNull(folder.listFiles()).map { it.name.lowercase(java.util.Locale.ROOT) }
+            require(names.size == names.distinct().size) { "Case-ambiguous mod tree" }
             true
         }.forEach { require(!Files.isSymbolicLink(it.toPath())) { "Symlink in mod tree" } }
     }
+    /** Never turn a directory into a file, or silently discard a conflicting case alias. */
+    internal fun validateMergeShape(existing: File, source: File) {
+        cleanTree(existing)
+        cleanTree(source)
+        source.walkTopDown().filter { it != source }.forEach { file ->
+            val relative = file.relativeTo(source).invariantSeparatorsPath
+            var target = existing
+            for (segment in relative.split('/')) {
+                if (target.isDirectory) {
+                    val matches = requireNotNull(target.listFiles()).filter { it.name.equals(segment, true) }
+                    require(matches.size <= 1 && (matches.isEmpty() || matches.single().name == segment)) {
+                        "Merge has a case-conflicting path"
+                    }
+                }
+                target = File(target, segment)
+            }
+            require(!exists(target) || file.isDirectory == target.isDirectory) {
+                "Merge has a file/folder conflict; choose clean replacement"
+            }
+        }
+    }
+
     /** Content and path fingerprint; reject an edited mod rather than delete someone else's data. */
     private fun treeHash(folder: File): String {
         cleanTree(folder)
@@ -113,7 +132,7 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
                 (had && !Regex("[0-9a-f]{64}").matches(old)) || (!had && old.isNotEmpty())) return null
             Step(name, had, old, new)
         }
-        if (steps.map { it.name.lowercase(java.util.Locale.ROOT) }.toSet().size != count) return null
+        if (!ModTreePaths.disjoint(steps.map { it.name })) return null
         val work = File(modsDir, ".m9-batch-$id")
         if (!work.isDirectory || Files.isSymbolicLink(work.toPath()) ||
             work.canonicalFile.parentFile != modsDir.canonicalFile) return null
@@ -181,7 +200,7 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
         check(!exists(journal)) { "Mod batch recovery pending" }
         check(modsDir.isDirectory || modsDir.mkdirs()) { "Mods destination inaccessible" }
         val names = entries.map { it.targetName.lowercase(java.util.Locale.ROOT) }
-        require(names.size == names.toSet().size) { "Duplicate mod destination folders" }
+        require(ModTreePaths.disjoint(names)) { "Duplicate or overlapping mod destination folders" }
         if (expectedExistingDigest != null) check(
             destinationFingerprint(entries.map { it.targetName }) == expectedExistingDigest
         ) { "Installed mod files changed after approval" }
@@ -200,11 +219,19 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
             val steps = entries.mapIndexed { i, entry ->
                 val incoming = stageFolder(workspace, i)
                 check(incoming.parentFile.mkdirs() || incoming.parentFile.isDirectory)
-                check(entry.sourceFolder.copyRecursively(incoming, overwrite = false)) { "Failed to stage mod" }
-                cleanTree(incoming)
                 val existing = targets[i]
                 val had = exists(existing)
                 val originalHash = if (had) treeHash(existing) else ""
+                cleanTree(entry.sourceFolder)
+                if (had && entry.mode == ModReplacementMode.MERGE_FILES) {
+                    validateMergeShape(existing, entry.sourceFolder)
+                    check(existing.copyRecursively(incoming, overwrite = false)) { "Failed to stage original mod" }
+                    check(treeHash(incoming) == originalHash) { "Original changed while staging merge" }
+                    check(entry.sourceFolder.copyRecursively(incoming, overwrite = true)) { "Failed to stage merged mod" }
+                } else {
+                    check(entry.sourceFolder.copyRecursively(incoming, overwrite = false)) { "Failed to stage mod" }
+                }
+                cleanTree(incoming)
                 if (had) {
                     val config = File(existing, "config.json")
                     if (config.isFile) {

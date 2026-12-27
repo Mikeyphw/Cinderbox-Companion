@@ -11,12 +11,12 @@ class M8ProfileSafety(unittest.TestCase):
   self.assertLess(source.index('prepare(moves)\n        try {'),source.index('check(source.renameTo(target))'))
   for anchor in ('stream.fd.sync()', 'moves.indices.reversed()',
                  'if (f == t', 'target.renameTo(source)', 'journal.delete()',
-                 'LinkOption.NOFOLLOW_LINKS', 'Files.isSymbolicLink(child.toPath())'):
+                 'LinkOption.NOFOLLOW_LINKS', 'ModTreePaths.resolve('):
    self.assertIn(anchor,source)
   self.assertNotIn('deleteRecursively(',source)
  def test_all_mod_operations_recover_pending_profile(self):
   src=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  for signature in ('restoreSnapshot(id: String)', 'previewFromZip(zipFile: File)',
+  for signature in ('restoreSnapshot(id: String)', 'previewFromZip(zipFile: File,',
                     'listInstalledMods(): List<InstalledMod>', 'applyProfileSafely(profile: ModProfile',
                     'enableMod(folderName: String)', 'disableMod(folderName: String)',
                     'removeMod(folderName: String)'):

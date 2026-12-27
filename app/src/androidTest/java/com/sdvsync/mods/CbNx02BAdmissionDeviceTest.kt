@@ -21,7 +21,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Synthetic app-private journal fixtures. No Nexus network, game data or install calls. */
+/** Synthetic app-private journal fixtures. No Nexus network or live game data; nested install qualification uses cache-only fixtures. */
 @RunWith(AndroidJUnit4::class)
 class CbNx02BAdmissionDeviceTest {
     private class FixtureContext(base: Context) : ContextWrapper(base) {
@@ -58,7 +58,58 @@ class CbNx02BAdmissionDeviceTest {
         }
     }
 
+    private fun qualifyNestedModOperations() {
+        val context = fixture()
+        val root = context.filesDir
+        val mods = File(root, "Mods").apply { mkdir() }
+        val category = File(mods, "Content/Packs").apply { mkdirs() }
+        val manager = ModFileManager(context, ModManifestParser(), mods)
+        fun archive(version: String): File = File(root, "fixture.zip").also { file ->
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("Alpha/manifest.json"))
+                zip.write("""{"Name":"Alpha","Author":"Fixture","Version":"$version","Description":"Test","UniqueID":"Fixture.Alpha"}""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("Alpha/new.txt"))
+                zip.write(version.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        try {
+            val first = archive("1.0.0")
+            val add = manager.previewFromZip(first, category = "Content/Packs")
+            assertEquals("Content/Packs/Alpha", add.changes.single().folder)
+            assertTrue(manager.installFromZip(first, add.approvalKey, category = "Content/Packs") is com.sdvsync.mods.models.InstallResult.Success)
+            val leaf = File(category, "Alpha")
+            File(leaf, "stale.txt").writeText("keep")
+            File(leaf, "config.json").writeText("{}")
+            val second = archive("2.0.0")
+            val merge = manager.previewFromZip(second, ModReplacementMode.MERGE_FILES)
+            assertEquals("Content/Packs/Alpha", merge.changes.single().folder)
+            assertTrue(manager.installFromZip(second, merge.approvalKey) is com.sdvsync.mods.models.InstallResult.Error)
+            assertTrue(manager.installFromZip(second, merge.approvalKey, ModReplacementMode.MERGE_FILES) is com.sdvsync.mods.models.InstallResult.Success)
+            assertTrue(File(leaf, "stale.txt").isFile)
+            val clean = manager.previewFromZip(second, ModReplacementMode.CLEAN_REPLACE)
+            assertTrue(manager.installFromZip(second, clean.approvalKey) is com.sdvsync.mods.models.InstallResult.Success)
+            assertFalse(File(leaf, "stale.txt").exists())
+            assertTrue(File(leaf, "config.json").isFile)
+            assertTrue(manager.disableMod("Content/Packs/Alpha"))
+            assertFalse(manager.listInstalledMods().single().enabled)
+            assertTrue(manager.enableMod("Content/Packs/.Alpha"))
+            val other = File(mods, "Other/Alpha").apply { mkdirs() }
+            File(leaf, "manifest.json").copyTo(File(other, "manifest.json"))
+            assertEquals(2, manager.listInstalledMods().size)
+            assertTrue(runCatching { manager.previewFromZip(second) }.isFailure)
+            assertTrue(manager.removeMod("Other/Alpha"))
+            assertTrue(manager.removeMod("Content/Packs/Alpha"))
+            assertTrue(category.isDirectory)
+            val retained = manager.listRetainedSnapshots().first { it.folder == "Content/Packs/Alpha" }
+            assertTrue(manager.restoreSnapshot(retained.id))
+            assertEquals("Content/Packs/Alpha", manager.listInstalledMods().single().folderName)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun differentExactFileCanAdmitWithoutModLevelLock() {
+        qualifyNestedModOperations()
         val context = fixture()
         journalForState(context, "PAUSED")
         // US03: use isolated preferences and the real journal, with no network or service start.

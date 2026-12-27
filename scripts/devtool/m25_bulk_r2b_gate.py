@@ -17,7 +17,7 @@ def main():
         (FILE_MANAGER, SELECTION, VM, SCREEN, ENGINE, TESTS))
     assert 'fun previewBulkWithWitness(' in fm
     assert 'bulkTransactions.review(' in fm
-    assert 'Avoid parseMod()' in fm and 'manifestFile.length() in 1..262144L' in fm
+    assert 'scanInventory(withSize = false)' in fm and 'manifest.length() in 1..262144L' in (ROOT / 'app/src/main/java/com/sdvsync/mods/ModTreePaths.kt').read_text()
     assert 'physical.sourceHashes[index]' in fm and 'physical.rootWitness' in fm
     assert 'MessageDigest.getInstance("SHA-256")' in fm
     assert 'val preparedBulk = preview.copy(filesystemWitness = proof)' in fm

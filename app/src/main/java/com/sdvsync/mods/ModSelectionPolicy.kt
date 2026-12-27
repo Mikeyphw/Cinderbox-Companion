@@ -45,8 +45,7 @@ object ModSelectionPolicy {
         ModGroupMode.ALL -> "Installed mods"
     }
 
-    private fun safeName(s: String): Boolean = s.isNotBlank() && s != "." && s != ".." &&
-        '/' !in s && '\\' !in s && s.none { it.isISOControl() }
+    private fun safeName(s: String): Boolean = ModTreePaths.valid(s)
 
     /** Plan ONLY. Folder bytes, symlinks and journal state must be independently verified by R2. */
     fun preview(mods: List<InstalledMod>, requestedIds: Set<String>, enable: Boolean): ModBulkPreview {

@@ -7,6 +7,8 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 
+enum class ModReplacementMode { MERGE_FILES, CLEAN_REPLACE }
+
 /** A review is bound to the *bytes* of the archive, not merely its filename. */
 data class ModReviewChange(
     val modName: String,
@@ -19,8 +21,10 @@ data class ModReviewChange(
 )
 
 data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChange>,
-                             val existingDigest: String = "") {
-    val approvalKey: String get() = sha256 + ":" + existingDigest + ":" + changes.joinToString("|") {
+                             val existingDigest: String = "", val replacementMode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+                             val category: String = "") {
+    val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
+    val approvalKey: String get() = sha256 + ":" + existingDigest + ":" + replacementMode.name + ":" + category + ":" + changes.joinToString("|") {
         "${it.uniqueId}:${it.folder}:${it.action}:${it.added}:${it.replaced}:${it.removed}"
     }
 }
@@ -33,8 +37,7 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
     private val journal get() = File(privateRoot, "mod-operation.properties")
 
     private fun validateName(name: String) {
-        require(name.isNotBlank() && name != "." && name != ".." &&
-            '/' !in name && '\\' !in name && '\u0000' !in name) { "Invalid mod folder name" }
+        require(ModTreePaths.valid(name)) { "Invalid mod folder path" }
     }
 
     private fun ensureNoLinks(root: File) {
@@ -60,7 +63,8 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
     }
 
     fun snapshot(folder: File): ModSnapshot? {
-        validateName(folder.name)
+        val relative = ModTreePaths.relative(modsDir, folder)
+        ModTreePaths.resolve(modsDir, relative)
         if (!folder.exists()) return null
         check(folder.isDirectory) { "Mod replacement target is not a directory" }
         ensureNoLinks(folder)
@@ -73,12 +77,12 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
             val data = File(staging, "files")
             check(folder.copyRecursively(data, overwrite = false)) { "Mod snapshot copy failed" }
             val metadata = Properties().apply {
-                setProperty("folder", folder.name)
+                setProperty("folder", relative)
                 setProperty("created_at", System.currentTimeMillis().toString())
             }
             File(staging, "snapshot.properties").outputStream().use { metadata.store(it, "Mod snapshot") }
             check(staging.renameTo(destination)) { "Cannot commit retained mod snapshot" }
-            return ModSnapshot(id, folder.name, metadata.getProperty("created_at").toLong())
+            return ModSnapshot(id, relative, metadata.getProperty("created_at").toLong())
         } finally {
             if (staging.exists()) staging.deleteRecursively()
         }
@@ -122,7 +126,7 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
         val data = Properties().apply { journal.inputStream().use { load(it) } }
         val name = data.getProperty("folder") ?: return false
         runCatching { validateName(name) }.getOrElse { return false }
-        val target = File(modsDir, name)
+        val target = runCatching { ModTreePaths.resolve(modsDir, name) }.getOrElse { return false }
         // An initial install has no prior snapshot. Its journal is ambiguous after a crash:
         // neither a missing target nor an unrecognized existing directory proves success.
         // Keep the journal and block further modifications until explicitly reviewed.
@@ -147,19 +151,26 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
         return true
     }
 
+    fun snapshotManifest(id: String): File? {
+        val snapshot = list().firstOrNull { it.id == id } ?: return null
+        val source = File(backupRoot, "${snapshot.id}/files")
+        ensureNoLinks(source)
+        return File(source, "manifest.json").takeIf { it.isFile }
+    }
+
     fun restore(id: String): Boolean {
         require(Regex("[0-9a-f-]{36}").matches(id)) { "Invalid snapshot identifier" }
         check(recover()) { "Unresolved previous mod operation" }
         val backup = list().firstOrNull { it.id == id } ?: return false
         val source = File(backupRoot, "$id/files")
         ensureNoLinks(source)
-        val target = File(modsDir, backup.folder)
+        val target = ModTreePaths.resolve(modsDir, backup.folder)
         ensureNoLinks(target)
         val current = snapshot(target) // Restore must itself be reversible.
         val stage = File(modsDir, ".m5-restore-${UUID.randomUUID()}")
         check(source.copyRecursively(stage, overwrite = false)) { "Could not prepare restore" }
         val hold = File(modsDir, ".m5-hold-${UUID.randomUUID()}")
-        begin(target.name, current, "restore")
+        begin(backup.folder, current, "restore")
         try {
             if (target.exists()) check(target.renameTo(hold)) { "Cannot move existing mod aside" }
             check(stage.renameTo(target)) { "Cannot activate restored mod" }
@@ -240,6 +251,11 @@ internal class ModReviewQueue(private val root: File) {
             props.getProperty("file_id") ?: "",
             props.getProperty("sha256") ?: "",
             props.getProperty("job_id") ?: "")
+    }
+
+    fun <T> withReceipt(expected: Receipt, action: () -> T): T = synchronized(queueLock) {
+        check(receipt() == expected && hasPending()) { "Review head changed; reopen the archive" }
+        action()
     }
 
     fun description(): String = receipt().name

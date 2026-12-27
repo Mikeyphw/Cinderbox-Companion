@@ -72,6 +72,20 @@ class ModCompatibilityTest {
         val preview = ModCompatibility.preview(listOf(pack), ModProfile("x", setOf("pack")))
         assertTrue(preview.blockers.any { it.message.contains("provider") })
     }
+    @Test fun nestedProfileRejectsMalformedInventoryAndOverlappingDestinations() {
+        val invalid = mod("bad").copy(folderName = "Category/../Bad")
+        val unchanged = ModCompatibility.preview(listOf(invalid), ModProfile("x", setOf("bad")))
+        assertTrue(unchanged.blockers.any { it.message.contains("Unsafe folder") })
+        assertTrue(unchanged.steps.isEmpty())
+
+        val a = mod("a", enabled = false).copy(folderName = "Content/.Alpha")
+        val b = mod("b").copy(folderName = "Content/Alpha/Child")
+        val blocked = ModCompatibility.preview(listOf(a, b), ModProfile("x", setOf("a", "b")))
+        assertTrue(blocked.blockers.any { it.message.contains("collision") })
+        val normal = ModCompatibility.preview(listOf(a), ModProfile("x", setOf("a")))
+        assertTrue(normal.blockers.isEmpty())
+        assertEquals("Content/Alpha", normal.steps.single().toFolder)
+    }
     @Test fun unfamiliarVersionsFailConservatively() {
         assertNull(ModCompatibility.atLeast("whatever", "1.0.0"))
         assertFalse(ModCompatibility.atLeast("1.4.9", "1.5.0")!!)

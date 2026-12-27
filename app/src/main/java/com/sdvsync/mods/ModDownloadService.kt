@@ -306,7 +306,10 @@ class ModDownloadService : Service() {
             downloaded = true
             phase = "validation"
             updateProgressNotification("Validating mod archive")
-            if (ModDownloadPreferences.requiresApproval(this)) {
+            val requireApproval = ModDownloadPreferences.requiresApproval(this)
+            val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
+            // Even with general approval off, existing mods require an explicit strategy.
+            if (requireApproval || autoPreview?.requiresReplacement != false) {
                 ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
                     item.fileId, item.id)
                 retainedForReview = true
@@ -318,7 +321,7 @@ class ModDownloadService : Service() {
             } else {
                 // The exact same ZIP, destination fingerprint, archive budget and journaled
                 // atomic installer used by the manual review path remain mandatory.
-                val preview = fileManager.previewFromZip(tmp)
+                val preview = requireNotNull(autoPreview)
                 phase = "installation"
                 synchronized(workLock) {
                     check(journal.update(item.id, "INSTALLING",

@@ -193,4 +193,17 @@ class ModBulkTransactionTest {
             assertFalse(File(f.privateRoot, "m25-bulk-transaction.properties").exists())
         } finally { f.clean() }
     }
+    @Test fun nestedBulkReviewAndApplyPreserveCategory() {
+        val f = fixture()
+        try {
+            val folder = File(f.mods, "Category/Packs").apply { mkdirs() }
+            f.folder("Category/Packs/alpha")
+            val bytes = f.bytes("Category/Packs/alpha")
+            val tx = f.manager()
+            val review = tx.review(listOf(ProfileFolderMove("Category/Packs/alpha", "Category/Packs/.alpha")), fingerprint)
+            assertEquals(1, tx.apply(review, fingerprint))
+            assertTrue(folder.isDirectory)
+            assertBytes(bytes, f.bytes("Category/Packs/.alpha"))
+        } finally { f.clean() }
+    }
 }

@@ -184,8 +184,16 @@ reviewvm=require('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewMode
     'record.source == reviewReceipt.source', 'record.modId == reviewReceipt.modId',
     'record.fileId == reviewReceipt.fileId',
     'row.status in setOf("REVIEW_REQUIRED", "BLOCKED")',
-    'check(ModDownloadJournal(context).update(receipt.jobId, "INSTALLED"',
+    'check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED"',
     '"Cannot discard uncertain installation evidence"'])
+
+# CB-MOD07 HF01: a synchronous receipt lock must not contain suspend DataStore writes.
+confirm = reviewvm.split('fun confirmPendingReview()', 1)[1].split('fun discardPendingReview()', 1)[0]
+locked, outside = confirm.split('when (installedResult)', 1)
+assert 'val installedResult = pending.withReceipt(reviewReceipt)' in locked
+assert 'dataStore.setModMetadata' not in locked and 'dataStore.setModMetadata' in outside
+assert locked.index('update(reviewReceipt.jobId, "INSTALLED"') < locked.index('pending.clear()')
+assert 'reviewReceipt.source' in outside and 'Install succeeded, metadata update failed' in outside
 
 # CB-NX05A: actual mod-level and archive-level statuses remain independent.
 # Canonical CB-NX02 device roster now includes the exact-job inspection action.

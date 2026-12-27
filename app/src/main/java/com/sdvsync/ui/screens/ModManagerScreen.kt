@@ -116,12 +116,13 @@ fun ModManagerScreen(
     LaunchedEffect(state.importMessage) { viewModel.refreshSafetyState() }
     if (state.hasPendingReview) {
         AlertDialog(onDismissRequest = {}, title = { Text("Review mod installation") },
-            text = { Column {
+            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Text(state.pendingLabel)
                 if (state.pendingModId.isNotBlank()) Text("Nexus mod: ${state.pendingModId}")
                 if (state.pendingFileId.isNotBlank()) Text("Exact Nexus file: ${state.pendingFileId}")
                 if (state.pendingDigest.isNotBlank()) Text("Archive SHA-256: ${state.pendingDigest}",
                     style = MaterialTheme.typography.bodySmall)
+                ModInstallReviewOptions(state, viewModel::chooseReplacementMode, viewModel::chooseInstallCategory)
                 state.pendingPreview?.changes?.forEach { c ->
                     Spacer(Modifier.height(8.dp))
                     Text("${c.action}: ${c.modName} → ${c.folder}")
@@ -134,7 +135,7 @@ fun ModManagerScreen(
                     style = MaterialTheme.typography.bodySmall)
             } },
             confirmButton = { TextButton(onClick = viewModel::confirmPendingReview,
-                enabled = state.pendingPreview != null && !state.isApplyingReview) { Text("Approve install") } },
+                enabled = state.canInstallReviewed) { Text("Approve install") } },
             dismissButton = { TextButton(onClick = viewModel::discardPendingReview,
                 enabled = !state.isApplyingReview) { Text("Discard archive") } })
     }
