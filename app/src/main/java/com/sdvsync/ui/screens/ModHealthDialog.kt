@@ -61,7 +61,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                 Text("Read-only diagnostics, not install approval. Back up mods and stop the game before manual repairs.",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Installed mods", "SMAPI log", "Dependencies").forEachIndexed { index, title ->
+                    listOf("Installed mods", "SMAPI log", "Dependencies", "Conflicts").forEachIndexed { index, title ->
                         if (tab == index) Button(onClick = { tab = index }, modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(title) }
                         else OutlinedButton(onClick = { tab = index }, modifier = Modifier.weight(1f),
@@ -151,8 +151,12 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                             }
                         }
                     } ?: Spacer(Modifier.weight(1f))
-                } else {
+                } else if (tab == 2) {
                     ModDependencyPanel(model, state, incoming, Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    ModConflictPanel(model, state,
+                        onImportLog = { importLog.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                        modifier = Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
