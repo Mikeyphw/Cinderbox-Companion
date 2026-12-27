@@ -28,7 +28,8 @@ internal fun ModArchiveReviewDialog(
     onMode: (ModReplacementMode, Boolean) -> Unit,
     onCategory: (String) -> Unit,
     onBatchPolicy: (Edit, String?, String?) -> Unit,
-    onAdvanced: (() -> Unit)? = null
+    onAdvanced: (() -> Unit)? = null,
+    onHealth: (() -> Unit)? = null
 ) {
     val busy = state.isPreparingReview || state.isApplyingReview
     val preview = state.pendingPreview.takeIf { matchesHead }
@@ -68,6 +69,7 @@ internal fun ModArchiveReviewDialog(
                             Text("Installation is disabled until a valid preview is available.",
                                 style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = onRefresh, modifier = Modifier.testTag("cbreview.retry")) { Text("Refresh review") }
+                            if (onHealth != null) TextButton(onClick = onHealth, modifier = Modifier.testTag("cbmod08.review-health")) { Text("Diagnose installed mods") }
                         }
                         if (preview != null) {
                             val additions = preview.changes.count { it.action == "ADD" }

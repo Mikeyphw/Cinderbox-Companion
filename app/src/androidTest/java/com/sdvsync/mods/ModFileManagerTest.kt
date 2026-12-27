@@ -82,6 +82,25 @@ class ModFileManagerTest {
         assertTrue(root.resolve("Mods/TestMod/manifest.json").isFile)
     }
 
+    @Test
+    fun healthDiagnosesBrokenInventoryWithoutChangingFilesOrAuthorizingInstall() {
+        val broken = root.resolve("Mods/Nested/Broken").apply { mkdirs() }
+        val manifest = File(broken, "manifest.json").apply { writeText("not JSON") }
+        val ordinary = root.resolve("Mods/Category/Healthy").apply { mkdirs() }
+        File(ordinary, "manifest.json").writeText("""{"Name":"Healthy","Version":"1.0","UniqueID":"Fixture.Healthy"}""")
+        val zip = archive("1.0.0")
+        val result = manager.scanHealth()
+        assertFalse(result.complete)
+        assertTrue(result.entries.any { it.path == "Category/Healthy" })
+        assertTrue(result.issues.any { it.code == "INVALID_MANIFEST" && it.path == "Nested/Broken/manifest.json" })
+        val preview = runCatching { manager.previewFromZip(zip) }
+        assertTrue(preview.isFailure)
+        assertTrue(preview.exceptionOrNull()?.message.orEmpty().contains("Installed Mods inventory"))
+        assertEquals("not JSON", manifest.readText())
+        assertTrue(File(ordinary, "manifest.json").isFile)
+        assertFalse(root.resolve("Mods/TestMod").exists())
+    }
+
     /** Installation requires explicit approval of the current ZIP bytes and targets. */
     private fun reviewedInstall(file: File): InstallResult {
         val reviewed = manager.previewFromZip(file)

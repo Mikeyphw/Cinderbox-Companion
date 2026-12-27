@@ -34,7 +34,8 @@ fun CinderboxAdvancedModsHeader(
     onBackups: () -> Unit,
     onUpdates: () -> Unit,
     onBrowse: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    onHealth: (() -> Unit)? = null
 ) {
     Column(
         Modifier.fillMaxWidth().background(Dark.Paper)
@@ -53,6 +54,10 @@ fun CinderboxAdvancedModsHeader(
                     style = MaterialTheme.typography.labelSmall)
                 Text("Advanced mods", color = Dark.Ink,
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
+            }
+            if (onHealth != null) TextButton(onClick = onHealth,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.advanced-mods.action.health")) {
+                Text("Health", color = Dark.Forest)
             }
         }
         Text("Installed mods, profiles and safety tools. Nothing is installed automatically.",

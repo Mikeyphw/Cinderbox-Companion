@@ -41,6 +41,9 @@ class ModFileManager(
 
     fun isModsDirAccessible(): Boolean = modsDir.exists() && modsDir.isDirectory && modsDir.canRead()
 
+    /** Independent observation, even when strict inventory or recovery fails. */
+    @Synchronized fun scanHealth(): ModHealthReport = ModHealth.scan(modsDir, parser::parse)
+
     fun listRetainedSnapshots(): List<ModSnapshot> = safety.list()
 
     @Synchronized fun restoreSnapshot(id: String): Boolean {
@@ -80,9 +83,6 @@ class ModFileManager(
             require(manifests.isNotEmpty()) { "No mod manifests in archive" }
             require(manifests.all { it.name == "manifest.json" }) { "Archive manifests must be named manifest.json" }
             require(manifests.all { it.length() in 1..262144L }) { "Manifest exceeds size limit" }
-            // A preview must never rename legacy disabled folders.
-            val currentMods = scanInventory(withSize = false)
-            val destinationCategory = ModTreePaths.category(modsDir, category)
             val ids = mutableSetOf<String>()
             val targets = mutableSetOf<String>()
             val sourceFolders = manifests.map { requireNotNull(it.parentFile).canonicalFile }
@@ -91,9 +91,21 @@ class ModFileManager(
                     it.path.startsWith(parent.path + File.separator) } }) {
                 "Nested or repeated mod manifests in archive are ambiguous"
             }
-            val changes = manifests.map { manifestFile ->
-                val manifest = requireNotNull(parser.parse(manifestFile.readText())) { "Invalid mod manifest" }
-                require(ids.add(manifest.uniqueID.lowercase(Locale.ROOT))) { "Duplicate mod ID in archive" }
+            // Establish archive validity before consulting the installed inventory.
+            val incomingManifests = manifests.map { manifestFile ->
+                val relative = manifestFile.relativeTo(temporary).invariantSeparatorsPath
+                val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
+                    "Invalid archive manifest: $relative"
+                }
+                require(ids.add(manifest.uniqueID.lowercase(Locale.ROOT))) { "Duplicate mod ID in archive: ${manifest.uniqueID}" }
+                manifestFile to manifest
+            }
+            // A preview must never rename legacy disabled folders.
+            val currentMods = try { scanInventory(withSize = false) } catch (e: Exception) {
+                throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
+            }
+            val destinationCategory = ModTreePaths.category(modsDir, category)
+            val changes = incomingManifests.map { (manifestFile, manifest) ->
                 val source = requireNotNull(manifestFile.parentFile)
                 val name = source.name.takeIf { it != temporary.name }
                     ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")

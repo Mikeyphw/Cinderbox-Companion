@@ -11,6 +11,9 @@ import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModCompatibility
+import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.ModHealthReport
+import com.sdvsync.mods.SmapiLogReport
 import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.GameSessionObservation
@@ -45,6 +48,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class ModHealthState(
+    val report: ModHealthReport? = null,
+    val log: SmapiLogReport? = null,
+    val scanning: Boolean = false,
+    val importingLog: Boolean = false,
+    val scanError: String? = null,
+    val logError: String? = null
+)
 
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
 enum class ModFilter { ALL, ENABLED, DISABLED, HAS_UPDATE }
@@ -144,6 +156,49 @@ class ModManagerViewModel(
         viewModelScope.launch {
             CinderboxLayoutEvents.changed.collect { loadInstalledMods() }
         }
+    }
+
+    private val _health = MutableStateFlow(ModHealthState())
+    val health: StateFlow<ModHealthState> = _health.asStateFlow()
+
+    fun scanModHealth() {
+        if (_health.value.scanning) return
+        _health.update { it.copy(scanning = true, scanError = null, report = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = fileManager.scanHealth()
+                _health.update { it.copy(report = report) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _health.update { it.copy(scanError = "Mod health scan unavailable. Check storage access and retry.") }
+            } finally {
+                _health.update { it.copy(scanning = false) }
+            }
+        }
+    }
+
+    fun analyzeSmapiLog(uri: Uri) {
+        if (_health.value.importingLog) return
+        _health.update { it.copy(importingLog = true, log = null, logError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = requireNotNull(context.contentResolver.openInputStream(uri)) { "Cannot open selected log" }
+                    .use(ModHealth::analyzeLog)
+                _health.update { it.copy(log = report) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Do not retain URIs, full logs or provider exception text.
+                _health.update { it.copy(logError = "Cannot analyze log. Select a UTF-8 SMAPI text log up to 4 MiB.") }
+            } finally {
+                _health.update { it.copy(importingLog = false) }
+            }
+        }
+    }
+
+    fun clearSmapiLog() {
+        if (!_health.value.importingLog) _health.update { it.copy(log = null, logError = null) }
     }
 
     fun loadInstalledMods() {
