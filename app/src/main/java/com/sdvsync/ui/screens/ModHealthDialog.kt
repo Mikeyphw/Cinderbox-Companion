@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.mods.ModHealthIssue
 import com.sdvsync.mods.ModHealthSeverity
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
@@ -24,10 +25,11 @@ import com.sdvsync.ui.viewmodels.ModManagerViewModel
 /** The diagnostic surface is usable even when the production inventory cannot load. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ModHealthDialog(model: ModManagerViewModel, onClose: () -> Unit) {
+internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
+                             incoming: ModArchivePreview? = null, onClose: () -> Unit) {
     val state by model.health.collectAsState()
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(initialTab) }
     var search by remember { mutableStateOf("") }
     var severity by remember { mutableStateOf<ModHealthSeverity?>(null) }
     var copied by remember { mutableStateOf(false) }
@@ -58,11 +60,13 @@ internal fun ModHealthDialog(model: ModManagerViewModel, onClose: () -> Unit) {
                 }
                 Text("Read-only diagnostics, not install approval. Back up mods and stop the game before manual repairs.",
                     style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Installed mods") }
-                    else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Installed mods") }
-                    if (tab == 1) Button(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { Text("SMAPI log") }
-                    else OutlinedButton(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { Text("SMAPI log") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Installed mods", "SMAPI log", "Dependencies", "Conflicts").forEachIndexed { index, title ->
+                        if (tab == index) Button(onClick = { tab = index }, modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(title) }
+                        else OutlinedButton(onClick = { tab = index }, modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(title) }
+                    }
                 }
                 if (tab == 0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -115,7 +119,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, onClose: () -> Unit) {
                             }
                         }
                     } else Spacer(Modifier.weight(1f))
-                } else {
+                } else if (tab == 1) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Button(onClick = { importLog.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
                             enabled = !state.importingLog, modifier = Modifier.testTag("cbmod08.import-log")) {
@@ -147,6 +151,12 @@ internal fun ModHealthDialog(model: ModManagerViewModel, onClose: () -> Unit) {
                             }
                         }
                     } ?: Spacer(Modifier.weight(1f))
+                } else if (tab == 2) {
+                    ModDependencyPanel(model, state, incoming, Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    ModConflictPanel(model, state,
+                        onImportLog = { importLog.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                        modifier = Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }

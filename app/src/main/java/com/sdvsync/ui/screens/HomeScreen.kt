@@ -67,7 +67,8 @@ fun HomeScreen(
     isSteamConnected: Boolean = false,
     onConnectSteam: () -> Unit = {},
     greetingOverride: String? = null,
-    weekdayOverride: String? = null
+    weekdayOverride: String? = null,
+    onOpenDiscover: () -> Unit = onOpenMods
 ) {
     var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
     val hour = LocalTime.now().hour
@@ -107,7 +108,7 @@ fun HomeScreen(
             }
         }
         Spacer(Modifier.height(18.dp))
-        ApprovedHomeHero(onOpenMods)
+        ApprovedHomeHero(onOpenDiscover)
         Spacer(Modifier.height(12.dp))
         if (!isSteamConnected && !welcomeDismissed) {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(20.dp),
@@ -170,7 +171,7 @@ fun HomeScreen(
                 HomeDivider()
                 HomeAction("◇", "Installation health", "Review game and SMAPI status", onOpenInstallationHealth)
                 HomeDivider()
-                HomeAction("⌕", "Discover mods", "Explore available mods and updates", onOpenMods)
+                HomeAction("⌕", "Discover mods", "Explore available mods and updates", onOpenDiscover)
             }
         }
         Spacer(Modifier.height(22.dp))

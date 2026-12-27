@@ -3,6 +3,7 @@ package com.sdvsync.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +36,8 @@ fun CinderboxAdvancedModsHeader(
     onUpdates: () -> Unit,
     onBrowse: () -> Unit,
     onImport: () -> Unit,
-    onHealth: (() -> Unit)? = null
+    onHealth: (() -> Unit)? = null,
+    onOrganize: (() -> Unit)? = null
 ) {
     Column(
         Modifier.fillMaxWidth().background(Dark.Paper)
@@ -65,6 +67,7 @@ fun CinderboxAdvancedModsHeader(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CinderboxModsAction("Backups", "backups", onBackups, Modifier.weight(1f))
             CinderboxModsAction("Updates", "updates", onUpdates, Modifier.weight(1f))
+            if (onOrganize != null) CinderboxModsAction("Organize", "organize", onOrganize, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CinderboxModsAction("Browse", "browse", onBrowse, Modifier.weight(1f))
@@ -77,6 +80,7 @@ fun CinderboxAdvancedModsHeader(
 private fun CinderboxModsAction(label: String, key: String,
     action: () -> Unit, modifier: Modifier = Modifier) {
     OutlinedButton(onClick = action,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
         modifier = modifier.heightIn(min = 48.dp)
             .testTag("cinderbox.advanced-mods.action.$key"),
         shape = RoundedCornerShape(12.dp),

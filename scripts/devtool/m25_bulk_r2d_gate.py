@@ -13,7 +13,7 @@ engine = source('app/src/main/java/com/sdvsync/mods/ModBulkTransaction.kt')
 manager = source('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
 probe = source('app/src/main/java/com/sdvsync/mods/GameSessionSafety.kt')
 vm = source('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-ui = source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
+ui = source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + source('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
 tests = source('app/src/test/java/com/sdvsync/mods/GameSessionSafetyTest.kt')
 release = json.loads(source('docs/security/M3_RELEASE_POLICY.json'))
 
@@ -27,10 +27,10 @@ assert 'ps -A -o NAME' in probe
 assert 'probe_code' in probe and 'exit 41' in probe
 assert 'runCatching { exitCode() }.getOrNull()' in probe
 assert 'fun checkGameStatusForBulk()' in vm
-assert 'GameSessionProbe().observe()' in vm
+assert 'OrganizationGameProbe.observe(context)' in vm
 assert 'bulkPreview !== opened' in vm
 assert 'Text("Check game status")' in ui
-assert 'No folders were changed. Live bulk apply is not enabled.' in ui
+assert 'No folders were changed during preview.' in ui
 assert 'Bulk preview only' in ui
 assert 'GameSessionSafety.permitsLiveBulkWrite' not in manager
 assert 'commitIsolatedBulkFixture' in manager

@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.sdvsync.NxmAdmissionRuntime
 import com.sdvsync.BuildConfig
 import com.sdvsync.mods.ModDownloadJournal
+import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.mods.UserscriptNativeAdmission
 import com.sdvsync.mods.UserscriptProbe
 import com.sdvsync.mods.api.NexusModSource
@@ -76,7 +77,11 @@ fun ModDownloadsScreen(
     val previewMatchesCurrentArchive = reviewState.matchesReceipt(reviewHead)
     var reviewOpen by remember { mutableStateOf(false) }
     var healthOpen by remember { mutableStateOf(false) }
-    if (healthOpen) ModHealthDialog(reviewModel) { healthOpen = false }
+    var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
+    var healthTab by remember { mutableStateOf(0) }
+    if (healthOpen) ModHealthDialog(reviewModel, healthTab, healthArchive) {
+        healthOpen = false; healthArchive = null
+    }
     var inspectingEvidenceJob by remember { mutableStateOf<String?>(null) }
     var evidenceBusy by remember { mutableStateOf(false) }
     var evidenceDetails by remember { mutableStateOf<ModDownloadEvidencePolicy.Details?>(null) }
@@ -194,7 +199,8 @@ fun ModDownloadsScreen(
             onMode = reviewModel::chooseReplacementMode, onCategory = reviewModel::chooseInstallCategory,
             onBatchPolicy = reviewModel::chooseBatchPolicy,
             onAdvanced = { reviewOpen = false; onReview() },
-            onHealth = { healthOpen = true }
+            onHealth = { healthTab = 0; healthOpen = true },
+            onDependencies = { healthArchive = reviewState.pendingPreview; healthTab = 2; healthOpen = true }
         )
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
@@ -203,6 +209,8 @@ fun ModDownloadsScreen(
         .testTag("cinderbox.screen.download-queue-v2"),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TextButton(onClick = onBack) { Text("‹ Back") }
+        TextButton(onClick = { healthArchive = null; healthTab = 2; healthOpen = true },
+            modifier = Modifier.testTag("cbmod09.downloads-queue")) { Text("Dependency queue") }
         Text("Downloads", style = MaterialTheme.typography.headlineMedium,
             color = Dark.Ink, fontWeight = FontWeight.Bold)
         Text("$current active · $pausedCount paused · $attention need attention · $reviewCount awaiting review",

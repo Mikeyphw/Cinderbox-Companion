@@ -9,7 +9,7 @@ def read(p):
     return file.read_text(encoding='utf-8')
 policy=read('app/src/main/java/com/sdvsync/mods/ModSelectionPolicy.kt')
 vm=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
+ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + read('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
 config=tomllib.loads(read('.devtool.toml'))
 workflow=read('.github/workflows/m25-group-source.yml')
 for name in ('ALL','BY_AUTHOR','FRAMEWORK','CONTENT_PACK','UPDATE_ATTENTION',

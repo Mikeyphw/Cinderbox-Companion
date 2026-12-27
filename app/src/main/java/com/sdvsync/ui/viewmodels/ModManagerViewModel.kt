@@ -12,14 +12,29 @@ import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.ConflictScan
+import com.sdvsync.mods.AdvancedUpdateStore
+import com.sdvsync.mods.AdvancedLoadoutPolicy
+import com.sdvsync.mods.LoadoutPlan
+import com.sdvsync.mods.ProfileSwitchReceipt
+import com.sdvsync.mods.ProfileConfigBackup
+import com.sdvsync.mods.ProfileConfigReview
+import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.local.PlatformStoragePaths
+import com.sdvsync.mods.models.SaveModAssociation
+import com.sdvsync.mods.DependencyQueue
+import com.sdvsync.mods.DependencyFile
+import com.sdvsync.mods.ModDependencyPlanner
 import com.sdvsync.mods.ModHealthReport
 import com.sdvsync.mods.SmapiLogReport
 import com.sdvsync.mods.ModSelectionPolicy
+import com.sdvsync.mods.OrganizationInventory
+import com.sdvsync.mods.OrganizationRequest
+import com.sdvsync.mods.OrganizationPreview
+import com.sdvsync.mods.OrganizationGameProbe
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.GameSessionObservation
-import com.sdvsync.mods.GameSessionProbe
 import com.sdvsync.mods.GameSessionSafety
-import com.sdvsync.fileaccess.ShizukuFileAccess
 import com.sdvsync.mods.ModBulkPreview
 import com.sdvsync.mods.ModCompatibilityIssue
 import com.sdvsync.mods.ModProfilePreview
@@ -49,13 +64,30 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class ModOrganizationState(
+    val inventory: OrganizationInventory? = null,
+    val preview: OrganizationPreview? = null,
+    val loading: Boolean = false,
+    val committing: Boolean = false,
+    val recoveryPending: Boolean = false,
+    val observation: GameSessionObservation? = null,
+    val message: String? = null,
+    val error: String? = null
+)
+
 data class ModHealthState(
     val report: ModHealthReport? = null,
     val log: SmapiLogReport? = null,
     val scanning: Boolean = false,
     val importingLog: Boolean = false,
     val scanError: String? = null,
-    val logError: String? = null
+    val logError: String? = null,
+    val dependencyFiles: List<DependencyFile> = emptyList(),
+    val queueBusy: Boolean = false,
+    val queueError: String? = null,
+    val conflicts: ConflictScan? = null,
+    val scanningConflicts: Boolean = false,
+    val conflictError: String? = null
 )
 
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
@@ -101,6 +133,7 @@ data class ModManagerState(
     val selectedModIds: Set<String> = emptySet(),
     val bulkPreview: ModBulkPreview? = null,
     val isPreparingBulkPreview: Boolean = false,
+    val isApplyingBulkSelection: Boolean = false,
     val isCheckingGameStatus: Boolean = false,
     val gameStatusForBulk: GameSessionObservation? = null,
     val profiles: List<ModProfile> = emptyList(),
@@ -122,6 +155,18 @@ data class ModManagerState(
 }
 
 /** The import candidate is metadata only and never implies any mod action. */
+data class AdvancedLoadoutState(
+    val profiles: List<ModProfile>,
+    val mods: List<InstalledMod>,
+    val saves: List<String>,
+    val saveBindings: Map<String, String>,
+    val saveError: String?,
+    val undo: ProfileSwitchReceipt?,
+    val undoError: String?,
+    val backups: List<ProfileConfigBackup>,
+    val backupError: String?
+)
+
 data class PortableProfileReview(
     val profile: ModProfile,
     val missingMods: List<String>,
@@ -140,11 +185,12 @@ class ModManagerViewModel(
 
     companion object {
         private const val TAG = "ModManagerVM"
-        private const val UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000L // 4 hours
     }
 
     private val pending = ModReviewQueue(context.filesDir)
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
+    private val dependencyQueue = DependencyQueue(context)
+    private val inventoryGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _state = MutableStateFlow(ModManagerState())
@@ -167,7 +213,9 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val report = fileManager.scanHealth()
-                _health.update { it.copy(report = report) }
+                val queue = runCatching { dependencyQueue.active() }
+                _health.update { it.copy(report = report, dependencyFiles = queue.getOrDefault(emptyList()),
+                    queueError = if (queue.isFailure) "Saved dependency queue unavailable; exact-file review guards retained." else null) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -175,6 +223,107 @@ class ModManagerViewModel(
             } finally {
                 _health.update { it.copy(scanning = false) }
             }
+        }
+    }
+
+    fun scanModConflicts() {
+        if (_health.value.scanningConflicts) return
+        _health.update { it.copy(scanningConflicts = true, conflicts = null, conflictError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = fileManager.scanConflicts()
+                _health.update { it.copy(conflicts = result) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _health.update { it.copy(conflictError = "Conflict inspection unavailable. Check storage and retry.") }
+            } finally {
+                _health.update { it.copy(scanningConflicts = false) }
+            }
+        }
+    }
+
+    fun saveDependencyQueue(files: List<DependencyFile>, observed: ModHealthReport,
+                            incoming: ModArchivePreview?, includeOptional: Boolean) {
+        if (_health.value.queueBusy) return
+        _health.update { it.copy(queueBusy = true, queueError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Live dependency downloads are unavailable in the isolated lab" }
+                val fresh = fileManager.scanHealth()
+                check(fresh.complete && observed.complete && fresh.entries == observed.entries) {
+                    "Installed inventory changed or is incomplete; rescan and review the dependency plan"
+                }
+                if (incoming != null) check(_state.value.pendingPreview?.sha256 == incoming.sha256 &&
+                    _state.value.pendingPreview?.manifests == incoming.manifests) {
+                    "The reviewed archive changed; reopen its dependency plan"
+                }
+                val plan = ModDependencyPlanner.plan(fresh, incoming?.manifests.orEmpty(), includeOptional)
+                check(plan.complete && plan.cycles.isEmpty()) { "Resolve incomplete or circular dependencies first" }
+                val choices = files.associateBy { it.uniqueId }
+                val saved = plan.ordered.mapNotNull { need ->
+                    choices[need.id]?.also { file ->
+                        check(need.downloadable && (need.required || includeOptional) &&
+                            file.minimumVersions == need.minimumVersions) { "Dependency requirement changed; review again" }
+                    }
+                }
+                check(saved.isNotEmpty() && saved.size == files.size) { "Selected dependencies no longer match this plan" }
+                val earlier = hashSetOf<String>()
+                for (file in saved) {
+                    val missing = plan.unresolvedPrerequisites(file.uniqueId) - earlier
+                    check(missing.isEmpty()) {
+                        "Resolve or select providers before ${file.uniqueId}: ${missing.take(5).joinToString()}"
+                    }
+                    earlier.add(file.uniqueId)
+                }
+                dependencyQueue.save(saved)
+                _health.update { it.copy(report = fresh, dependencyFiles = dependencyQueue.active()) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _health.update { it.copy(queueError = e.message?.take(200) ?: "Cannot save dependency queue") }
+            } finally { _health.update { it.copy(queueBusy = false) } }
+        }
+    }
+
+    fun clearDependencyQueue() {
+        if (_health.value.queueBusy) return
+        _health.update { it.copy(queueBusy = true, queueError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                dependencyQueue.clear()
+                _health.update { it.copy(dependencyFiles = emptyList()) }
+            } catch (_: Exception) {
+                _health.update { it.copy(queueError = "Cannot clear dependency queue; guards retained.") }
+            } finally { _health.update { it.copy(queueBusy = false) } }
+        }
+    }
+
+    /** Re-observe actual installation before releasing the next exact browser route. */
+    suspend fun nextDependencyUrl(expected: DependencyFile): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Live dependency downloads are unavailable in the isolated lab" }
+            val fresh = fileManager.scanHealth()
+            val queue = dependencyQueue.active()
+            _health.update { it.copy(report = fresh, dependencyFiles = queue, queueError = null) }
+            check(fresh.complete) { "Repair incomplete inventory before continuing the dependency queue" }
+            val next = queue.firstOrNull { !ModDependencyPlanner.isSatisfied(fresh, it.uniqueId, it.minimumVersions) }
+            check(next == expected) { "Dependency queue changed; review the next item again" }
+            val currentGraph = ModDependencyPlanner.plan(fresh, rootIds = setOf(expected.uniqueId))
+            check(currentGraph.complete && currentGraph.cycles.isEmpty() &&
+                currentGraph.unresolvedPrerequisites(expected.uniqueId).isEmpty()) {
+                "Known prerequisites changed or remain unresolved. Rescan and review the dependency plan."
+            }
+            check(ModDownloadJournal(context).list().none { it.source == "nexus" && it.modId == expected.modId &&
+                it.fileId == expected.fileId && it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING",
+                    "INSTALLING", "REVIEW_REQUIRED", "BLOCKED", "PAUSED", "VERIFY_REQUIRED") }) {
+                "This exact file already has a transfer or review; open Downloads first"
+            }
+            expected.browserUrl
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (e: Exception) {
+            _health.update { it.copy(queueError = e.message?.take(200) ?: "Cannot open dependency file") }
+            null
         }
     }
 
@@ -202,42 +351,52 @@ class ModManagerViewModel(
     }
 
     fun loadInstalledMods() {
+        val generation = inventoryGeneration.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
+            if (generation != inventoryGeneration.get()) return@launch
             _state.update { it.copy(isLoading = true, error = null) }
             try {
                 val mods = fileManager.listInstalledMods()
-                val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
-                    mods.any { installed -> installed.manifest.uniqueID.equals(
-                        update.uniqueID, ignoreCase = true) &&
-                        installed.manifest.version == update.installedVersion }
-                }
-                val observations = dataStore.getUpdateObservations()
-                val lastSuccess = dataStore.getLastUpdateCheck()
-                val ignored = dataStore.ignoredUpdateVersions()
-                val actionable = ModUpdatePolicy.actionable(rawUpdates, ignored)
+                if (generation != inventoryGeneration.get()) return@launch
+                // Publish local inventory before reading optional update metadata.
                 _state.update {
-                    it.copy(installedMods = mods, updates = actionable,
-                        selectedModIds = emptySet(), bulkPreview = null, selectionMode = false,
-                        rawUpdates = rawUpdates, updateObservations = observations,
-                        lastUpdateCheckMs = lastSuccess,
-                        ignoredUpdates = ModUpdatePolicy.ignored(rawUpdates, ignored),
-                        isLoading = false, compatibilityIssues = ModCompatibility.audit(mods))
+                    fun current(updates: Map<String, ModUpdateInfo>) = updates.filterValues { update ->
+                        mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) && mod.manifest.version == update.installedVersion }
+                    }
+                    if (generation != inventoryGeneration.get()) it else it.copy(installedMods = mods, updates = current(it.updates), rawUpdates = current(it.rawUpdates),
+                        ignoredUpdates = current(it.ignoredUpdates), selectedModIds = emptySet(), bulkPreview = null,
+                        selectionMode = false, isLoading = false, compatibilityIssues = ModCompatibility.audit(mods))
                 }
                 updateDisplayedMods()
                 loadProfiles()
                 refreshSafetyState()
-
-                // Auto-check for updates if stale
-                val lastCheck = dataStore.getLastUpdateCheck()
-                val now = System.currentTimeMillis()
-                if (mods.isNotEmpty() && (lastCheck <= 0L || lastCheck > now ||
-                        now - lastCheck > UPDATE_CHECK_INTERVAL_MS)) {
-                    checkForUpdates()
+                // Cached remote metadata is optional and must not mask a usable local inventory.
+                try {
+                    val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
+                        mods.any { installed -> installed.manifest.uniqueID.equals(
+                            update.uniqueID, ignoreCase = true) && installed.manifest.version == update.installedVersion }
+                    }
+                    val observations = dataStore.getUpdateObservations()
+                    val lastSuccess = dataStore.getLastUpdateCheck()
+                    val ignored = dataStore.ignoredUpdateVersions()
+                    _state.update {
+                        if (generation != inventoryGeneration.get() || it.installedMods != mods || it.isCheckingUpdates) it else it.copy(
+                            rawUpdates = rawUpdates, updates = ModUpdatePolicy.actionable(rawUpdates, ignored),
+                            updateObservations = observations, lastUpdateCheckMs = lastSuccess,
+                            ignoredUpdates = ModUpdatePolicy.ignored(rawUpdates, ignored), updateError = null)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    _state.update { if (generation == inventoryGeneration.get()) it.copy(updateError = "Cached update metadata unavailable") else it }
                 }
-            } catch (e: Exception) {
+                updateDisplayedMods()
+
+                // Local inventory refresh deliberately never performs an online update check.
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to load mods", e)
                 _state.update {
-                    it.copy(isLoading = false, error = e.message ?: "Failed to load mods")
+                    if (generation == inventoryGeneration.get()) it.copy(isLoading = false, error = e.message ?: "Failed to load mods") else it
                 }
             }
         }
@@ -245,10 +404,9 @@ class ModManagerViewModel(
 
     fun checkForUpdates() {
         val mods = _state.value.installedMods
-        if (mods.isEmpty()) return
-
+        if (mods.isEmpty() || _state.value.isCheckingUpdates) return
+        _state.update { it.copy(isCheckingUpdates = true, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isCheckingUpdates = true) }
             try {
                 // Only check enabled mods
                 val enabledMods = mods.filter { it.enabled }
@@ -258,14 +416,20 @@ class ModManagerViewModel(
                 // A successful check is the only path permitted to replace cache.
                 dataStore.setUpdateSnapshot(result)
                 val ignored = dataStore.ignoredUpdateVersions()
-                _state.update { it.copy(
-                    rawUpdates = updates,
+                _state.update { state ->
+                    val current = updates.filterValues { update -> state.installedMods.any { mod ->
+                        mod.manifest.uniqueID.equals(update.uniqueID, true) && mod.manifest.version == update.installedVersion
+                    } }
+                    state.copy(
+                    rawUpdates = current,
                     updateObservations = result.observations,
                     lastUpdateCheckMs = result.checkedAtMs,
-                    updates = ModUpdatePolicy.actionable(updates, ignored),
-                    ignoredUpdates = ModUpdatePolicy.ignored(updates, ignored),
+                    updates = ModUpdatePolicy.actionable(current, ignored),
+                    ignoredUpdates = ModUpdatePolicy.ignored(current, ignored),
                     updateError = null, isCheckingUpdates = false) }
                 updateDisplayedMods()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _state.update { it.copy(isCheckingUpdates = false) }; throw cancelled
             } catch (e: Exception) {
                 AppLogger.w(TAG, "Update check unavailable; previous cache retained")
                 _state.update { it.copy(isCheckingUpdates = false,
@@ -353,6 +517,22 @@ class ModManagerViewModel(
         }
     }
 
+    suspend fun freshUpdateInventory() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeInstalledModsForCatalog()
+    }
+
+    private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview) {
+        val updateStore = AdvancedUpdateStore(context)
+        if (updateStore.requiresReview(receipt.source, receipt.modId, receipt.fileId)) {
+            updateStore.verify(fileManager.observeInstalledModsForCatalog(), receipt.source, receipt.modId, receipt.fileId, preview)
+        }
+        val expected = dependencyQueue.expected(receipt.source, receipt.modId, receipt.fileId) ?: return
+        check(expected.matches(preview.manifests)) {
+            val found = preview.manifests.take(4).joinToString { "${it.uniqueID} v${it.version}" }.take(120)
+            "Dependency mismatch: expected ${expected.uniqueId} ≥ ${expected.minimumVersions.joinToString().ifBlank { "any" }}; found $found"
+        }
+    }
+
     private fun prepareBatchReview(receipt: ModReviewQueue.Receipt, member: UserscriptInstallPolicyStore.Membership,
                                    generation: Long, edit: Triple<Edit, String?, String?>?, expectedRevision: String?) {
         val stored = batchPolicies.read(member, receipt.sha256)
@@ -363,7 +543,7 @@ class ModManagerViewModel(
         val destination = proposed.effectiveCategory()
         val zip = pending.archive()
         val attempt = zip?.let {
-            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides) }
+            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides).also { preview -> verifyDependencyFile(receipt, preview) } }
         }
         val safe = attempt?.getOrNull()?.sha256 == receipt.sha256
         // A provisional clean/root preview is never installation authority if the policy failed.
@@ -449,7 +629,7 @@ class ModManagerViewModel(
                 val destination = category ?: if (same) previous.pendingCategory else ""
                 val zip = pending.archive()
                 val attempt = zip?.let {
-                    runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination) }
+                    runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview -> verifyDependencyFile(receipt, preview) } }
                 }
                 // Keep a usable clean/root preview if the selected merge or category is unsafe.
                 val fallback = attempt?.isFailure == true && (selected != null || destination.isNotEmpty())
@@ -536,6 +716,7 @@ class ModManagerViewModel(
                     }
                     val archive = requireNotNull(pending.archive()) { "No pending mod" }
                     val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
+                    verifyDependencyFile(reviewReceipt, prior)
                     check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
                     check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
                         "Choose how to replace every installed mod and review the destination"
@@ -556,9 +737,18 @@ class ModManagerViewModel(
                             "Archive review does not match the batch policy"
                         }
                     } else check(approvedPolicy == null && prior.replacementOverrides.isEmpty()) { "Batch membership changed" }
-                    val result = if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
-                        prior.replacementMode, prior.category, prior.replacementOverrides)
-                    else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                    val result = synchronized(fileManager) {
+                        val updateStore = AdvancedUpdateStore(context)
+                        updateStore.withVerified(
+                            if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
+                                fileManager.observeInstalledModsForCatalog() else emptyList(),
+                            reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
+                        ) {
+                            if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
+                                prior.replacementMode, prior.category, prior.replacementOverrides)
+                            else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                        }
+                    }
                     if (result is InstallResult.Success) {
                         if (reviewReceipt.jobId.isNotBlank()) {
                             check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",
@@ -720,7 +910,7 @@ class ModManagerViewModel(
             gameStatusForBulk = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val verified = fileManager.previewBulkWithWitness(selected, enable)
+                val verified = fileManager.previewBulkWithWitness(selected, enable, production = !com.sdvsync.BuildConfig.CBNX_LAB)
                 _state.update { current ->
                     val sameInventory = ModCompatibility.fingerprint(current.installedMods) ==
                         verified.inventoryFingerprint
@@ -732,7 +922,7 @@ class ModManagerViewModel(
             } catch (error: Exception) {
                 AppLogger.e(TAG, "Bulk filesystem review could not be verified", error)
                 _state.update { it.copy(isPreparingBulkPreview = false, bulkPreview = null,
-                    profileMessage = "Bulk preview unavailable; no mod folders were changed") }
+                    profileMessage = "Bulk preview unavailable; no mod folders were changed: ${error.message.orEmpty().take(160)}") }
             }
         }
     }
@@ -743,9 +933,7 @@ class ModManagerViewModel(
         if (opened.filesystemWitness == null || _state.value.isCheckingGameStatus) return
         _state.update { it.copy(isCheckingGameStatus = true, gameStatusForBulk = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val observation = GameSessionSafety.fromProviders(ShizukuFileAccess.queryGameStatus()) {
-                GameSessionProbe().observe()
-            }
+            val observation = OrganizationGameProbe.observe(context)
             _state.update { state ->
                 if (state.bulkPreview !== opened) state.copy(isCheckingGameStatus = false)
                 else state.copy(isCheckingGameStatus = false, gameStatusForBulk = observation)
@@ -754,11 +942,240 @@ class ModManagerViewModel(
     }
 
     fun dismissBulkPreview() {
+        if (_state.value.isApplyingBulkSelection) return
         _state.update { it.copy(bulkPreview = null, isCheckingGameStatus = false,
             gameStatusForBulk = null) }
     }
 
+    private val organizationAction = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val _organization = MutableStateFlow(ModOrganizationState())
+    val organization: StateFlow<ModOrganizationState> = _organization.asStateFlow()
+    private val organizationGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    fun loadOrganization() {
+        if (organizationAction.get()) return
+        val generation = organizationGeneration.incrementAndGet()
+        _organization.value = ModOrganizationState(loading = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { fileManager.organizationInventory() }
+            val recovery = fileManager.organizationRecoveryPending()
+            _organization.update { if (organizationGeneration.get() == generation) it.copy(
+                loading = false, inventory = result.getOrNull(), recoveryPending = recovery,
+                error = result.exceptionOrNull()?.message?.take(250)) else it }
+        }
+    }
+
+    fun previewOrganization(request: OrganizationRequest) {
+        if (organizationAction.get()) return
+        val generation = organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(loading = true, preview = null, error = null, message = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { fileManager.previewOrganization(request) }
+            val recovery = fileManager.organizationRecoveryPending()
+            _organization.update { if (organizationGeneration.get() == generation) it.copy(
+                loading = false, preview = result.getOrNull(), recoveryPending = recovery,
+                observation = null, error = result.exceptionOrNull()?.message?.take(250)) else it }
+        }
+    }
+
+    fun dismissOrganizationPreview() {
+        if (organizationAction.get()) return
+        organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(preview = null, loading = false, observation = null) }
+    }
+
+    private fun runOrganizationAction(stopped: Boolean, apply: (GameSessionObservation) -> Int) {
+        if (!stopped || !organizationAction.compareAndSet(false, true)) return
+        organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(committing = true, loading = false, error = null, message = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var count: Int? = null
+            var error: String? = null
+            var observation: GameSessionObservation? = null
+            try {
+                val observed = OrganizationGameProbe.observe(context)
+                observation = observed
+                count = apply(observed)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
+            finally {
+                val refreshed = runCatching { fileManager.organizationInventory() }
+                val recovery = fileManager.organizationRecoveryPending()
+                _organization.update { it.copy(preview = null, committing = false,
+                    inventory = refreshed.getOrNull(), recoveryPending = recovery, observation = observation,
+                    message = count?.let { n -> if (n == 0) "Recovery completed" else "Completed $n reviewed folder changes. Undo is available." },
+                    error = error ?: refreshed.exceptionOrNull()?.message?.take(250)) }
+                organizationAction.set(false)
+                if (count != null) loadInstalledMods()
+            }
+        }
+    }
+
+    fun confirmOrganization(approved: OrganizationPreview, stopped: Boolean) {
+        if (_organization.value.preview !== approved) return
+        runOrganizationAction(stopped) { observation ->
+            check(_organization.value.preview === approved) { "Organization review changed" }
+            fileManager.commitOrganization(approved, stopped, observation)
+        }
+    }
+
+    fun recoverOrganization(stopped: Boolean) {
+        if (!_organization.value.recoveryPending) return
+        runOrganizationAction(stopped) { observation ->
+            fileManager.recoverInterruptedOrganization(stopped, observation)
+            0
+        }
+    }
+
+    fun confirmReviewedSelection(approved: ModBulkPreview, stopped: Boolean) {
+        if (!stopped || _state.value.bulkPreview !== approved || !organizationAction.compareAndSet(false, true)) return
+        _state.update { it.copy(isApplyingBulkSelection = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var committed = false
+            try {
+                val observation = OrganizationGameProbe.observe(context)
+                check(_state.value.bulkPreview === approved) { "Bulk review changed" }
+                val count = fileManager.commitReviewedSelection(approved, stopped, observation)
+                committed = true
+                _state.update { it.copy(profileMessage = "Changed $count mod folders. Undo in Organize.") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                _state.update { it.copy(profileMessage = e.message?.take(250) ?: "Bulk action refused") }
+            } finally {
+                _state.update { it.copy(isApplyingBulkSelection = false, bulkPreview = null, gameStatusForBulk = null) }
+                organizationAction.set(false)
+                if (committed) loadInstalledMods()
+            }
+        }
+    }
+
     // ── Profiles ─────────────────────────────────────────────────────────
+
+    /** Observe only the canonical local Cinderbox Saves directory, not arbitrary imported paths. */
+    private fun localLoadoutSaves(): List<String> {
+        check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Production saves unavailable in isolated lab" }
+        val root = File(CinderboxPaths.SAVES_DIR)
+        check(PlatformStoragePaths.inspect(root).safe &&
+            java.nio.file.Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            "Local Cinderbox Saves folder unavailable"
+        }
+        val names = mutableListOf<String>()
+        var visited = 0
+        java.nio.file.Files.newDirectoryStream(root.toPath()).use { stream ->
+            for (path in stream) {
+                check(++visited <= 2048) { "Save scan limit reached" }
+                val name = path.fileName.toString()
+                if (!AdvancedLoadoutPolicy.validSaveName(name) || !PlatformStoragePaths.inspect(path.toFile()).safe ||
+                    !java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+                val main = path.resolve(name)
+                if (PlatformStoragePaths.inspect(main.toFile()).safe &&
+                    java.nio.file.Files.isRegularFile(main, java.nio.file.LinkOption.NOFOLLOW_LINKS)) names += name
+                check(names.size <= 512) { "Save count limit reached" }
+            }
+        }
+        return names.sorted()
+    }
+
+    suspend fun readAdvancedLoadouts(): AdvancedLoadoutState = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val profiles = dataStore.getProfiles()
+        val inventory = fileManager.observeInstalledModsForCatalog()
+        val saves = runCatching { localLoadoutSaves() }
+        val receipt = runCatching { fileManager.previousLoadout() }
+        val backups = runCatching { fileManager.profileConfigBackups() }
+        AdvancedLoadoutState(profiles, inventory, saves.getOrDefault(emptyList()),
+            dataStore.saveProfileBindings(), saves.exceptionOrNull()?.message,
+            receipt.getOrNull(), receipt.exceptionOrNull()?.let { "Switch witness unreadable" },
+            backups.getOrDefault(emptyList()), backups.exceptionOrNull()?.let { "Private config backups unreadable" })
+    }
+
+    suspend fun createCurrentAdvancedLoadout(name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val mods = fileManager.observeInstalledModsForCatalog().filter { it.enabled }
+        val ids = mods.map { PortableProfileCodec.canonicalId(it.manifest.uniqueID) }.toSet()
+        require(ids.size == mods.size) { "Duplicate enabled UniqueID; resolve inventory first" }
+        val profile = ModProfile(PortableProfileCodec.checkedName(name), ids)
+        dataStore.saveProfile(profile)
+        loadProfiles()
+        profile
+    }
+
+    suspend fun copyAdvancedLoadout(source: ModProfile, target: ModProfile, name: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val copy = target.copy(id = UUID.randomUUID().toString(), name = PortableProfileCodec.checkedName(name),
+                createdAt = now, modifiedAt = now, isProtected = false)
+            require(source.id == target.id)
+            dataStore.duplicateProfile(source, copy)
+            loadProfiles()
+            copy
+        }
+
+    suspend fun bindAdvancedSave(save: String, profile: ModProfile?) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (profile != null) check(save in localLoadoutSaves()) { "Local save is no longer observed" }
+        dataStore.bindSaveProfile(save, profile)
+    }
+
+    suspend fun readSaveLoadoutWitness(save: String): SaveModAssociation? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(save in localLoadoutSaves()) { "Local save is no longer observed" }
+        dataStore.getSaveModAssociation(save)
+    }
+
+    suspend fun saveHistoricalLoadout(save: String, observed: SaveModAssociation, name: String): ModProfile =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            check(save in localLoadoutSaves() && dataStore.getSaveModAssociation(save) == observed) { "Save association changed" }
+            val profile = ModProfile(PortableProfileCodec.checkedName(name),
+                observed.enabledMods.map { PortableProfileCodec.canonicalId(it.uniqueID) }.toSet())
+            dataStore.saveProfile(profile)
+            loadProfiles()
+            profile
+        }
+
+    suspend fun importAdvancedLoadout(uri: Uri): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        PortableProfileCodec.import(requireNotNull(context.contentResolver.openInputStream(uri)))
+    }
+
+    suspend fun saveAdvancedImported(profile: ModProfile, name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val copy = profile.copy(id = UUID.randomUUID().toString(), name = PortableProfileCodec.checkedName(name),
+            createdAt = now, modifiedAt = now, isProtected = false)
+        dataStore.saveProfile(copy)
+        loadProfiles()
+        copy
+    }
+
+    suspend fun exportAdvancedLoadout(profile: ModProfile, uri: Uri) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(dataStore.getProfiles().singleOrNull { it.id == profile.id } == profile) { "Profile changed; export again" }
+        requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use { it.write(PortableProfileCodec.export(profile)) }
+    }
+
+    suspend fun switchAdvancedLoadout(plan: LoadoutPlan, stopped: Boolean, undo: ProfileSwitchReceipt? = null): Int =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (undo == null) check(dataStore.getProfiles().singleOrNull { it.id == plan.source.id } == plan.source) {
+                "Saved profile changed; review again"
+            }
+            val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                else OrganizationGameProbe.observe(context)
+            val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
+            else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
+            loadInstalledMods()
+            result
+        }
+
+    suspend fun captureAdvancedConfigs(profile: ModProfile): ProfileConfigBackup = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(dataStore.getProfiles().singleOrNull { it.id == profile.id } == profile) { "Profile changed; review again" }
+        fileManager.captureProfileConfigs(profile)
+    }
+
+    suspend fun previewAdvancedConfig(snapshot: String, id: String): ProfileConfigReview =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.previewProfileConfig(snapshot, id) }
+
+    suspend fun restoreAdvancedConfig(review: ProfileConfigReview, stopped: Boolean) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            fileManager.restoreProfileConfig(review, stopped, if (com.sdvsync.BuildConfig.CBNX_LAB)
+                GameSessionObservation.UNKNOWN else OrganizationGameProbe.observe(context))
+        }
+
+    suspend fun removeAdvancedConfigBackup(id: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.removeProfileConfigBackup(id) }
 
     private fun loadProfiles() {
         viewModelScope.launch(Dispatchers.IO) {

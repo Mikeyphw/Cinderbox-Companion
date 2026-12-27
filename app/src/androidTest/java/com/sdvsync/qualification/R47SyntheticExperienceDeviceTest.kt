@@ -92,6 +92,7 @@ class R47SyntheticExperienceDeviceTest {
                     onOpenGame = { calls.add("game") },
                     onOpenSaves = { calls.add("saves") },
                     onOpenMods = { calls.add("mods") },
+                    onOpenDiscover = { calls.add("discover") },
                     onOpenMore = { calls.add("more") },
                     onOpenInstallationHealth = { calls.add("health") },
                     onOpenOperationCenter = { calls.add("operations") }
@@ -99,10 +100,10 @@ class R47SyntheticExperienceDeviceTest {
             }
         }
         val shortcuts = listOf(
-            "Explore mods" to "mods",
+            "Explore mods" to "discover",
             "Open local saves" to "saves",
             "Installation health" to "health",
-            "Discover mods" to "mods",
+            "Discover mods" to "discover",
             "All activity" to "operations"
         )
         rule.runOnIdle { assertTrue(calls.isEmpty()) }

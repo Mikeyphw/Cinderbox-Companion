@@ -101,6 +101,38 @@ class ModFileManagerTest {
         assertFalse(root.resolve("Mods/TestMod").exists())
     }
 
+    @Test
+    fun exactDependencyBindingsPersistAndRefuseWrongArchiveIdentity() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = "9000000" + (System.nanoTime().let { if (it == Long.MIN_VALUE) 0 else kotlin.math.abs(it) } % 10000)
+        val ctx = object : android.content.ContextWrapper(base) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                base.getSharedPreferences("mod09-test-$id-$name", mode)
+            override fun getFilesDir(): File = root.resolve("dependency-private").apply { mkdirs() }
+        }
+        val queue = DependencyQueue(ctx)
+        val binding = DependencyFile("test.fixture", listOf("2.0"), id, "123", "Test fixture")
+        try {
+            queue.save(listOf(binding))
+            assertEquals(listOf(binding), DependencyQueue(ctx).active())
+            assertTrue(queue.requiresReview("nexus", id, "123"))
+            assertFalse(queue.requiresReview("nexus", id, "124"))
+            assertFalse(queue.requiresReview("local", id, "123"))
+            assertFalse(binding.matches(manager.previewFromZip(archive("1.0.0")).manifests))
+            assertTrue(binding.matches(manager.previewFromZip(archive("2.0.0")).manifests))
+            assertTrue(runCatching { queue.save(listOf(binding.copy(uniqueId = "other.id"))) }.isFailure)
+            queue.clear()
+            assertTrue(DependencyQueue(ctx).active().isEmpty())
+            assertTrue(queue.requiresReview("nexus", id, "123"))
+            val row = ModDownloadJournal(ctx).admit("Other", "nexus", id, "124")
+            assertTrue(row.accepted)
+            assertTrue(runCatching { queue.save(listOf(binding.copy(fileId = "124"))) }.isFailure)
+        } finally {
+            ctx.getSharedPreferences("dependency-queue-v1", 0).edit().clear().commit()
+            ctx.getSharedPreferences("cinderbox_mod_download_journal_v1", 0).edit().clear().commit()
+        }
+    }
+
     /** Installation requires explicit approval of the current ZIP bytes and targets. */
     private fun reviewedInstall(file: File): InstallResult {
         val reviewed = manager.previewFromZip(file)

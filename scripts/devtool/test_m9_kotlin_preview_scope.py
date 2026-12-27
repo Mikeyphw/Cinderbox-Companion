@@ -34,8 +34,25 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         screen = (screens / 'ModManagerScreen.kt').read_text()
         self.assertLess(screen.index('onHealth = { showHealth = true }'),
                         screen.index('state.error != null ->'))
-        self.assertIn('onHealth = { healthOpen = true }', (screens / 'ModDownloadsScreen.kt').read_text())
+        self.assertIn('onHealth = { healthTab = 0; healthOpen = true }', (screens / 'ModDownloadsScreen.kt').read_text())
         self.assertIn('cbmod08.review-health', (screens / 'ModArchiveReviewDialog.kt').read_text())
         self.assertIn('ActivityResultContracts.OpenDocument()', (screens / 'ModHealthDialog.kt').read_text())
+
+    def test_dependency_queue_guards_exact_file_and_existing_install_review(self):
+        mods = ROOT / 'app/src/main/java/com/sdvsync/mods'
+        service = (mods / 'ModDownloadService.kt').read_text()
+        self.assertIn('DependencyQueue(this).requiresReview(item.source, item.modId, item.fileId)', service)
+        queue = (mods / 'DependencyQueue.kt').read_text()
+        self.assertIn('withDependencyBinding { protected ->', queue)
+        self.assertIn('prior.uniqueId == file.uniqueId', queue)
+        self.assertIn('minimumVersions.all', queue)
+        self.assertIn('prefs.edit().remove(ACTIVE)', queue)
+        self.assertNotIn('prefs.edit().clear()', queue)
+        vm = (ROOT / 'app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt').read_text()
+        self.assertIn('verifyDependencyFile(reviewReceipt, prior)', vm)
+        self.assertIn('verifyDependencyFile(receipt, preview)', vm)
+        self.assertIn('fresh.entries == observed.entries', vm)
+        self.assertIn('ModDependencyPlanner.isSatisfied(fresh', vm)
+        self.assertIn('next == expected', vm)
 
 if __name__ == '__main__': unittest.main()

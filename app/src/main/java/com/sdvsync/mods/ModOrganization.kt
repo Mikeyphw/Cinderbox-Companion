@@ -1,0 +1,137 @@
+package com.sdvsync.mods
+
+import com.sdvsync.mods.models.InstalledMod
+import java.util.Locale
+
+enum class OrganizationAction { MOVE, RENAME_CATEGORY, CREATE_CATEGORY, REMOVE_EMPTY_CATEGORY, UNDO }
+
+data class OrganizationRequest(
+    val action: OrganizationAction,
+    val selectedIds: Set<String> = emptySet(),
+    val sourceCategory: String = "",
+    val destinationCategory: String = ""
+)
+
+data class OrganizationStep(val from: String, val to: String)
+
+data class OrganizationInventory(
+    val categories: List<String>,
+    val installed: List<InstalledMod>,
+    val hasUndo: Boolean
+)
+
+data class OrganizationPreview(
+    val request: OrganizationRequest,
+    val steps: List<OrganizationStep>,
+    val affectedMods: Int,
+    val inventoryFingerprint: String,
+    val filesystemWitness: String
+)
+
+/** Paths and identities are checked again against disk and the transaction's exact byte review. */
+internal object ModOrganization {
+    private fun categoryName(path: String): Boolean = path.isEmpty() ||
+        (ModTreePaths.valid(path) && !ModTreePaths.disabled(path) &&
+            path.split('/').none { it.endsWith(".disabled", true) })
+    private fun id(value: String) = value.lowercase(Locale.ROOT)
+    private fun parent(path: String) = path.substringBeforeLast('/', "")
+    private fun join(category: String, name: String) = if (category.isEmpty()) name else "$category/$name"
+
+    fun validateInventory(mods: List<InstalledMod>) {
+        require(mods.map { id(it.manifest.uniqueID) }.distinct().size == mods.size) {
+            "Duplicate UniqueIDs; resolve them in Mod health first"
+        }
+        require(ModTreePaths.disjoint(mods.map { it.folderName })) { "Unsafe or ambiguous mod inventory" }
+    }
+
+    fun plan(request: OrganizationRequest, mods: List<InstalledMod>, categories: List<String>):
+        Pair<BulkMoveKind, List<ProfileFolderMove>> {
+        validateInventory(mods)
+        val existing = categories.toSet() + ""
+        fun requireCategory(path: String) {
+            require(categoryName(path) && path in existing) { "Select an existing visible category" }
+        }
+        val (kind, moves) = when (request.action) {
+            OrganizationAction.MOVE -> {
+                requireCategory(request.destinationCategory)
+                val ids = request.selectedIds.map(::id).toSet()
+                require(ids.isNotEmpty() && ids.size <= ModSelectionPolicy.MAX_SELECTION) { "Select 1–512 mods" }
+                val selected = mods.filter { id(it.manifest.uniqueID) in ids }
+                require(selected.size == ids.size) { "Selection changed; select the mods again" }
+                BulkMoveKind.RELOCATE to selected.mapNotNull { mod ->
+                    require(!ModTreePaths.hiddenParent(mod.folderName)) {
+                        "Enable the hidden parent category manually before moving ${mod.folderName}"
+                    }
+                    val to = join(request.destinationCategory, mod.folderName.substringAfterLast('/'))
+                    require(ModTreePaths.valid(to)) { "Unsafe destination: $to" }
+                    if (to == mod.folderName) null else ProfileFolderMove(mod.folderName, to)
+                }.sortedBy { it.from }
+            }
+            OrganizationAction.RENAME_CATEGORY -> {
+                requireCategory(request.sourceCategory)
+                require(request.sourceCategory.isNotEmpty()) { "Cannot rename Mods root" }
+                val to = request.destinationCategory
+                require(categoryName(to) && to.isNotEmpty() && parent(to) == parent(request.sourceCategory) &&
+                    id(to) != id(request.sourceCategory)) { "Choose a distinct sibling category name" }
+                require(existing.none { id(it) == id(to) }) { "Destination category already exists" }
+                // A longer category name must not invalidate any descendant folder path.
+                categories.filter { it.startsWith(request.sourceCategory + "/") }.forEach {
+                    require(ModTreePaths.valid(to + it.removePrefix(request.sourceCategory))) {
+                        "Renamed category would create an unsafe category path"
+                    }
+                }
+                mods.filter { it.folderName.startsWith(request.sourceCategory + "/") }.forEach {
+                    require(ModTreePaths.valid(to + it.folderName.removePrefix(request.sourceCategory))) {
+                        "Renamed category would create an unsafe mod path"
+                    }
+                }
+                BulkMoveKind.CATEGORY_RENAME to listOf(ProfileFolderMove(request.sourceCategory, to))
+            }
+            OrganizationAction.CREATE_CATEGORY -> {
+                val to = request.destinationCategory
+                require(to.isNotEmpty() && categoryName(to)) { "Unsafe category name" }
+                requireCategory(parent(to))
+                require(existing.none { id(it) == id(to) }) { "Category already exists" }
+                BulkMoveKind.CATEGORY_CREATE to listOf(ProfileFolderMove("", to))
+            }
+            OrganizationAction.REMOVE_EMPTY_CATEGORY -> {
+                requireCategory(request.sourceCategory)
+                require(request.sourceCategory.isNotEmpty()) { "Cannot remove Mods root" }
+                require(mods.none { it.folderName.startsWith(request.sourceCategory + "/") }) {
+                    "Category contains installed mods"
+                }
+                BulkMoveKind.CATEGORY_REMOVE to listOf(ProfileFolderMove(request.sourceCategory, ""))
+            }
+            OrganizationAction.UNDO -> error("Undo must be constructed from the durable transaction receipt")
+        }
+        require(moves.isNotEmpty()) { "No folder changes needed" }
+        val endpoints = moves.flatMap { listOf(it.from, it.to) }.filter { it.isNotEmpty() }
+        require(ModTreePaths.disjoint(endpoints)) { "Selected folders collide at the destination" }
+        val occupied = mods.map { id(it.folderName) }
+        require(moves.none { it.to.isNotEmpty() && id(it.to) in occupied }) { "Another mod occupies the destination" }
+        return kind to moves
+    }
+
+    fun affectedMods(moves: List<ProfileFolderMove>, mods: List<InstalledMod>): Int =
+        mods.count { mod -> moves.any { it.from.isNotEmpty() &&
+            (mod.folderName == it.from || mod.folderName.startsWith(it.from + "/")) } }
+
+    /** Undo of enable/disable must be safe for the CURRENT dependency graph, not merely byte-identical. */
+    fun validateUndo(kind: BulkMoveKind, moves: List<ProfileFolderMove>, mods: List<InstalledMod>) {
+        if (kind != BulkMoveKind.TOGGLE) return
+        validateInventory(mods)
+        val byFolder = mods.associateBy { it.folderName }
+        val selected = moves.map { requireNotNull(byFolder[it.from]) { "Undo source mod missing" } }
+        val directions = moves.map { !ModTreePaths.disabled(it.to) }.distinct()
+        require(directions.size == 1) { "Undo contains mixed enable/disable changes" }
+        val plan = ModSelectionPolicy.preview(mods, selected.map { it.manifest.uniqueID }.toSet(),
+            directions.single(), maxInventory = 4096)
+        require(plan.blockers.isEmpty() && plan.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }.toSet() == moves.toSet()) {
+            "Undo is blocked by the current dependency graph; review mod health first"
+        }
+    }
+
+    /** Observation alone never authorizes writes. Operator must explicitly attest stopped game. */
+    fun permitsReviewedWrite(stoppedAcknowledged: Boolean, observation: GameSessionObservation): Boolean =
+        stoppedAcknowledged && observation != GameSessionObservation.RUNNING
+}

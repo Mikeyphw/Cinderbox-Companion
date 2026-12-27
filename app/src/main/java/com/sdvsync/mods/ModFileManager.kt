@@ -38,11 +38,16 @@ class ModFileManager(
     private val batchTransactions = ModBatchTransaction(context.filesDir, modsDir)
     private val bulkTransactions = ModBulkTransaction(context.filesDir, modsDir)
     private var isolatedBulkReview: Pair<ModBulkPreview, BulkFolderReview>? = null
+    private var organizationReview: Pair<OrganizationPreview, BulkFolderReview>? = null
 
     fun isModsDirAccessible(): Boolean = modsDir.exists() && modsDir.isDirectory && modsDir.canRead()
 
     /** Independent observation, even when strict inventory or recovery fails. */
     @Synchronized fun scanHealth(): ModHealthReport = ModHealth.scan(modsDir, parser::parse)
+
+    /** Fresh, bounded observation; not a recovery or install-approval pathway. */
+    @Synchronized fun scanConflicts(): ConflictScan =
+        ModConflictScanner.scan(modsDir, ModHealth.scan(modsDir, parser::parse))
 
     fun listRetainedSnapshots(): List<ModSnapshot> = safety.list()
 
@@ -141,7 +146,8 @@ class ModFileManager(
                 "Replacement override does not identify an existing mod in the archive"
             }
             return ModArchivePreview(digest, changes,
-                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides)
+                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
+                incomingManifests.map { it.second })
         } finally { temporary.deleteRecursively() }
     }
 
@@ -168,6 +174,9 @@ class ModFileManager(
         }
         return scanInventory()
     }
+
+    /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
+    @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
 
     private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
         ModTreePaths.manifests(modsDir).map { folder ->
@@ -212,6 +221,65 @@ class ModFileManager(
         })
     }
 
+    private val profileSwitches get() = ProfileSwitchStore(context.noBackupFilesDir, modsDir)
+    private val profileConfigs get() = ProfileConfigVault(context.noBackupFilesDir, modsDir)
+
+    @Synchronized fun previousLoadout(): ProfileSwitchReceipt? = profileSwitches.read()
+
+    private fun applyReviewedLoadoutMoves(preview: ModProfilePreview): Int {
+        check(preview.blockers.isEmpty())
+        for (step in preview.steps) {
+            val from = safeFolder(step.fromFolder)
+            val to = safeFolder(step.toFolder)
+            check(from.isDirectory && !Files.isSymbolicLink(from.toPath()) &&
+                !Files.exists(to.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Profile rename collision" }
+        }
+        return profileTransactions.apply(preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) })
+    }
+
+    @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before switching" }
+        recoverBeforeOrganization()
+        val current = observeInstalledModsForCatalog()
+        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, includeRequired = false, omitMissing = false)
+        check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
+        if (fresh.preview.steps.isEmpty()) return 0
+        val receipt = profileSwitches.prepare(current, fresh)
+        val count = applyReviewedLoadoutMoves(fresh.preview)
+        check(receipt.status(observeInstalledModsForCatalog()) == "UNDO_AVAILABLE") { "Switch postimage changed; inspect Mods" }
+        return count
+    }
+
+    @Synchronized fun undoReviewedLoadout(receipt: ProfileSwitchReceipt, plan: LoadoutPlan,
+                                          stopped: Boolean, observation: GameSessionObservation): Int {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before undo" }
+        recoverBeforeOrganization()
+        val current = observeInstalledModsForCatalog()
+        check(profileSwitches.read() == receipt && receipt.status(current) == "UNDO_AVAILABLE") { "Previous switch no longer matches Mods" }
+        val fresh = AdvancedLoadoutPolicy.plan(receipt.rollbackProfile(), current, false, false)
+        check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview &&
+            AdvancedLoadoutPolicy.ids(plan.target) == receipt.oldIds) { "Rollback review changed or dependencies no longer permit it" }
+        val count = applyReviewedLoadoutMoves(fresh.preview)
+        check(receipt.status(observeInstalledModsForCatalog()) == "ORIGINAL_LOADOUT") { "Rollback postimage changed; inspect Mods" }
+        return count
+    }
+
+    @Synchronized fun profileConfigBackups(): List<ProfileConfigBackup> = profileConfigs.list()
+
+    @Synchronized fun captureProfileConfigs(profile: ModProfile): ProfileConfigBackup =
+        profileConfigs.capture(profile, observeInstalledModsForCatalog())
+
+    @Synchronized fun previewProfileConfig(snapshotId: String, uid: String): ProfileConfigReview =
+        profileConfigs.preview(snapshotId, uid, observeInstalledModsForCatalog())
+
+    @Synchronized fun restoreProfileConfig(review: ProfileConfigReview, stopped: Boolean, observation: GameSessionObservation) {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game before config restore" }
+        recoverBeforeOrganization()
+        profileConfigs.restore(review, observeInstalledModsForCatalog())
+    }
+
+    @Synchronized fun removeProfileConfigBackup(id: String) = profileConfigs.remove(id)
+
     /**
      * R2B: explicit selection gets a fresh physical-byte witness from the actual Mods root.
      * This method NEVER applies folder moves. Legacy *.disabled migrations are deliberately
@@ -224,14 +292,15 @@ class ModFileManager(
         return scanInventory(withSize = false)
     }
 
-    @Synchronized fun previewBulkWithWitness(requestedIds: Set<String>, enable: Boolean): ModBulkPreview {
+    @Synchronized fun previewBulkWithWitness(requestedIds: Set<String>, enable: Boolean, production: Boolean = false): ModBulkPreview {
         isolatedBulkReview = null
         check(bulkTransactions.recover()) { "Bulk recovery needs manual inspection" }
         check(batchTransactions.recover()) { "Batch recovery needs manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual inspection" }
         check(safety.recover()) { "Mod operation recovery needs manual inspection" }
         val current = scanBulkInventoryNoMigrations()
-        val preview = ModSelectionPolicy.preview(current, requestedIds, enable)
+        val preview = ModSelectionPolicy.preview(current, requestedIds, enable,
+            maxInventory = if (production) 4096 else ModSelectionPolicy.MAX_SELECTION).copy(productionInventory = production)
         if (preview.blockers.isNotEmpty() || preview.steps.isEmpty()) return preview
         val physical = bulkTransactions.review(preview.steps.map {
             ProfileFolderMove(it.fromFolder, it.toFolder)
@@ -260,7 +329,7 @@ class ModFileManager(
     @Synchronized internal fun commitIsolatedBulkFixture(approved: ModBulkPreview): Int {
         val held = isolatedBulkReview ?: error("No approved isolated fixture review")
         isolatedBulkReview = null
-        check(approved === held.first) { "Approval identity changed" }
+        check(approved === held.first && !approved.productionInventory) { "Approval identity changed" }
         check(approved.blockers.isEmpty() && approved.steps.isNotEmpty() &&
             approved.filesystemWitness != null) { "Blocked or unverified approval" }
         val cachePath = context.cacheDir.canonicalFile.toPath()
@@ -286,6 +355,123 @@ class ModFileManager(
             ProfileFolderMove(it.fromFolder, it.toFolder)
         }) { "Filesystem transaction differs from reviewed selection" }
         return bulkTransactions.apply(held.second, now.inventoryFingerprint)
+    }
+
+    private fun recoverBeforeOrganization() {
+        check(bulkTransactions.recover()) { "Interrupted organization requires stopped-game recovery in Organize" }
+        check(batchTransactions.recover()) { "Batch recovery requires manual inspection" }
+        check(profileTransactions.recover()) { "Profile recovery requires manual inspection" }
+        check(safety.recover()) { "Mod operation recovery requires manual inspection" }
+    }
+
+    private fun requireProductionOrganization(stopped: Boolean, observation: GameSessionObservation) {
+        check(!BuildConfig.CBNX_LAB && modsDir.canonicalFile == File(CinderboxPaths.MODS_DIR).canonicalFile) {
+            "Production organization is unavailable in the isolated lab"
+        }
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) {
+            "Fully close Cinderbox and Stardew Valley before changing mod folders"
+        }
+    }
+
+    @Synchronized fun organizationRecoveryPending(): Boolean = bulkTransactions.hasInterruptedOrganization()
+
+    @Synchronized fun recoverInterruptedOrganization(stopped: Boolean, observation: GameSessionObservation) {
+        requireProductionOrganization(stopped, observation)
+        organizationReview = null
+        isolatedBulkReview = null
+        check(bulkTransactions.recoverOrganization()) { "Recovery could not be verified; inspect original and destination folders manually" }
+    }
+
+    @Synchronized fun organizationInventory(): OrganizationInventory {
+        recoverBeforeOrganization()
+        val mods = scanBulkInventoryNoMigrations()
+        return OrganizationInventory(ModTreePaths.categories(modsDir), mods, bulkTransactions.hasUndo())
+    }
+
+    private fun physicalWitness(review: BulkFolderReview): String {
+        val value = buildString {
+            append(review.kind.name); append('\u0000')
+            append(review.inventoryFingerprint); append('\u0000'); append(review.rootWitness)
+            review.moves.forEachIndexed { i, move ->
+                append('\u0000'); append(move.from); append('\u0000'); append(move.to)
+                append('\u0000'); append(review.sourceHashes[i])
+            }
+        }
+        return java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    @Synchronized fun previewOrganization(request: OrganizationRequest): OrganizationPreview {
+        organizationReview = null
+        isolatedBulkReview = null
+        recoverBeforeOrganization()
+        val current = scanBulkInventoryNoMigrations()
+        ModOrganization.validateInventory(current)
+        val fingerprint = ModCompatibility.fingerprint(current)
+        val physical = if (request.action == OrganizationAction.UNDO) bulkTransactions.reviewUndo(fingerprint)
+            else {
+                val (kind, moves) = ModOrganization.plan(request, current, ModTreePaths.categories(modsDir))
+                bulkTransactions.review(moves, fingerprint, kind)
+            }
+        if (request.action == OrganizationAction.UNDO) ModOrganization.validateUndo(physical.kind, physical.moves, current)
+        val preview = OrganizationPreview(request, physical.moves.map { OrganizationStep(it.from, it.to) },
+            ModOrganization.affectedMods(physical.moves, current), fingerprint, physicalWitness(physical))
+        organizationReview = preview to physical
+        return preview
+    }
+
+    @Synchronized fun commitOrganization(approved: OrganizationPreview, stopped: Boolean,
+                                          observation: GameSessionObservation): Int {
+        requireProductionOrganization(stopped, observation)
+        return commitOrganizationReview(approved)
+    }
+
+    /** Tests exercise exactly the production commit mechanics against cache fixtures only. */
+    @Synchronized internal fun commitOrganizationFixture(approved: OrganizationPreview): Int {
+        val cache = context.cacheDir.canonicalFile.toPath()
+        val target = modsDir.canonicalFile.toPath()
+        check(modsDir.name == "Mods" && target != cache && target.startsWith(cache) &&
+            com.sdvsync.local.PlatformStoragePaths.inspect(modsDir).safe) { "Organization fixture only" }
+        return commitOrganizationReview(approved)
+    }
+
+    private fun commitOrganizationReview(approved: OrganizationPreview): Int {
+        val held = organizationReview ?: error("No reviewed organization operation")
+        organizationReview = null
+        check(approved === held.first) { "Organization approval changed; review again" }
+        recoverBeforeOrganization()
+        val current = scanBulkInventoryNoMigrations()
+        ModOrganization.validateInventory(current)
+        val fingerprint = ModCompatibility.fingerprint(current)
+        check(fingerprint == approved.inventoryFingerprint && physicalWitness(held.second) == approved.filesystemWitness) {
+            "Inventory changed; review again"
+        }
+        if (approved.request.action != OrganizationAction.UNDO) {
+            val (kind, moves) = ModOrganization.plan(approved.request, current, ModTreePaths.categories(modsDir))
+            check(kind == held.second.kind && moves == held.second.moves) { "Organization plan changed" }
+        }
+        if (approved.request.action == OrganizationAction.UNDO)
+            ModOrganization.validateUndo(held.second.kind, held.second.moves, current)
+        return bulkTransactions.applyOrganization(held.second, fingerprint)
+    }
+
+    @Synchronized fun commitReviewedSelection(approved: ModBulkPreview, stopped: Boolean,
+                                              observation: GameSessionObservation): Int {
+        requireProductionOrganization(stopped, observation)
+        val held = isolatedBulkReview ?: error("No reviewed bulk selection")
+        isolatedBulkReview = null
+        check(approved === held.first && approved.productionInventory && approved.blockers.isEmpty() &&
+            approved.steps.isNotEmpty() && approved.filesystemWitness != null) { "Review is stale or blocked" }
+        recoverBeforeOrganization()
+        val current = scanBulkInventoryNoMigrations()
+        ModOrganization.validateInventory(current)
+        val now = ModSelectionPolicy.preview(current, approved.selectedIds.toSet(), approved.intendedEnable, 4096)
+        check(now.blockers.isEmpty() && now.steps == approved.steps && now.selectedIds == approved.selectedIds &&
+            now.inventoryFingerprint == approved.inventoryFingerprint &&
+            held.second.moves == now.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }) {
+            "Mod inventory or intended operation changed since review"
+        }
+        return bulkTransactions.applyOrganization(held.second, now.inventoryFingerprint)
     }
 
     @Synchronized fun enableMod(folderName: String): Boolean {
