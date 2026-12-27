@@ -61,6 +61,8 @@ fun ApprovedModsScreen(
         viewModel.loadInstalledMods()
         onPauseOrDispose {}
     }
+    var advancedLoadouts by rememberSaveable { mutableStateOf(false) }
+    if (advancedLoadouts) AdvancedLoadoutsDialog(viewModel, { advancedLoadouts = false }, onOpenAdvancedMods)
     var advancedUpdates by rememberSaveable { mutableStateOf(false) }
     if (advancedUpdates) AdvancedUpdatesDialog(viewModel, { advancedUpdates = false }, onOpenAdvancedMods)
     var pane by rememberSaveable { mutableStateOf(ModsPane.INSTALLED) }
@@ -173,6 +175,10 @@ fun ApprovedModsScreen(
             }
             ModsPane.PROFILES -> {
                 item { ModsSectionHeading("Mod profiles", "Saved loadouts are shown without being applied.") }
+                item {
+                    Button(onClick = { advancedLoadouts = true }, modifier = Modifier.fillMaxWidth()
+                        .testTag("cbmod14.open-loadouts")) { Text("Advanced loadouts") }
+                }
                 if (state.profiles.isEmpty()) {
                     item { ModsPanel("No profiles saved", "Create and review loadouts through advanced management.") }
                 } else {

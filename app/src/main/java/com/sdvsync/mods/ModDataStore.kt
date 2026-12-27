@@ -37,6 +37,7 @@ class ModDataStore(private val context: Context) {
         private val IGNORED_UPDATE_VERSIONS_KEY = stringPreferencesKey("ignored_update_versions")
         private val MOD_METADATA_KEY = stringPreferencesKey("mod_metadata")
         private val PROFILES_KEY = stringPreferencesKey("mod_profiles")
+        private val SAVE_PROFILE_KEY = stringPreferencesKey("cbmod14_save_profiles_v1")
         private val NEX_R1_FILTERS_KEY = stringPreferencesKey("nex_r1_catalog_filters")
         private val SAVE_MOD_ASSOCIATIONS_KEY = stringPreferencesKey("save_mod_associations")
 
@@ -250,6 +251,48 @@ class ModDataStore(private val context: Context) {
             prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(
                 profiles.filter { it.id != selected.id }
             )
+        }
+    }
+
+    /** Metadata only; a copied identity never overwrites its source or an existing name. */
+    suspend fun duplicateProfile(source: ModProfile, copy: ModProfile) {
+        context.modDataStore.edit { prefs ->
+            val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
+            require(profiles.singleOrNull { it.id == source.id } == source) { "Source profile changed; review again" }
+            require(copy.id != source.id && !copy.isProtected && profiles.none { it.id == copy.id ||
+                it.name.equals(copy.name, true) }) { "Choose a new profile name" }
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles + copy)
+        }
+    }
+
+    private fun decodeSaveProfiles(raw: String?): Map<String, String> {
+        if (raw == null) return emptyMap()
+        require(raw.length <= 262144)
+        val json = JSONObject(raw)
+        require(json.length() <= 512)
+        return json.keys().asSequence().associateWith { save ->
+            require(AdvancedLoadoutPolicy.validSaveName(save))
+            val id = json.get(save)
+            require(id is String && java.util.UUID.fromString(id).toString() == id)
+            id
+        }
+    }
+
+    suspend fun saveProfileBindings(): Map<String, String> = context.modDataStore.data
+        .map { decodeSaveProfiles(it[SAVE_PROFILE_KEY]) }.first()
+
+    /** A save link is a stable local UUID reference, not an apply or launch command. */
+    suspend fun bindSaveProfile(save: String, profile: ModProfile?) {
+        require(AdvancedLoadoutPolicy.validSaveName(save))
+        context.modDataStore.edit { prefs ->
+            val bindings = decodeSaveProfiles(prefs[SAVE_PROFILE_KEY]).toMutableMap()
+            if (profile == null) bindings.remove(save) else {
+                val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
+                require(profiles.singleOrNull { it.id == profile.id } == profile) { "Profile changed; review again" }
+                bindings[save] = profile.id
+            }
+            require(bindings.size <= 512)
+            prefs[SAVE_PROFILE_KEY] = JSONObject(bindings).toString()
         }
     }
 

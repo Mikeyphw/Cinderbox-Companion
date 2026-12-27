@@ -73,6 +73,8 @@ import com.sdvsync.ui.components.StardewBottomBar
 import com.sdvsync.ui.screens.BackupListScreen
 import com.sdvsync.ui.screens.DashboardScreen
 import com.sdvsync.ui.screens.ApprovedSavesScreen
+import com.sdvsync.ui.screens.AdvancedLoadoutsDialog
+import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import com.sdvsync.ui.screens.ApprovedSaveDeepScreen
 import com.sdvsync.ui.screens.SaveDeepArea
 import com.sdvsync.ui.screens.GameDownloadScreen
@@ -665,10 +667,20 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onOpenViewer = { navController.navigate("save_viewer/${Uri.encode(name)}") },
                 onOpenBackupReview = { navController.navigate("backup_review/${Uri.encode(name)}") },
                 onOpenLegacyBackups = { navController.navigate("backups/${Uri.encode(name)}") },
+                onOpenLoadout = { navController.navigate("save_loadout/${Uri.encode(name)}") },
                 onReviewSync = { cloud, local ->
                     navController.navigate("sync_detail/${Uri.encode(name)}/$cloud/$local")
                 }
             )
+        }
+        composable(
+            route = "save_loadout/{saveFolderName}",
+            arguments = listOf(navArgument("saveFolderName") { type = NavType.StringType })
+        ) { entry ->
+            val name = entry.arguments?.getString("saveFolderName") ?: return@composable
+            val model: ModManagerViewModel = koinViewModel()
+            AdvancedLoadoutsDialog(model, onClose = { navController.popBackStack() },
+                onManage = { navController.navigate("mods_advanced") }, initialSave = name)
         }
         composable(
             route = "backup_review/{saveFolderName}",

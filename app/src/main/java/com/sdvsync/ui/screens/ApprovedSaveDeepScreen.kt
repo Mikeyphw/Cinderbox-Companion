@@ -46,7 +46,8 @@ fun ApprovedSaveDeepScreen(
     onOpenLegacyBackups: () -> Unit,
     onReviewSync: (Boolean, Boolean) -> Unit,
     dashboardViewModel: DashboardViewModel = koinViewModel(),
-    backupsViewModel: BackupListViewModel = koinViewModel()
+    backupsViewModel: BackupListViewModel = koinViewModel(),
+    onOpenLoadout: (() -> Unit)? = null
 ) {
     val dashboard by dashboardViewModel.state.collectAsState()
     val backups by backupsViewModel.state.collectAsState()
@@ -91,7 +92,7 @@ fun ApprovedSaveDeepScreen(
         }
     )
     ApprovedSaveDeepContent(area, snapshot, onBack, onOpenViewer,
-        onOpenBackupReview, onOpenLegacyBackups, onReviewSync)
+        onOpenBackupReview, onOpenLegacyBackups, onReviewSync, onOpenLoadout)
 }
 
 @Composable
@@ -113,7 +114,8 @@ fun ApprovedSaveDeepContent(
     onOpenViewer: () -> Unit,
     onOpenBackupReview: () -> Unit,
     onOpenLegacyBackups: () -> Unit,
-    onReviewSync: (Boolean, Boolean) -> Unit
+    onReviewSync: (Boolean, Boolean) -> Unit,
+    onOpenLoadout: (() -> Unit)? = null
 ) {
     val isSave = area == SaveDeepArea.SAVE_REVIEW
     Column(Modifier.fillMaxSize().background(Dark.Background)
@@ -161,6 +163,10 @@ fun ApprovedSaveDeepContent(
                 Button(onClick = onOpenViewer, modifier = Modifier.fillMaxWidth()
                     .testTag("cinderbox.save-deep.viewer")) {
                     Text("View farm details")
+                }
+                if (onOpenLoadout != null) OutlinedButton(onClick = onOpenLoadout,
+                    modifier = Modifier.fillMaxWidth().testTag("cbmod14.save-loadout")) {
+                    Text("Review mod loadout")
                 }
             }
             OutlinedButton(onClick = onOpenBackupReview, modifier = Modifier.fillMaxWidth()

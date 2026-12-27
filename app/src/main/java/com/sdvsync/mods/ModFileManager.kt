@@ -221,6 +221,65 @@ class ModFileManager(
         })
     }
 
+    private val profileSwitches get() = ProfileSwitchStore(context.noBackupFilesDir, modsDir)
+    private val profileConfigs get() = ProfileConfigVault(context.noBackupFilesDir, modsDir)
+
+    @Synchronized fun previousLoadout(): ProfileSwitchReceipt? = profileSwitches.read()
+
+    private fun applyReviewedLoadoutMoves(preview: ModProfilePreview): Int {
+        check(preview.blockers.isEmpty())
+        for (step in preview.steps) {
+            val from = safeFolder(step.fromFolder)
+            val to = safeFolder(step.toFolder)
+            check(from.isDirectory && !Files.isSymbolicLink(from.toPath()) &&
+                !Files.exists(to.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Profile rename collision" }
+        }
+        return profileTransactions.apply(preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) })
+    }
+
+    @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before switching" }
+        recoverBeforeOrganization()
+        val current = observeInstalledModsForCatalog()
+        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, includeRequired = false, omitMissing = false)
+        check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
+        if (fresh.preview.steps.isEmpty()) return 0
+        val receipt = profileSwitches.prepare(current, fresh)
+        val count = applyReviewedLoadoutMoves(fresh.preview)
+        check(receipt.status(observeInstalledModsForCatalog()) == "UNDO_AVAILABLE") { "Switch postimage changed; inspect Mods" }
+        return count
+    }
+
+    @Synchronized fun undoReviewedLoadout(receipt: ProfileSwitchReceipt, plan: LoadoutPlan,
+                                          stopped: Boolean, observation: GameSessionObservation): Int {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before undo" }
+        recoverBeforeOrganization()
+        val current = observeInstalledModsForCatalog()
+        check(profileSwitches.read() == receipt && receipt.status(current) == "UNDO_AVAILABLE") { "Previous switch no longer matches Mods" }
+        val fresh = AdvancedLoadoutPolicy.plan(receipt.rollbackProfile(), current, false, false)
+        check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview &&
+            AdvancedLoadoutPolicy.ids(plan.target) == receipt.oldIds) { "Rollback review changed or dependencies no longer permit it" }
+        val count = applyReviewedLoadoutMoves(fresh.preview)
+        check(receipt.status(observeInstalledModsForCatalog()) == "ORIGINAL_LOADOUT") { "Rollback postimage changed; inspect Mods" }
+        return count
+    }
+
+    @Synchronized fun profileConfigBackups(): List<ProfileConfigBackup> = profileConfigs.list()
+
+    @Synchronized fun captureProfileConfigs(profile: ModProfile): ProfileConfigBackup =
+        profileConfigs.capture(profile, observeInstalledModsForCatalog())
+
+    @Synchronized fun previewProfileConfig(snapshotId: String, uid: String): ProfileConfigReview =
+        profileConfigs.preview(snapshotId, uid, observeInstalledModsForCatalog())
+
+    @Synchronized fun restoreProfileConfig(review: ProfileConfigReview, stopped: Boolean, observation: GameSessionObservation) {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game before config restore" }
+        recoverBeforeOrganization()
+        profileConfigs.restore(review, observeInstalledModsForCatalog())
+    }
+
+    @Synchronized fun removeProfileConfigBackup(id: String) = profileConfigs.remove(id)
+
     /**
      * R2B: explicit selection gets a fresh physical-byte witness from the actual Mods root.
      * This method NEVER applies folder moves. Legacy *.disabled migrations are deliberately

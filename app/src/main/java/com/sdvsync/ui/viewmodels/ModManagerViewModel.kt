@@ -14,6 +14,14 @@ import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
 import com.sdvsync.mods.ConflictScan
 import com.sdvsync.mods.AdvancedUpdateStore
+import com.sdvsync.mods.AdvancedLoadoutPolicy
+import com.sdvsync.mods.LoadoutPlan
+import com.sdvsync.mods.ProfileSwitchReceipt
+import com.sdvsync.mods.ProfileConfigBackup
+import com.sdvsync.mods.ProfileConfigReview
+import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.local.PlatformStoragePaths
+import com.sdvsync.mods.models.SaveModAssociation
 import com.sdvsync.mods.DependencyQueue
 import com.sdvsync.mods.DependencyFile
 import com.sdvsync.mods.ModDependencyPlanner
@@ -147,6 +155,18 @@ data class ModManagerState(
 }
 
 /** The import candidate is metadata only and never implies any mod action. */
+data class AdvancedLoadoutState(
+    val profiles: List<ModProfile>,
+    val mods: List<InstalledMod>,
+    val saves: List<String>,
+    val saveBindings: Map<String, String>,
+    val saveError: String?,
+    val undo: ProfileSwitchReceipt?,
+    val undoError: String?,
+    val backups: List<ProfileConfigBackup>,
+    val backupError: String?
+)
+
 data class PortableProfileReview(
     val profile: ModProfile,
     val missingMods: List<String>,
@@ -1030,6 +1050,132 @@ class ModManagerViewModel(
     }
 
     // ── Profiles ─────────────────────────────────────────────────────────
+
+    /** Observe only the canonical local Cinderbox Saves directory, not arbitrary imported paths. */
+    private fun localLoadoutSaves(): List<String> {
+        check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Production saves unavailable in isolated lab" }
+        val root = File(CinderboxPaths.SAVES_DIR)
+        check(PlatformStoragePaths.inspect(root).safe &&
+            java.nio.file.Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            "Local Cinderbox Saves folder unavailable"
+        }
+        val names = mutableListOf<String>()
+        var visited = 0
+        java.nio.file.Files.newDirectoryStream(root.toPath()).use { stream ->
+            for (path in stream) {
+                check(++visited <= 2048) { "Save scan limit reached" }
+                val name = path.fileName.toString()
+                if (!AdvancedLoadoutPolicy.validSaveName(name) || !PlatformStoragePaths.inspect(path.toFile()).safe ||
+                    !java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+                val main = path.resolve(name)
+                if (PlatformStoragePaths.inspect(main.toFile()).safe &&
+                    java.nio.file.Files.isRegularFile(main, java.nio.file.LinkOption.NOFOLLOW_LINKS)) names += name
+                check(names.size <= 512) { "Save count limit reached" }
+            }
+        }
+        return names.sorted()
+    }
+
+    suspend fun readAdvancedLoadouts(): AdvancedLoadoutState = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val profiles = dataStore.getProfiles()
+        val inventory = fileManager.observeInstalledModsForCatalog()
+        val saves = runCatching { localLoadoutSaves() }
+        val receipt = runCatching { fileManager.previousLoadout() }
+        val backups = runCatching { fileManager.profileConfigBackups() }
+        AdvancedLoadoutState(profiles, inventory, saves.getOrDefault(emptyList()),
+            dataStore.saveProfileBindings(), saves.exceptionOrNull()?.message,
+            receipt.getOrNull(), receipt.exceptionOrNull()?.let { "Switch witness unreadable" },
+            backups.getOrDefault(emptyList()), backups.exceptionOrNull()?.let { "Private config backups unreadable" })
+    }
+
+    suspend fun createCurrentAdvancedLoadout(name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val mods = fileManager.observeInstalledModsForCatalog().filter { it.enabled }
+        val ids = mods.map { PortableProfileCodec.canonicalId(it.manifest.uniqueID) }.toSet()
+        require(ids.size == mods.size) { "Duplicate enabled UniqueID; resolve inventory first" }
+        val profile = ModProfile(PortableProfileCodec.checkedName(name), ids)
+        dataStore.saveProfile(profile)
+        loadProfiles()
+        profile
+    }
+
+    suspend fun copyAdvancedLoadout(source: ModProfile, target: ModProfile, name: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val copy = target.copy(id = UUID.randomUUID().toString(), name = PortableProfileCodec.checkedName(name),
+                createdAt = now, modifiedAt = now, isProtected = false)
+            require(source.id == target.id)
+            dataStore.duplicateProfile(source, copy)
+            loadProfiles()
+            copy
+        }
+
+    suspend fun bindAdvancedSave(save: String, profile: ModProfile?) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (profile != null) check(save in localLoadoutSaves()) { "Local save is no longer observed" }
+        dataStore.bindSaveProfile(save, profile)
+    }
+
+    suspend fun readSaveLoadoutWitness(save: String): SaveModAssociation? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(save in localLoadoutSaves()) { "Local save is no longer observed" }
+        dataStore.getSaveModAssociation(save)
+    }
+
+    suspend fun saveHistoricalLoadout(save: String, observed: SaveModAssociation, name: String): ModProfile =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            check(save in localLoadoutSaves() && dataStore.getSaveModAssociation(save) == observed) { "Save association changed" }
+            val profile = ModProfile(PortableProfileCodec.checkedName(name),
+                observed.enabledMods.map { PortableProfileCodec.canonicalId(it.uniqueID) }.toSet())
+            dataStore.saveProfile(profile)
+            loadProfiles()
+            profile
+        }
+
+    suspend fun importAdvancedLoadout(uri: Uri): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        PortableProfileCodec.import(requireNotNull(context.contentResolver.openInputStream(uri)))
+    }
+
+    suspend fun saveAdvancedImported(profile: ModProfile, name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val copy = profile.copy(id = UUID.randomUUID().toString(), name = PortableProfileCodec.checkedName(name),
+            createdAt = now, modifiedAt = now, isProtected = false)
+        dataStore.saveProfile(copy)
+        loadProfiles()
+        copy
+    }
+
+    suspend fun exportAdvancedLoadout(profile: ModProfile, uri: Uri) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(dataStore.getProfiles().singleOrNull { it.id == profile.id } == profile) { "Profile changed; export again" }
+        requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use { it.write(PortableProfileCodec.export(profile)) }
+    }
+
+    suspend fun switchAdvancedLoadout(plan: LoadoutPlan, stopped: Boolean, undo: ProfileSwitchReceipt? = null): Int =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (undo == null) check(dataStore.getProfiles().singleOrNull { it.id == plan.source.id } == plan.source) {
+                "Saved profile changed; review again"
+            }
+            val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                else OrganizationGameProbe.observe(context)
+            val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
+            else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
+            loadInstalledMods()
+            result
+        }
+
+    suspend fun captureAdvancedConfigs(profile: ModProfile): ProfileConfigBackup = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(dataStore.getProfiles().singleOrNull { it.id == profile.id } == profile) { "Profile changed; review again" }
+        fileManager.captureProfileConfigs(profile)
+    }
+
+    suspend fun previewAdvancedConfig(snapshot: String, id: String): ProfileConfigReview =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.previewProfileConfig(snapshot, id) }
+
+    suspend fun restoreAdvancedConfig(review: ProfileConfigReview, stopped: Boolean) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            fileManager.restoreProfileConfig(review, stopped, if (com.sdvsync.BuildConfig.CBNX_LAB)
+                GameSessionObservation.UNKNOWN else OrganizationGameProbe.observe(context))
+        }
+
+    suspend fun removeAdvancedConfigBackup(id: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.removeProfileConfigBackup(id) }
 
     private fun loadProfiles() {
         viewModelScope.launch(Dispatchers.IO) {
