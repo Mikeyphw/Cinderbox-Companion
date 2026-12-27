@@ -12,6 +12,9 @@ import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.DependencyQueue
+import com.sdvsync.mods.DependencyFile
+import com.sdvsync.mods.ModDependencyPlanner
 import com.sdvsync.mods.ModHealthReport
 import com.sdvsync.mods.SmapiLogReport
 import com.sdvsync.mods.ModSelectionPolicy
@@ -55,7 +58,10 @@ data class ModHealthState(
     val scanning: Boolean = false,
     val importingLog: Boolean = false,
     val scanError: String? = null,
-    val logError: String? = null
+    val logError: String? = null,
+    val dependencyFiles: List<DependencyFile> = emptyList(),
+    val queueBusy: Boolean = false,
+    val queueError: String? = null
 )
 
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
@@ -145,6 +151,7 @@ class ModManagerViewModel(
 
     private val pending = ModReviewQueue(context.filesDir)
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
+    private val dependencyQueue = DependencyQueue(context)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _state = MutableStateFlow(ModManagerState())
@@ -167,7 +174,9 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val report = fileManager.scanHealth()
-                _health.update { it.copy(report = report) }
+                val queue = runCatching { dependencyQueue.active() }
+                _health.update { it.copy(report = report, dependencyFiles = queue.getOrDefault(emptyList()),
+                    queueError = if (queue.isFailure) "Saved dependency queue unavailable; exact-file review guards retained." else null) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -175,6 +184,90 @@ class ModManagerViewModel(
             } finally {
                 _health.update { it.copy(scanning = false) }
             }
+        }
+    }
+
+    fun saveDependencyQueue(files: List<DependencyFile>, observed: ModHealthReport,
+                            incoming: ModArchivePreview?, includeOptional: Boolean) {
+        if (_health.value.queueBusy) return
+        _health.update { it.copy(queueBusy = true, queueError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Live dependency downloads are unavailable in the isolated lab" }
+                val fresh = fileManager.scanHealth()
+                check(fresh.complete && observed.complete && fresh.entries == observed.entries) {
+                    "Installed inventory changed or is incomplete; rescan and review the dependency plan"
+                }
+                if (incoming != null) check(_state.value.pendingPreview?.sha256 == incoming.sha256 &&
+                    _state.value.pendingPreview?.manifests == incoming.manifests) {
+                    "The reviewed archive changed; reopen its dependency plan"
+                }
+                val plan = ModDependencyPlanner.plan(fresh, incoming?.manifests.orEmpty(), includeOptional)
+                check(plan.complete && plan.cycles.isEmpty()) { "Resolve incomplete or circular dependencies first" }
+                val choices = files.associateBy { it.uniqueId }
+                val saved = plan.ordered.mapNotNull { need ->
+                    choices[need.id]?.also { file ->
+                        check(need.downloadable && (need.required || includeOptional) &&
+                            file.minimumVersions == need.minimumVersions) { "Dependency requirement changed; review again" }
+                    }
+                }
+                check(saved.isNotEmpty() && saved.size == files.size) { "Selected dependencies no longer match this plan" }
+                val earlier = hashSetOf<String>()
+                for (file in saved) {
+                    val missing = plan.unresolvedPrerequisites(file.uniqueId) - earlier
+                    check(missing.isEmpty()) {
+                        "Resolve or select providers before ${file.uniqueId}: ${missing.take(5).joinToString()}"
+                    }
+                    earlier.add(file.uniqueId)
+                }
+                dependencyQueue.save(saved)
+                _health.update { it.copy(report = fresh, dependencyFiles = dependencyQueue.active()) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _health.update { it.copy(queueError = e.message?.take(200) ?: "Cannot save dependency queue") }
+            } finally { _health.update { it.copy(queueBusy = false) } }
+        }
+    }
+
+    fun clearDependencyQueue() {
+        if (_health.value.queueBusy) return
+        _health.update { it.copy(queueBusy = true, queueError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                dependencyQueue.clear()
+                _health.update { it.copy(dependencyFiles = emptyList()) }
+            } catch (_: Exception) {
+                _health.update { it.copy(queueError = "Cannot clear dependency queue; guards retained.") }
+            } finally { _health.update { it.copy(queueBusy = false) } }
+        }
+    }
+
+    /** Re-observe actual installation before releasing the next exact browser route. */
+    suspend fun nextDependencyUrl(expected: DependencyFile): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Live dependency downloads are unavailable in the isolated lab" }
+            val fresh = fileManager.scanHealth()
+            val queue = dependencyQueue.active()
+            _health.update { it.copy(report = fresh, dependencyFiles = queue, queueError = null) }
+            check(fresh.complete) { "Repair incomplete inventory before continuing the dependency queue" }
+            val next = queue.firstOrNull { !ModDependencyPlanner.isSatisfied(fresh, it.uniqueId, it.minimumVersions) }
+            check(next == expected) { "Dependency queue changed; review the next item again" }
+            val currentGraph = ModDependencyPlanner.plan(fresh, rootIds = setOf(expected.uniqueId))
+            check(currentGraph.complete && currentGraph.cycles.isEmpty() &&
+                currentGraph.unresolvedPrerequisites(expected.uniqueId).isEmpty()) {
+                "Known prerequisites changed or remain unresolved. Rescan and review the dependency plan."
+            }
+            check(ModDownloadJournal(context).list().none { it.source == "nexus" && it.modId == expected.modId &&
+                it.fileId == expected.fileId && it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING",
+                    "INSTALLING", "REVIEW_REQUIRED", "BLOCKED", "PAUSED", "VERIFY_REQUIRED") }) {
+                "This exact file already has a transfer or review; open Downloads first"
+            }
+            expected.browserUrl
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (e: Exception) {
+            _health.update { it.copy(queueError = e.message?.take(200) ?: "Cannot open dependency file") }
+            null
         }
     }
 
@@ -353,6 +446,14 @@ class ModManagerViewModel(
         }
     }
 
+    private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview) {
+        val expected = dependencyQueue.expected(receipt.source, receipt.modId, receipt.fileId) ?: return
+        check(expected.matches(preview.manifests)) {
+            val found = preview.manifests.take(4).joinToString { "${it.uniqueID} v${it.version}" }.take(120)
+            "Dependency mismatch: expected ${expected.uniqueId} ≥ ${expected.minimumVersions.joinToString().ifBlank { "any" }}; found $found"
+        }
+    }
+
     private fun prepareBatchReview(receipt: ModReviewQueue.Receipt, member: UserscriptInstallPolicyStore.Membership,
                                    generation: Long, edit: Triple<Edit, String?, String?>?, expectedRevision: String?) {
         val stored = batchPolicies.read(member, receipt.sha256)
@@ -363,7 +464,7 @@ class ModManagerViewModel(
         val destination = proposed.effectiveCategory()
         val zip = pending.archive()
         val attempt = zip?.let {
-            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides) }
+            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides).also { preview -> verifyDependencyFile(receipt, preview) } }
         }
         val safe = attempt?.getOrNull()?.sha256 == receipt.sha256
         // A provisional clean/root preview is never installation authority if the policy failed.
@@ -449,7 +550,7 @@ class ModManagerViewModel(
                 val destination = category ?: if (same) previous.pendingCategory else ""
                 val zip = pending.archive()
                 val attempt = zip?.let {
-                    runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination) }
+                    runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview -> verifyDependencyFile(receipt, preview) } }
                 }
                 // Keep a usable clean/root preview if the selected merge or category is unsafe.
                 val fallback = attempt?.isFailure == true && (selected != null || destination.isNotEmpty())
@@ -536,6 +637,7 @@ class ModManagerViewModel(
                     }
                     val archive = requireNotNull(pending.archive()) { "No pending mod" }
                     val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
+                    verifyDependencyFile(reviewReceipt, prior)
                     check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
                     check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
                         "Choose how to replace every installed mod and review the destination"

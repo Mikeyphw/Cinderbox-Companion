@@ -308,7 +308,8 @@ class ModDownloadService : Service() {
             downloaded = true
             phase = "validation"
             updateProgressNotification("Validating mod archive")
-            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this)
+            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this) ||
+                DependencyQueue(this).requiresReview(item.source, item.modId, item.fileId)
             val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
             // Even with general approval off, existing mods require an explicit strategy.
             if (requireApproval || autoPreview?.requiresReplacement != false) {

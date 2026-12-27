@@ -24,6 +24,7 @@ import com.sdvsync.R
 import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.ModSnapshot
+import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.ui.animation.StaggeredAnimatedItem
 import com.sdvsync.ui.components.EmptyState
 import com.sdvsync.ui.components.FolderData
@@ -114,7 +115,10 @@ fun ModManagerScreen(
     var groupMenuExpanded by remember { mutableStateOf(false) }
 
     var showHealth by remember { mutableStateOf(false) }
-    if (showHealth) ModHealthDialog(viewModel) { showHealth = false }
+    var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
+    if (showHealth) ModHealthDialog(viewModel, if (healthArchive == null) 0 else 2, healthArchive) {
+        showHealth = false; healthArchive = null
+    }
 
     var dismissedReview by remember { mutableStateOf<String?>(null) }
     val reviewKey = "${state.pendingJobId}:${state.pendingDigest}"
@@ -126,7 +130,8 @@ fun ModManagerScreen(
             onInstall = { viewModel.confirmPendingReview(state) }, onDiscard = { viewModel.discardPendingReview(state) },
             onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
             onBatchPolicy = viewModel::chooseBatchPolicy,
-            onHealth = { showHealth = true }
+            onHealth = { showHealth = true },
+            onDependencies = { healthArchive = state.pendingPreview; showHealth = true }
         )
     }
     if (showSnapshots) {

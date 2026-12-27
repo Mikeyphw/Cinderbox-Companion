@@ -141,7 +141,8 @@ class ModFileManager(
                 "Replacement override does not identify an existing mod in the archive"
             }
             return ModArchivePreview(digest, changes,
-                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides)
+                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
+                incomingManifests.map { it.second })
         } finally { temporary.deleteRecursively() }
     }
 

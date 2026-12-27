@@ -120,6 +120,12 @@ class ModDownloadJournal(private val context: Context) {
 
     fun list(): List<ModDownloadRecord> = synchronized(lock) { parse().toList() }
 
+    /** Dependency bindings and journal admission share an exact-file exclusion boundary. */
+    internal fun <T> withDependencyBinding(action: (List<ModDownloadRecord>) -> T): T = synchronized(lock) {
+        check(runCatching { JSONArray(prefs.getString(KEY, "[]")) }.isSuccess) { "Download journal is unavailable" }
+        action(parse().filter { it.status in protectedStatuses })
+    }
+
     /** A durable review receipt also blocks admission if its journal row was lost/corrupted. */
     private fun hasUnresolvedReviewIdentity(source: String, modId: String, fileId: String): Boolean {
         if (source != "nexus") return false

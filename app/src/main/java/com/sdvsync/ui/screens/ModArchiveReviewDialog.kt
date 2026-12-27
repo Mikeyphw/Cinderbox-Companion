@@ -29,7 +29,8 @@ internal fun ModArchiveReviewDialog(
     onCategory: (String) -> Unit,
     onBatchPolicy: (Edit, String?, String?) -> Unit,
     onAdvanced: (() -> Unit)? = null,
-    onHealth: (() -> Unit)? = null
+    onHealth: (() -> Unit)? = null,
+    onDependencies: (() -> Unit)? = null
 ) {
     val busy = state.isPreparingReview || state.isApplyingReview
     val preview = state.pendingPreview.takeIf { matchesHead }
@@ -80,6 +81,9 @@ internal fun ModArchiveReviewDialog(
                                     style = MaterialTheme.typography.bodySmall)
                             ModInstallReviewOptions(state, onMode, onCategory, onBatchPolicy)
                             HorizontalDivider()
+                            if (onDependencies != null && preview.manifests.isNotEmpty())
+                                TextButton(onClick = onDependencies, enabled = !busy,
+                                    modifier = Modifier.testTag("cbmod09.review-dependencies")) { Text("Review dependencies") }
                             Text("Proposed changes", style = MaterialTheme.typography.titleSmall)
                             preview.changes.forEach { change ->
                                 Text("${change.action} · ${change.modName}", style = MaterialTheme.typography.bodyMedium)
