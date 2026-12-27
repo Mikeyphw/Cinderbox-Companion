@@ -111,6 +111,51 @@ internal object ModTreePaths {
         return categories.sorted()
     }
 
+    internal data class ReviewManifest(val file: File, val validLayout: Boolean)
+
+    /**
+     * Installation identity discovery, not authorization of the whole installed tree.
+     * Inspect all manifest candidates, including misplaced ones. A bad candidate must
+     * never authorize replacement, but need not veto an unrelated destination.
+     * Unreadable or linked trees still fail closed: their identities cannot be inspected.
+     */
+    fun reviewManifests(root: File): List<ReviewManifest> {
+        require(PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
+            "Mods inventory unavailable"
+        }
+        if (!exists(root)) return emptyList()
+        require(root.isDirectory) { "Mods inventory unavailable" }
+        val found = mutableListOf<ReviewManifest>()
+        var entries = 0
+        fun walk(dir: File, depth: Int, containingMod: Boolean, safeLayout: Boolean) {
+            require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath())) { "Unsafe Mods inventory" }
+            val children = requireNotNull(dir.listFiles()) {
+                "Unreadable Mods directory: ${dir.relativeTo(root).invariantSeparatorsPath.ifBlank { "Mods root" }}"
+            }
+            entries += children.size
+            require(entries <= MAX_ENTRIES) { "Mods inventory exceeds scan limit" }
+            val groups = children.groupBy { it.name.lowercase(Locale.ROOT) }
+            val candidates = groups["manifest.json"].orEmpty()
+            for (file in children) {
+                if (depth == 0 && reserved(file.name)) continue
+                require(!Files.isSymbolicLink(file.toPath())) { "Linked Mods entry: ${file.relativeTo(root).invariantSeparatorsPath}" }
+                if (file.name.equals("manifest.json", true)) {
+                    require(file.isFile && file.length() <= 262144L) {
+                        "Unreadable or oversized installed manifest: ${file.relativeTo(root).invariantSeparatorsPath}"
+                    }
+                    found += ReviewManifest(file, safeLayout && depth > 0 && !containingMod &&
+                        candidates.size == 1 && file.name == "manifest.json")
+                }
+                if (file.isDirectory) {
+                    walk(file, depth + 1, containingMod || candidates.isNotEmpty(),
+                        safeLayout && validSegment(file.name) && groups[file.name.lowercase(Locale.ROOT)]?.size == 1)
+                } else require(file.isFile) { "Special Mods entry" }
+            }
+        }
+        walk(root, 0, false, true)
+        return found
+    }
+
     /** Inventory is fail-closed on unreadable/symlinked/case-colliding categories.
      * A manifest marks a leaf mod; nested SMAPI manifests under a mod are ambiguous. */
     fun manifests(root: File): List<File> {

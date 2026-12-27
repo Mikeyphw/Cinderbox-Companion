@@ -26,7 +26,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         for guard in ('NOFOLLOW_LINKS', 'MAX_ENTRIES', 'MAX_MANIFEST_BYTES', 'MAX_ISSUES', 'SCAN_LIMIT'):
             self.assertIn(guard, health)
         self.assertLess(source.index('val incomingManifests = manifests.map'),
-                        source.index('val currentMods = try { scanInventory'))
+                        source.index('val inventory = try { scanInventoryForReview(ids) }'))
         self.assertIn('currentReview.approvalKey == approvedReviewKey', source)
 
     def test_diagnostic_entry_points_are_available_without_inventory(self):

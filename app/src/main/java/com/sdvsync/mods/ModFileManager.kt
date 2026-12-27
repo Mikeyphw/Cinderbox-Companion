@@ -106,9 +106,10 @@ class ModFileManager(
                 manifestFile to manifest
             }
             // A preview must never rename legacy disabled folders.
-            val currentMods = try { scanInventory(withSize = false) } catch (e: Exception) {
+            val inventory = try { scanInventoryForReview(ids) } catch (e: Exception) {
                 throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
             }
+            val currentMods = inventory.mods
             val destinationCategory = ModTreePaths.category(modsDir, category)
             val changes = incomingManifests.map { (manifestFile, manifest) ->
                 val source = requireNotNull(manifestFile.parentFile)
@@ -127,7 +128,9 @@ class ModFileManager(
                     batchTransactions.validateMergeShape(target, source)
                 }
                 // Do not follow symbolic links inside the target or inside staging.
-                val original = if (target.isDirectory) target.walkTopDown().filter { it.isFile }.map {
+                val original = if (target.isDirectory) target.walkTopDown().onEnter { folder ->
+                    require(!Files.isSymbolicLink(folder.toPath())) { "Mod contains a symlink" }; true
+                }.filter { it.isFile }.map {
                     require(!Files.isSymbolicLink(it.toPath())) { "Mod contains a symlink" }
                     it.relativeTo(target).invariantSeparatorsPath
                 }.toSet() else emptySet()
@@ -147,7 +150,7 @@ class ModFileManager(
             }
             return ModArchivePreview(digest, changes,
                 batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
-                incomingManifests.map { it.second })
+                incomingManifests.map { it.second }, inventory.warning)
         } finally { temporary.deleteRecursively() }
     }
 
@@ -182,6 +185,45 @@ class ModFileManager(
         ModTreePaths.manifests(modsDir).map { folder ->
             requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest: ${ModTreePaths.relative(modsDir, folder)}/manifest.json" }
         }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+
+    private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?)
+
+    /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
+    private fun scanInventoryForReview(incomingIds: Set<String>): ReviewInventory {
+        val mods = mutableListOf<InstalledMod>()
+        val problems = mutableListOf<String>()
+        for (candidate in ModTreePaths.reviewManifests(modsDir)) {
+            val relative = candidate.file.relativeTo(modsDir).invariantSeparatorsPath
+            val text = candidate.file.readText()
+            val manifest = parser.parse(text)
+            val identity = manifest?.uniqueID ?: parser.readUniqueId(text)
+            if (!candidate.validLayout || manifest == null) {
+                require(identity == null || identity.lowercase(Locale.ROOT) !in incomingIds) {
+                    "Incoming mod identity conflicts with an invalid or misplaced installed manifest: $relative"
+                }
+                problems += relative
+                continue
+            }
+            val folder = candidate.file.parentFile
+            // A path with a nested manifest is not a safe replacement even if the
+            // nested identity is unrelated; never remove another mod implicitly.
+            val path = ModTreePaths.relative(modsDir, folder)
+            mods += InstalledMod(manifest = manifest, folderName = path, folderPath = folder.absolutePath,
+                enabled = !ModTreePaths.disabled(path) && !folder.name.endsWith(DISABLED_SUFFIX),
+                installedAt = candidate.file.lastModified(), fileSize = 0L)
+        }
+        val matching = mods.filter { it.manifest.uniqueID.lowercase(Locale.ROOT) in incomingIds }
+        for (mod in matching) {
+            require(problems.none { it.startsWith(mod.folderName + "/", ignoreCase = true) }) {
+                "Cannot replace ${mod.folderName}: it contains an invalid or nested manifest"
+            }
+        }
+        val warning = problems.takeIf { it.isNotEmpty() }?.let {
+            "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
+                "Check Mod health: " + it.sorted().take(3).joinToString()
+        }
+        return ReviewInventory(mods, warning)
+    }
 
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
@@ -561,7 +603,11 @@ class ModFileManager(
                     it.path.startsWith(parent.path + File.separator) } }) {
                 "Nested or duplicate mod manifests are not safe to install together"
             }
-            val current = scanInventory()
+            val inventory = scanInventoryForReview(currentReview.manifests.map {
+                it.uniqueID.lowercase(Locale.ROOT)
+            }.toSet())
+            check(inventory.warning == currentReview.inventoryWarning) { "Installed inventory changed since review" }
+            val current = inventory.mods
             val seenIds = mutableSetOf<String>()
             val entries = manifestFiles.map { manifestFile ->
                 val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
