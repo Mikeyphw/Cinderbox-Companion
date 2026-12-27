@@ -119,7 +119,7 @@ class ModFileManagerTest {
     }
 
     @Test
-    fun nestedUnrelatedManifestWarnsButCannotBeDeletedByReplacement() {
+    fun nestedManifestCannotBeDeletedByReplacement() {
         val parent = root.resolve("Mods/TestMod").apply { mkdirs() }
         File(parent, "manifest.json").writeText("""{"Name":"Test Mod","Version":"1","UniqueID":"Test.Fixture"}""")
         val child = File(parent, "Nested").apply { mkdirs() }
@@ -130,6 +130,44 @@ class ModFileManagerTest {
         assertTrue(runCatching { manager.previewFromZip(zip) }.exceptionOrNull()?.message.orEmpty()
             .contains("contains an invalid or nested manifest"))
         assertTrue(nested.isFile)
+    }
+
+    @Test
+    fun unrelatedLargeAssetTreeIsNotTraversedDuringReviewOrCommit() {
+        val unrelated = root.resolve("Mods/Content/BigMod").apply { mkdirs() }
+        File(unrelated, "manifest.json").writeText("""{"Name":"Big","Version":"1","UniqueID":"Other.Big"}""")
+        var deep = unrelated
+        repeat(55) { deep = File(deep, "asset").apply { mkdir() } }
+        val sentinel = File(deep, "keep").apply { writeText("unchanged") }
+        val zip = archive("1.0.0")
+        val preview = manager.previewFromZip(zip)
+        assertEquals("ADD", preview.changes.single().action)
+        assertTrue(manager.installFromZip(zip, preview.approvalKey) is InstallResult.Success)
+        assertEquals("unchanged", sentinel.readText())
+        assertTrue(runCatching { manager.listInstalledMods() }.isFailure)
+    }
+
+    @Test
+    fun reviewHashIncludesCentralDirectoryAndZipComment() {
+        val zip = root.resolve("commented.zip")
+        ZipOutputStream(zip.outputStream()).use { out ->
+            out.setComment("x".repeat(32_000))
+            out.putNextEntry(ZipEntry("TestMod/manifest.json"))
+            out.write("""{"Name":"Test","Version":"1","UniqueID":"Test.Fixture"}""".toByteArray())
+            out.closeEntry()
+        }
+        val expected = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(zip.readBytes()).joinToString("") { "%02x".format(it) }
+        val review = manager.previewFromZip(zip)
+        assertEquals(expected, review.sha256)
+        // Changing only the raw ZIP comment must invalidate the approval too.
+        java.io.RandomAccessFile(zip, "rw").use {
+            it.seek(it.length() - 1)
+            it.writeByte('y'.code)
+        }
+        assertTrue(manager.installFromZip(zip, review.approvalKey) is InstallResult.Error)
+        val fresh = manager.previewFromZip(zip)
+        assertTrue(manager.installFromZip(zip, fresh.approvalKey) is InstallResult.Success)
     }
 
     @Test

@@ -7,12 +7,38 @@ ROOT = Path(__file__).resolve().parents[2]
 class M9PreviewKotlinSourceContract(unittest.TestCase):
     def test_preview_uses_declared_match_collection_not_removed_existing_variable(self):
         source = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModFileManager.kt').read_text(encoding='utf-8')
-        preview = source.split('            val changes = incomingManifests.map { (manifestFile, manifest) ->', 1)[1].split(
-            '            return ModArchivePreview(digest, changes,', 1)[0]
+        preview = source.split('val changes = incomingManifests.map { (manifestFile, manifest) ->', 1)[1].split(
+            'val preview = ModArchivePreview(digest, changes,', 1)[0]
         self.assertIn('val matches = currentMods.filter', preview)
         self.assertIn('require(matches.size <= 1)', preview)
         self.assertIn('check(!target.exists() || matches.isNotEmpty())', preview)
         self.assertNotIn('check(!target.exists() || existing != null)', preview)
+
+    def test_review_and_commit_are_destination_scoped(self):
+        base = ROOT / 'app/src/main/java/com/sdvsync'
+        fm = (base / 'mods/ModFileManager.kt').read_text()
+        paths = (base / 'mods/ModTreePaths.kt').read_text()
+        lookup = paths.split('fun reviewManifests(', 1)[1].split('fun manifests(', 1)[0]
+        self.assertLess(lookup.index('if (depth > 0 && candidates.isNotEmpty()) return'),
+                        lookup.index('walk(file, depth + 1'))
+        plan = fm.split('private fun prepareArchivePlan(', 1)[1].split('fun listInstalledMods(', 1)[0]
+        self.assertEqual(1, plan.count('extractZip('))
+        self.assertEqual(1, plan.count('scanInventoryForReview('))
+        self.assertIn('target.walkTopDown()', plan)
+        self.assertIn('destinationFingerprint(changes.map { it.folder })', plan)
+        commit = fm.split('fun installFromZip(zipFile: File, approvedReviewKey', 1)[1].split('private fun extractZip(', 1)[0]
+        self.assertEqual(1, commit.count('prepareArchivePlan('))
+        self.assertNotIn('extractZip(', commit)
+        self.assertNotIn('scanInventory', commit)
+        self.assertIn('val entries = plan.entries', commit)
+        self.assertLess(commit.index('currentReview.approvalKey == approvedReviewKey'), commit.index('batchTransactions.install('))
+        vm = (base / 'ui/viewmodels/ModManagerViewModel.kt').read_text()
+        init = vm.split('    init {', 1)[1].split('private val _health', 1)[0]
+        self.assertIn('if (localInventoryVisible.get()) loadInstalledMods()', init)
+        self.assertNotIn('\n        loadInstalledMods()', init)
+        confirmed = vm.split('fun confirmPendingReview(', 1)[1].split('fun discardPendingReview(', 1)[0]
+        self.assertIn('applyInstalledResults(installedResult.mods)', confirmed)
+        self.assertNotIn('loadInstalledMods()', confirmed)
 
     def test_health_is_a_separate_read_only_observation(self):
         source = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModFileManager.kt').read_text()
@@ -49,7 +75,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertIn('prefs.edit().remove(ACTIVE)', queue)
         self.assertNotIn('prefs.edit().clear()', queue)
         vm = (ROOT / 'app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt').read_text()
-        self.assertIn('verifyDependencyFile(reviewReceipt, prior)', vm)
+        self.assertIn('verifyDependencyFile(reviewReceipt, prior, verifyUpdate = false)', vm)
         self.assertIn('verifyDependencyFile(receipt, preview)', vm)
         self.assertIn('fresh.entries == observed.entries', vm)
         self.assertIn('ModDependencyPlanner.isSatisfied(fresh', vm)

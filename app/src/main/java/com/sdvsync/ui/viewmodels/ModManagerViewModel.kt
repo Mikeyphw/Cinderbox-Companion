@@ -191,16 +191,18 @@ class ModManagerViewModel(
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
     private val dependencyQueue = DependencyQueue(context)
     private val inventoryGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _state = MutableStateFlow(ModManagerState())
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
     init {
-        loadInstalledMods()
         refreshSafetyState()
         viewModelScope.launch {
-            CinderboxLayoutEvents.changed.collect { loadInstalledMods() }
+            CinderboxLayoutEvents.changed.collect {
+                if (localInventoryVisible.get()) loadInstalledMods()
+            }
         }
     }
 
@@ -350,6 +352,12 @@ class ModManagerViewModel(
         if (!_health.value.importingLog) _health.update { it.copy(log = null, logError = null) }
     }
 
+    /** Downloads uses the review state only; local inventory is loaded on local screen entry. */
+    fun setLocalInventoryVisible(visible: Boolean) {
+        localInventoryVisible.set(visible)
+        if (visible) loadInstalledMods()
+    }
+
     fun loadInstalledMods() {
         val generation = inventoryGeneration.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
@@ -369,7 +377,6 @@ class ModManagerViewModel(
                 }
                 updateDisplayedMods()
                 loadProfiles()
-                refreshSafetyState()
                 // Cached remote metadata is optional and must not mask a usable local inventory.
                 try {
                     val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
@@ -521,10 +528,12 @@ class ModManagerViewModel(
         fileManager.observeInstalledModsForCatalog()
     }
 
-    private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview) {
+    private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview,
+                                     verifyUpdate: Boolean = true) {
         val updateStore = AdvancedUpdateStore(context)
-        if (updateStore.requiresReview(receipt.source, receipt.modId, receipt.fileId)) {
-            updateStore.verify(fileManager.observeInstalledModsForCatalog(), receipt.source, receipt.modId, receipt.fileId, preview)
+        if (verifyUpdate && updateStore.requiresReview(receipt.source, receipt.modId, receipt.fileId)) {
+            updateStore.verify(fileManager.observeInstalledModsForInstallReview(preview.manifests.map { it.uniqueID }.toSet()),
+                receipt.source, receipt.modId, receipt.fileId, preview)
         }
         val expected = dependencyQueue.expected(receipt.source, receipt.modId, receipt.fileId) ?: return
         check(expected.matches(preview.manifests)) {
@@ -541,14 +550,21 @@ class ModManagerViewModel(
         val selected = proposed.effectiveMode().takeUnless { it == "ASK" }?.let { ModReplacementMode.valueOf(it) }
         val overrides = proposed.modModes.mapValues { ModReplacementMode.valueOf(it.value) }
         val destination = proposed.effectiveCategory()
-        val zip = pending.archive()
+        val zip = pending.archiveForReview(receipt)
         val attempt = zip?.let {
-            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides).also { preview -> verifyDependencyFile(receipt, preview) } }
+            runCatching {
+                fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides).also { preview ->
+                    check(preview.sha256 == receipt.sha256) { "Archive checksum changed during review; refresh." }
+                    verifyDependencyFile(receipt, preview)
+                }
+            }
         }
         val safe = attempt?.getOrNull()?.sha256 == receipt.sha256
         // A provisional clean/root preview is never installation authority if the policy failed.
         val preview = if (safe) attempt?.getOrNull()
-            else zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull() }
+            else if (selected == ModReplacementMode.MERGE_FILES || destination.isNotEmpty() || overrides.isNotEmpty()) zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull()?.takeIf { preview ->
+                receipt.sha256.isBlank() || preview.sha256 == receipt.sha256
+            } } else null
         if (generation != reviewGeneration.get()) return
         check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
         val policy = if (edit != null && safe) pending.withReceipt(receipt) {
@@ -627,7 +643,7 @@ class ModManagerViewModel(
                 val selected = mode ?: (if (same) previous.pendingReplacement else null)
                     ?: ModReplacementChoices.mode(receipt.jobId)
                 val destination = category ?: if (same) previous.pendingCategory else ""
-                val zip = pending.archive()
+                val zip = pending.archiveForReview(receipt)
                 val attempt = zip?.let {
                     runCatching {
                         fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview ->
@@ -637,9 +653,12 @@ class ModManagerViewModel(
                     }
                 }
                 // Keep a usable clean/root preview if the selected merge or category is unsafe.
-                val fallback = attempt?.isFailure == true && (selected != null || destination.isNotEmpty())
-                val review = if (fallback) zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull() }
-                    else attempt?.getOrNull()
+                val fallback = attempt?.isFailure == true && (selected == ModReplacementMode.MERGE_FILES || destination.isNotEmpty())
+                val review = if (fallback) zip?.let {
+                    runCatching { fileManager.previewFromZip(it) }.getOrNull()?.takeIf { preview ->
+                        receipt.sha256.isBlank() || preview.sha256 == receipt.sha256
+                    }
+                } else attempt?.getOrNull()
                 if (generation != reviewGeneration.get()) return@launch
                 check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
                 if (mode != null && review != null && !fallback && review.requiresReplacement) {
@@ -697,6 +716,25 @@ class ModManagerViewModel(
         }
     }
 
+    private fun applyInstalledResults(installed: List<InstalledMod>) {
+        if (!localInventoryVisible.get() || _state.value.isLoading || _state.value.error != null) return
+        val folders = installed.map { it.folderName }.toSet()
+        _state.update { state ->
+            val mods = (state.installedMods.filterNot { it.folderName in folders } + installed)
+                .sortedBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
+            fun current(updates: Map<String, ModUpdateInfo>) = updates.filterValues { update ->
+                mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) &&
+                    mod.manifest.version == update.installedVersion }
+            }
+            state.copy(installedMods = mods, updates = current(state.updates),
+                rawUpdates = current(state.rawUpdates), ignoredUpdates = current(state.ignoredUpdates),
+                selectedModIds = emptySet(), bulkPreview = null, selectionMode = false,
+                compatibilityIssues = ModCompatibility.audit(mods))
+        }
+        updateDisplayedMods()
+        loadProfiles()
+    }
+
     fun confirmPendingReview(reviewedState: ModManagerState = _state.value) {
         if (!reviewedState.canInstallReviewed || !reviewAction.compareAndSet(false, true)) return
         reviewGeneration.incrementAndGet()
@@ -720,9 +758,10 @@ class ModManagerViewModel(
                             "Review outcome is uncertain; inspect Mods and operation history first"
                         }
                     }
-                    val archive = requireNotNull(pending.archive()) { "No pending mod" }
+                    val archive = requireNotNull(pending.archiveForReview(reviewReceipt)) { "No pending mod" }
                     val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
-                    verifyDependencyFile(reviewReceipt, prior)
+                    // Exact update bindings are verified once under withVerified below.
+                    verifyDependencyFile(reviewReceipt, prior, verifyUpdate = false)
                     check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
                     check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
                         "Choose how to replace every installed mod and review the destination"
@@ -747,7 +786,7 @@ class ModManagerViewModel(
                         val updateStore = AdvancedUpdateStore(context)
                         updateStore.withVerified(
                             if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
-                                fileManager.observeInstalledModsForCatalog() else emptyList(),
+                                fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet()) else emptyList(),
                             reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
                         ) {
                             if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
@@ -790,7 +829,7 @@ class ModManagerViewModel(
                         _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null, pendingReplacement = null,
                             importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
                                 if (metadataSaved) "" else " (source metadata could not be saved)") }
-                        loadInstalledMods()
+                        applyInstalledResults(installedResult.mods)
                     }
                     is InstallResult.Error -> _state.update {
                         it.copy(importMessage = "Installation rejected: ${installedResult.message}") }

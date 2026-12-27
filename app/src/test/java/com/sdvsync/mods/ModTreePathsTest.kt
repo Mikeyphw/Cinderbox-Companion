@@ -30,6 +30,24 @@ class ModTreePathsTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun installIdentityLookupNeverTraversesAssetsOfOtherMods() {
+        val root = Files.createTempDirectory("install-identity-scope").toFile()
+        try {
+            val leaf = File(root, "Content/BigMod").apply { mkdirs() }
+            File(leaf, "manifest.json").writeText("{}")
+            var deep = leaf
+            repeat(55) { deep = File(deep, "asset").apply { mkdir() } }
+            File(deep, "manifest.json").writeText("{}")
+            val second = File(root, "Frameworks/Other").apply { mkdirs() }
+            File(second, "manifest.json").writeText("{}")
+            val candidates = ModTreePaths.reviewManifests(root)
+            assertEquals(setOf("Content/BigMod/manifest.json", "Frameworks/Other/manifest.json"),
+                candidates.map { ModTreePaths.relative(root, it.file) }.toSet())
+            assertTrue(candidates.all { it.validLayout })
+            assertTrue(runCatching { ModTreePaths.manifests(root) }.isFailure)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun replacementChoicesOnlyApplyToKnownJobs() {
         val a = java.util.UUID.randomUUID().toString()
         val b = java.util.UUID.randomUUID().toString()

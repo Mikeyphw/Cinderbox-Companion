@@ -11,6 +11,8 @@ import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.util.ZipBudget
 import java.io.File
 import java.nio.file.Files
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -70,6 +72,17 @@ class ModFileManager(
     @Synchronized fun previewFromZip(zipFile: File, mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                                       category: String = "",
                                       replacementOverrides: Map<String, ModReplacementMode> = emptyMap()): ModArchivePreview {
+        val temporary = Files.createTempDirectory(context.cacheDir.toPath(), "mod_preview_").toFile()
+        try {
+            return prepareArchivePlan(zipFile, temporary, mode, category, replacementOverrides).preview
+        } finally { temporary.deleteRecursively() }
+    }
+
+    private data class ArchivePlan(val preview: ModArchivePreview, val entries: List<BatchModEntry>)
+
+    /** One extraction and one identity lookup per review or commit, with the same staged sources. */
+    private fun prepareArchivePlan(zipFile: File, temporary: File, mode: ModReplacementMode,
+                                   category: String, replacementOverrides: Map<String, ModReplacementMode>): ArchivePlan {
         val overrides = replacementOverrides.toSortedMap()
         require(overrides.size <= 128 && overrides.keys.all {
             it.isNotBlank() && it == it.lowercase(Locale.ROOT) && it.toByteArray(Charsets.UTF_8).size <= 256 &&
@@ -79,79 +92,91 @@ class ModFileManager(
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs manual recovery" }
-        val digest = safety.digest(zipFile)
-        val temporary = Files.createTempDirectory(context.cacheDir.toPath(), "mod_preview_").toFile()
-        try {
-            extractZip(zipFile, temporary)
-            val manifests = temporary.walkTopDown().filter { it.isFile &&
-                it.name.equals("manifest.json", ignoreCase = true) }.toList()
-            require(manifests.isNotEmpty()) { "No mod manifests in archive" }
-            require(manifests.all { it.name == "manifest.json" }) { "Archive manifests must be named manifest.json" }
-            require(manifests.all { it.length() in 1..262144L }) { "Manifest exceeds size limit" }
-            val ids = mutableSetOf<String>()
-            val targets = mutableSetOf<String>()
-            val sourceFolders = manifests.map { requireNotNull(it.parentFile).canonicalFile }
-            check(sourceFolders.distinct().size == sourceFolders.size &&
-                sourceFolders.none { parent -> sourceFolders.any { it != parent &&
-                    it.path.startsWith(parent.path + File.separator) } }) {
-                "Nested or repeated mod manifests in archive are ambiguous"
+        val digest = extractZip(zipFile, temporary)
+        val manifests = temporary.walkTopDown().filter { it.isFile &&
+            it.name.equals("manifest.json", ignoreCase = true) }.toList()
+            .sortedBy { it.relativeTo(temporary).invariantSeparatorsPath }
+        require(manifests.isNotEmpty()) { "No mod manifests in archive" }
+        require(manifests.all { it.name == "manifest.json" }) { "Archive manifests must be named manifest.json" }
+        require(manifests.all { it.length() in 1..262144L }) { "Manifest exceeds size limit" }
+        val ids = mutableSetOf<String>()
+        val targets = mutableSetOf<String>()
+        val sourceFolders = manifests.map { requireNotNull(it.parentFile) }
+        val canonicalSources = sourceFolders.map { it.canonicalFile }
+        check(canonicalSources.distinct().size == canonicalSources.size &&
+            canonicalSources.none { parent -> canonicalSources.any { it != parent &&
+                it.path.startsWith(parent.path + File.separator) } }) {
+            "Nested or repeated mod manifests in archive are ambiguous"
+        }
+        // Establish archive validity before consulting the installed inventory.
+        val incomingManifests = manifests.map { manifestFile ->
+            val relative = manifestFile.relativeTo(temporary).invariantSeparatorsPath
+            val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
+                "Invalid archive manifest: $relative"
             }
-            // Establish archive validity before consulting the installed inventory.
-            val incomingManifests = manifests.map { manifestFile ->
-                val relative = manifestFile.relativeTo(temporary).invariantSeparatorsPath
-                val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
-                    "Invalid archive manifest: $relative"
-                }
-                require(ids.add(manifest.uniqueID.lowercase(Locale.ROOT))) { "Duplicate mod ID in archive: ${manifest.uniqueID}" }
-                manifestFile to manifest
+            require(ids.add(manifest.uniqueID.lowercase(Locale.ROOT))) { "Duplicate mod ID in archive: ${manifest.uniqueID}" }
+            manifestFile to manifest
+        }
+        // A preview must never rename legacy disabled folders.
+        val inventory = try { scanInventoryForReview(ids) } catch (e: Exception) {
+            throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
+        }
+        val currentMods = inventory.mods
+        val destinationCategory = ModTreePaths.category(modsDir, category)
+        val changes = incomingManifests.map { (manifestFile, manifest) ->
+            val source = requireNotNull(manifestFile.parentFile)
+            val name = source.name.takeIf { it != temporary.name }
+                ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
+            val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
+            require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
+            val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
+            val relative = matches.singleOrNull()?.folderName ?: newName
+            val target = safeFolder(relative)
+            require(targets.add(relative.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
+            check(!target.exists() || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
+            check(!target.exists() || target.isDirectory) { "Invalid existing mod directory" }
+            val entryMode = overrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode
+            if (target.exists() && entryMode == ModReplacementMode.MERGE_FILES) {
+                batchTransactions.validateMergeShape(target, source)
             }
-            // A preview must never rename legacy disabled folders.
-            val inventory = try { scanInventoryForReview(ids) } catch (e: Exception) {
-                throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
-            }
-            val currentMods = inventory.mods
-            val destinationCategory = ModTreePaths.category(modsDir, category)
-            val changes = incomingManifests.map { (manifestFile, manifest) ->
-                val source = requireNotNull(manifestFile.parentFile)
-                val name = source.name.takeIf { it != temporary.name }
-                    ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
-                val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
-                require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
-                val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
-                val relative = matches.singleOrNull()?.folderName ?: newName
-                val target = safeFolder(relative)
-                require(targets.add(relative.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
-                check(!target.exists() || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
-                check(!target.exists() || target.isDirectory) { "Invalid existing mod directory" }
-                val entryMode = overrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode
-                if (target.exists() && entryMode == ModReplacementMode.MERGE_FILES) {
-                    batchTransactions.validateMergeShape(target, source)
-                }
-                // Do not follow symbolic links inside the target or inside staging.
-                val original = if (target.isDirectory) target.walkTopDown().onEnter { folder ->
-                    require(!Files.isSymbolicLink(folder.toPath())) { "Mod contains a symlink" }; true
-                }.filter { it.isFile }.map {
-                    require(!Files.isSymbolicLink(it.toPath())) { "Mod contains a symlink" }
-                    it.relativeTo(target).invariantSeparatorsPath
-                }.toSet() else emptySet()
-                val incoming = source.walkTopDown().filter { it.isFile }.map {
-                    require(!Files.isSymbolicLink(it.toPath())) { "Archive contains a symlink" }
-                    it.relativeTo(source).invariantSeparatorsPath
-                }.toSet()
-                val preserved = setOf("config.json")
-                ModReviewChange(manifest.name, manifest.uniqueID, relative,
-                    if (!target.exists()) "ADD" else if (entryMode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
-                    (incoming - original).size, ((incoming intersect original) - preserved).size,
-                    if (entryMode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
-            }
-            require(ModTreePaths.disjoint(changes.map { it.folder })) { "Overlapping destinations" }
-            require(overrides.keys.all { id -> changes.any { it.action != "ADD" && it.uniqueId.lowercase(Locale.ROOT) == id } }) {
-                "Replacement override does not identify an existing mod in the archive"
-            }
-            return ModArchivePreview(digest, changes,
-                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
-                incomingManifests.map { it.second }, inventory.warning)
-        } finally { temporary.deleteRecursively() }
+            // Do not follow symbolic links inside the target or inside staging.
+            var originalEntries = 0
+            val original = if (target.isDirectory) target.walkTopDown().onEnter { folder ->
+                require(!Files.isSymbolicLink(folder.toPath())) { "Mod contains a symlink" }; true
+            }.onFail { file, _ -> error("Unreadable replacement target: ${file.relativeTo(target)}") }
+                .onEach { file ->
+                    require(++originalEntries <= 250_000 &&
+                        (!file.isDirectory || file.relativeTo(modsDir).invariantSeparatorsPath.split('/').size <= 48)) {
+                        "Replacement target exceeds scan limit"
+                    }
+                    require(!Files.isSymbolicLink(file.toPath()) && (file.isFile || file.isDirectory)) { "Unsafe mod entry" }
+                    require(file == target || !file.name.equals("manifest.json", true) ||
+                        (file.parentFile == target && file.name == "manifest.json" && file.isFile)) {
+                        "Cannot replace $relative: it contains an invalid or nested manifest"
+                    }
+                }.filter { it.isFile }.map { it.relativeTo(target).invariantSeparatorsPath }
+                .toSet() else emptySet()
+            val incoming = source.walkTopDown().filter { it.isFile }.map {
+                require(!Files.isSymbolicLink(it.toPath())) { "Archive contains a symlink" }
+                it.relativeTo(source).invariantSeparatorsPath
+            }.toSet()
+            val preserved = setOf("config.json")
+            ModReviewChange(manifest.name, manifest.uniqueID, relative,
+                if (!target.exists()) "ADD" else if (entryMode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
+                (incoming - original).size, ((incoming intersect original) - preserved).size,
+                if (entryMode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
+        }
+        require(ModTreePaths.disjoint(changes.map { it.folder })) { "Overlapping destinations" }
+        require(overrides.keys.all { id -> changes.any { it.action != "ADD" && it.uniqueId.lowercase(Locale.ROOT) == id } }) {
+            "Replacement override does not identify an existing mod in the archive"
+        }
+        val preview = ModArchivePreview(digest, changes,
+            batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
+            incomingManifests.map { it.second }, inventory.warning)
+        val entries = changes.zip(sourceFolders).map { (change, source) ->
+            BatchModEntry(change.folder, source, overrides[change.uniqueId.lowercase(Locale.ROOT)] ?: mode)
+        }
+        return ArchivePlan(preview, entries)
     }
 
     /**
@@ -205,18 +230,10 @@ class ModFileManager(
                 continue
             }
             val folder = candidate.file.parentFile
-            // A path with a nested manifest is not a safe replacement even if the
-            // nested identity is unrelated; never remove another mod implicitly.
             val path = ModTreePaths.relative(modsDir, folder)
             mods += InstalledMod(manifest = manifest, folderName = path, folderPath = folder.absolutePath,
                 enabled = !ModTreePaths.disabled(path) && !folder.name.endsWith(DISABLED_SUFFIX),
                 installedAt = candidate.file.lastModified(), fileSize = 0L)
-        }
-        val matching = mods.filter { it.manifest.uniqueID.lowercase(Locale.ROOT) in incomingIds }
-        for (mod in matching) {
-            require(problems.none { it.startsWith(mod.folderName + "/", ignoreCase = true) }) {
-                "Cannot replace ${mod.folderName}: it contains an invalid or nested manifest"
-            }
         }
         val warning = problems.takeIf { it.isNotEmpty() }?.let {
             "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
@@ -224,6 +241,10 @@ class ModFileManager(
         }
         return ReviewInventory(mods, warning)
     }
+
+    /** Queue ordering and exact update identity need manifests, not asset validation. */
+    @Synchronized fun observeInstalledModsForInstallReview(incomingIds: Set<String>): List<InstalledMod> =
+        scanInventoryForReview(incomingIds.map { it.lowercase(Locale.ROOT) }.toSet()).mods
 
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
@@ -588,51 +609,16 @@ class ModFileManager(
         val tempDir = Files.createTempDirectory(context.cacheDir.toPath(), "m9_extract_").toFile()
         try {
             // The approval includes ZIP bytes, all target actions AND original folder bytes.
-            val currentReview = previewFromZip(zipFile, mode, category, replacementOverrides)
+            val plan = prepareArchivePlan(zipFile, tempDir, mode, category, replacementOverrides)
+            val currentReview = plan.preview
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
-            extractZip(zipFile, tempDir)
-            val manifestFiles = tempDir.walkTopDown().filter {
-                it.isFile && it.name.equals("manifest.json", ignoreCase = true)
-            }.toList()
-            check(manifestFiles.isNotEmpty()) { "No mod manifests in archive" }
-            val folders = manifestFiles.map { requireNotNull(it.parentFile).canonicalFile }
-            check(folders.distinct().size == folders.size &&
-                folders.none { parent -> folders.any { it != parent &&
-                    it.path.startsWith(parent.path + File.separator) } }) {
-                "Nested or duplicate mod manifests are not safe to install together"
-            }
-            val inventory = scanInventoryForReview(currentReview.manifests.map {
-                it.uniqueID.lowercase(Locale.ROOT)
-            }.toSet())
-            check(inventory.warning == currentReview.inventoryWarning) { "Installed inventory changed since review" }
-            val current = inventory.mods
-            val seenIds = mutableSetOf<String>()
-            val entries = manifestFiles.map { manifestFile ->
-                val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
-                    "Invalid mod manifest"
-                }
-                check(seenIds.add(manifest.uniqueID.lowercase(Locale.ROOT))) {
-                    "Duplicate mod identity in archive"
-                }
-                val existing = current.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
-                check(existing.size <= 1) { "Duplicate installed mod identity" }
-                val source = requireNotNull(manifestFile.parentFile)
-                val folder = source.name.takeIf { it != tempDir.name }
-                    ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
-                val newName = if (currentReview.category.isEmpty()) folder else "${currentReview.category}/$folder"
-                val targetName = existing.singleOrNull()?.folderName ?: newName
-                safeFolder(targetName)
-                BatchModEntry(targetName, source, currentReview.replacementOverrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode)
-            }
-            // The second extraction must resolve exactly the same reviewed destinations.
+            // Commit exactly the sources and destinations resolved in the fresh plan.
+            val entries = plan.entries
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
                 "Archive destinations changed since review"
             }
-            check(entries.zip(currentReview.changes).all { (entry, change) ->
-                change.action == "ADD" || (change.action == "MERGE") == (entry.mode == ModReplacementMode.MERGE_FILES)
-            }) { "Archive replacement actions changed since review" }
             val count = batchTransactions.install(entries, snapshot = { target ->
                 check(safety.snapshot(target) != null) { "Unable to retain pre-install mod snapshot" }
             }, expectedExistingDigest = currentReview.existingDigest)
@@ -648,11 +634,14 @@ class ModFileManager(
         }
     }
 
-    private fun extractZip(zipFile: File, destDir: File) {
+    private fun extractZip(zipFile: File, destDir: File): String {
+        require(zipFile.isFile && zipFile.length() in 1..1_073_741_824L) { "Invalid mod archive size" }
+        val hash = MessageDigest.getInstance("SHA-256")
+        val raw = DigestInputStream(zipFile.inputStream(), hash).buffered()
         // 3,000 files, 128 MiB per entry, 1 GiB total uncompressed.
         val budget = ZipBudget(3_000, 128L * 1024 * 1024, 1024L * 1024 * 1024)
         val seen = mutableSetOf<String>()
-        ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
+        ZipInputStream(raw).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 budget.nextEntry()
@@ -674,6 +663,11 @@ class ModFileManager(
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
+            // ZipInputStream stops at the central directory. Hash every remaining raw
+            // byte too, including the ZIP comment, without opening the archive again.
+            val buffer = ByteArray(64 * 1024)
+            while (raw.read(buffer) >= 0) { /* digest stream consumes remaining bytes */ }
         }
+        return hash.digest().joinToString("") { "%02x".format(it) }
     }
 }

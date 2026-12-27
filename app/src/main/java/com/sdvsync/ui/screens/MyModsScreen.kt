@@ -58,8 +58,8 @@ fun ApprovedModsScreen(
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
-        viewModel.loadInstalledMods()
-        onPauseOrDispose {}
+        viewModel.setLocalInventoryVisible(true)
+        onPauseOrDispose { viewModel.setLocalInventoryVisible(false) }
     }
     var advancedLoadouts by rememberSaveable { mutableStateOf(false) }
     if (advancedLoadouts) AdvancedLoadoutsDialog(viewModel, { advancedLoadouts = false }, onOpenAdvancedMods)

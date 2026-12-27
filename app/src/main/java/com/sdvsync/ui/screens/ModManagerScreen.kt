@@ -63,6 +63,10 @@ fun ModManagerScreen(
     onBack: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
+        viewModel.setLocalInventoryVisible(true)
+        onPauseOrDispose { viewModel.setLocalInventoryVisible(false) }
+    }
     val context = LocalContext.current
 
     // File picker for zip import

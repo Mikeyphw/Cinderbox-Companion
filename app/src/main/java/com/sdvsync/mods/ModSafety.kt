@@ -230,6 +230,19 @@ internal class ModReviewQueue(private val root: File) {
                 File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile } ?: 0)
     }
 
+    /**
+     * The archive planner hashes the exact bytes it extracts. Avoid a second
+     * full checksum read in the review/commit path; callers must compare the
+     * computed digest to this exact receipt before allowing approval.
+     */
+    fun archiveForReview(expected: Receipt): File? = synchronized(queueLock) {
+        promoteIfNeeded()
+        if (!metadata.isFile || receipt() != expected) return@synchronized null
+        if (expected.sha256.isNotBlank() && !Regex("[a-f0-9]{64}").matches(expected.sha256))
+            return@synchronized null
+        pending.takeIf { it.isFile }
+    }
+
     fun archive(): File? = synchronized(queueLock) {
         promoteIfNeeded()
         val file = pending.takeIf { it.isFile && metadata.isFile } ?: return@synchronized null
