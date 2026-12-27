@@ -12,7 +12,7 @@ service=text('app/src/main/java/com/sdvsync/fileaccess/FileService.kt')
 shizuku=text('app/src/main/java/com/sdvsync/fileaccess/ShizukuFileAccess.kt')
 probe=text('app/src/main/java/com/sdvsync/mods/GameSessionSafety.kt')
 vm=text('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-screen=text('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
+screen=text('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + text('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
 tests=text('app/src/test/java/com/sdvsync/mods/GameSessionPrivilegedProviderTest.kt')
 manager=text('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
 engine=text('app/src/main/java/com/sdvsync/mods/ModBulkTransaction.kt')
@@ -29,10 +29,12 @@ assert 'Shizuku.pingBinder()' in shizuku and 'Shizuku.checkSelfPermission()' in 
 assert 'fun fromProviders(shizukuCode: Int?, rootFallback:' in probe
 assert 'fromRootProbeExit(shizukuCode)' in probe
 assert 'permitsLiveBulkWrite(observation: GameSessionObservation): Boolean = false' in probe
-assert 'ShizukuFileAccess.queryGameStatus()' in vm
-assert 'GameSessionProbe().observe()' in vm
+organization_probe=text('app/src/main/java/com/sdvsync/mods/OrganizationGameProbe.kt')
+assert 'ShizukuFileAccess.queryGameStatus()' in organization_probe
+assert 'isRootExplicitlyEnabled()' in organization_probe
+assert 'OrganizationGameProbe.observe(context)' in vm
 assert 'Check game status' in screen and 'Live bulk apply is not enabled' in screen
-assert 'Shizuku' in screen and 'root if unavailable' in screen
+assert 'stopped' in screen and 'GameSessionObservation.RUNNING' in screen
 assert 'fun applyBulk' not in vm and 'bulkTransactions.apply(' not in vm
 assert 'commitIsolatedBulkFixture' not in vm
 assert 'bulkTransactions.apply(' not in screen

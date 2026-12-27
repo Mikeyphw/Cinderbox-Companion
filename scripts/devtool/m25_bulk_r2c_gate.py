@@ -9,7 +9,7 @@ def source(relative):
     return p.read_text(encoding='utf-8')
 manager=source('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
 vm=source('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-screen=source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
+screen=source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + source('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
 tests=source('app/src/androidTest/java/com/sdvsync/mods/ModBulkControlledFixtureDeviceTest.kt')
 runner=source('scripts/devtool/m25_r2c_emulator.sh')
 policy=json.loads(source('docs/security/M3_RELEASE_POLICY.json'))

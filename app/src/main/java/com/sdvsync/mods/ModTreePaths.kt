@@ -81,6 +81,36 @@ internal object ModTreePaths {
         return path
     }
 
+    /** Categories include empty folders, but never mod asset subdirectories or transaction workspaces. */
+    fun categories(root: File): List<String> {
+        if (!exists(root)) return emptyList()
+        require(root.isDirectory && PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
+            "Mods inventory unavailable"
+        }
+        val categories = mutableListOf<String>()
+        var entries = 0
+        fun walk(dir: File, depth: Int) {
+            require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath()))
+            val children = requireNotNull(dir.listFiles()) { "Unreadable category" }
+            entries += children.size
+            require(entries <= MAX_ENTRIES && children.map { it.name.lowercase(Locale.ROOT) }.distinct().size == children.size) {
+                "Ambiguous category inventory"
+            }
+            if (children.any { it.name.equals("manifest.json", true) }) return
+            if (depth > 0) categories += relative(root, dir)
+            for (child in children) {
+                if (depth == 0 && reserved(child.name)) continue
+                require(!Files.isSymbolicLink(child.toPath())) { "Linked category entry" }
+                if (child.isDirectory) {
+                    require(validSegment(child.name)) { "Unsafe category name" }
+                    walk(child, depth + 1)
+                }
+            }
+        }
+        walk(root, 0)
+        return categories.sorted()
+    }
+
     /** Inventory is fail-closed on unreadable/symlinked/case-colliding categories.
      * A manifest marks a leaf mod; nested SMAPI manifests under a mod are ambiguous. */
     fun manifests(root: File): List<File> {

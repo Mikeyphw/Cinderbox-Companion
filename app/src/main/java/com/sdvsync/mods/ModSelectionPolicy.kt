@@ -17,7 +17,8 @@ data class ModBulkPreview(
     val intendedEnable: Boolean,
     val steps: List<ModProfileStep>,
     val issues: List<ModCompatibilityIssue>,
-    val filesystemWitness: String? = null
+    val filesystemWitness: String? = null,
+    val productionInventory: Boolean = false
 ) {
     val blockers: List<ModCompatibilityIssue> get() = issues.filter { it.blocking }
 }
@@ -48,13 +49,14 @@ object ModSelectionPolicy {
     private fun safeName(s: String): Boolean = ModTreePaths.valid(s)
 
     /** Plan ONLY. Folder bytes, symlinks and journal state must be independently verified by R2. */
-    fun preview(mods: List<InstalledMod>, requestedIds: Set<String>, enable: Boolean): ModBulkPreview {
+    fun preview(mods: List<InstalledMod>, requestedIds: Set<String>, enable: Boolean,
+                maxInventory: Int = MAX_SELECTION): ModBulkPreview {
         val fingerprint = ModCompatibility.fingerprint(mods)
         val selected = requestedIds.map(::normalized).sorted()
         val issues = mutableListOf<ModCompatibilityIssue>()
         if (requestedIds.isEmpty()) issues += ModCompatibilityIssue("Selection", "No mods selected", true)
-        if (requestedIds.size > MAX_SELECTION || mods.size > MAX_SELECTION)
-            issues += ModCompatibilityIssue("Selection", "Inventory or selection exceeds 512 mods", true)
+        if (requestedIds.size > MAX_SELECTION || mods.size > maxInventory)
+            issues += ModCompatibilityIssue("Selection", "Inventory limit $maxInventory or selection limit 512 exceeded", true)
         val byId = mods.groupBy { normalized(it.manifest.uniqueID) }
         for (id in selected) {
             if (byId[id]?.size != 1) issues += ModCompatibilityIssue(id,

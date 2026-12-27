@@ -114,6 +114,9 @@ fun ModManagerScreen(
     var showSnapshots by remember { mutableStateOf(false) }
     var groupMenuExpanded by remember { mutableStateOf(false) }
 
+    var showOrganization by remember { mutableStateOf(false) }
+    var organizationSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection) { showOrganization = false }
     var showHealth by remember { mutableStateOf(false) }
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
     if (showHealth) ModHealthDialog(viewModel, if (healthArchive == null) 0 else 2, healthArchive) {
@@ -123,7 +126,7 @@ fun ModManagerScreen(
     var dismissedReview by remember { mutableStateOf<String?>(null) }
     val reviewKey = "${state.pendingJobId}:${state.pendingDigest}"
     LaunchedEffect(state.hasPendingReview) { if (!state.hasPendingReview) dismissedReview = null }
-    if (state.hasPendingReview && dismissedReview != reviewKey && !showHealth) {
+    if (state.hasPendingReview && dismissedReview != reviewKey && !showHealth && !showOrganization) {
         ModArchiveReviewDialog(
             state = state, matchesHead = state.pendingReceiptReady,
             onClose = { dismissedReview = reviewKey }, onRefresh = { viewModel.refreshSafetyState() },
@@ -157,50 +160,9 @@ fun ModManagerScreen(
             dismissButton = { TextButton(onClick = { restoreConfirm = null }) { Text("Cancel") } })
     }
 
-    // M25-03 R2B: byte-witnessed preview only; no Apply/Confirm action.
-    state.bulkPreview?.let { preview ->
-        AlertDialog(onDismissRequest = { viewModel.dismissBulkPreview() },
-            title = { Text("Bulk preview only") },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text("Selected ${preview.selectedIds.size} mods · ${preview.steps.size} proposed changes")
-                    Text("Inventory fingerprint: ${preview.inventoryFingerprint.take(12)}…",
-                        style = MaterialTheme.typography.bodySmall)
-                    preview.steps.take(50).forEach { step ->
-                        Text("${step.name}: ${step.fromFolder} → ${step.toFolder}",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    preview.blockers.take(30).forEach { issue ->
-                        Text("Blocked: ${issue.mod} — ${issue.message}",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (preview.filesystemWitness != null) {
-                        Text("Folder bytes verified: ${preview.filesystemWitness.take(12)}…",
-                            style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Text("File witness unavailable (blocked or no changes).",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text("Game session: ${state.gameStatusForBulk?.explanation ?: "Not checked"}",
-                        style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = viewModel::checkGameStatusForBulk,
-                        enabled = !state.isCheckingGameStatus && preview.filesystemWitness != null) {
-                        Text("Check game status")
-                    }
-                    if (state.isCheckingGameStatus) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    Text("Checks authorized Shizuku first, then root if unavailable; " +
-                        "not detecting a game process is NOT proof the game is safely stopped.",
-                        style = MaterialTheme.typography.bodySmall)
-                    Text("No folders were changed. Live bulk apply is not enabled.",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { TextButton(onClick = { viewModel.dismissBulkPreview() }) {
-                Text("Close preview")
-            } })
+    // CB-MOD10: same exact byte witness, now explicitly reviewed for production.
+    state.bulkPreview?.takeIf { !showOrganization }?.let { preview ->
+        ReviewedBulkDialog(preview, viewModel, state.gameStatusForBulk, state.isCheckingGameStatus, state.isApplyingBulkSelection)
     }
 
     Scaffold(
@@ -221,7 +183,8 @@ fun ModManagerScreen(
                 onUpdates = { viewModel.checkForUpdates() },
                 onBrowse = onBrowseClick,
                 onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
-                onHealth = { showHealth = true }
+                onHealth = { showHealth = true },
+                onOrganize = { organizationSelection = emptySet(); showOrganization = true }
             )
         }
     ) { padding ->
@@ -394,6 +357,10 @@ fun ModManagerScreen(
                                     TextButton(onClick = { viewModel.previewSelectedMods(true) },
                                         enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
                                         Text("Enable selected")
+                                    }
+                                    TextButton(onClick = { organizationSelection = state.selectedModIds; showOrganization = true },
+                                        enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
+                                        Text("Move selected")
                                     }
                                     TextButton(onClick = { viewModel.previewSelectedMods(false) },
                                         enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
