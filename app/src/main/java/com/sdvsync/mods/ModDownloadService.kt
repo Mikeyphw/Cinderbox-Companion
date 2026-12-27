@@ -44,6 +44,7 @@ class ModDownloadService : Service() {
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_FILE_ID = "file_id"
         private const val EXTRA_JOB_ID = "job_id"
+        private const val EXTRA_FORCE_REVIEW = "force_review"
         private const val ACTION_PAUSE_JOB = "com.sdvsync.mods.PAUSE_JOB"
         private const val ACTION_RESUME_JOB = "com.sdvsync.mods.RESUME_JOB"
         private const val ACTION_CANCEL_JOB = "com.sdvsync.mods.CANCEL_JOB"
@@ -67,7 +68,7 @@ class ModDownloadService : Service() {
             if (delta == -1) ACTION_MOVE_UP else ACTION_MOVE_DOWN, id)
 
         fun start(context: Context, url: String, modName: String, modId: String,
-                  source: String, fileId: String, jobId: String) {
+                  source: String, fileId: String, jobId: String, forceReview: Boolean = false) {
             val intent = Intent(context, ModDownloadService::class.java).apply {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_MOD_NAME, modName)
@@ -75,6 +76,7 @@ class ModDownloadService : Service() {
                 putExtra(EXTRA_SOURCE, source)
                 putExtra(EXTRA_FILE_ID, fileId)
                 putExtra(EXTRA_JOB_ID, jobId)
+                putExtra(EXTRA_FORCE_REVIEW, forceReview)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
             else context.startService(intent)
@@ -84,7 +86,7 @@ class ModDownloadService : Service() {
     }
 
     private data class Work(val id: String, val url: String, val name: String,
-        val modId: String, val source: String, val fileId: String)
+        val modId: String, val source: String, val fileId: String, val forceReview: Boolean = false)
     private val httpClient: OkHttpClient by inject()
     private val fileManager: ModFileManager by inject()
     private val dataStore: ModDataStore by inject()
@@ -138,7 +140,7 @@ class ModDownloadService : Service() {
         }
         val next = Work(id, url, intent.getStringExtra(EXTRA_MOD_NAME) ?: "Unknown mod",
             intent.getStringExtra(EXTRA_MOD_ID) ?: "", intent.getStringExtra(EXTRA_SOURCE) ?: "",
-            intent.getStringExtra(EXTRA_FILE_ID) ?: "")
+            intent.getStringExtra(EXTRA_FILE_ID) ?: "", intent.getBooleanExtra(EXTRA_FORCE_REVIEW, false))
         synchronized(workLock) {
             lastStartId = startId
             // Replayed intents and mismatched work payloads cannot create a second transfer.
@@ -306,7 +308,7 @@ class ModDownloadService : Service() {
             downloaded = true
             phase = "validation"
             updateProgressNotification("Validating mod archive")
-            val requireApproval = ModDownloadPreferences.requiresApproval(this)
+            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this)
             val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
             // Even with general approval off, existing mods require an explicit strategy.
             if (requireApproval || autoPreview?.requiresReplacement != false) {

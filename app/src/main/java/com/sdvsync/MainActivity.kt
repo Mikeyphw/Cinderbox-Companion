@@ -51,6 +51,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.sdvsync.mods.ModDownloadManager
+import com.sdvsync.mods.UserscriptProbe
+import com.sdvsync.mods.UserscriptNativeAdmission
+import java.io.File
 import com.sdvsync.mods.api.NexusModSource
 import com.sdvsync.mods.api.NxmUriPolicy
 import com.sdvsync.mods.api.NxmAdmissionQueue
@@ -135,11 +138,44 @@ class MainActivity : ComponentActivity() {
         return uri
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumeUserscriptBridge(false)
+    }
+
+    private fun resumeUserscriptBridge(wake: Boolean) {
+        if (BuildConfig.CBNX_LAB) return
+        lifecycleScope.launch {
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching {
+                    val trust = File(noBackupFilesDir, "userscript-trusted-browser-v1")
+                    val probe = UserscriptProbe.INSTANCE
+                    if (!probe.hasRememberedBrowser(trust)) false
+                    else {
+                        probe.resumeRememberedDownloads(File(filesDir, "userscript-batches-v1"),
+                            File(filesDir, "userscript-batch-runs-v1"),
+                            UserscriptNativeAdmission(applicationContext, nexusSource, downloadManager), trust)
+                        probe.snapshot().let { it.listening && it.remembered }
+                    }
+                }
+            }
+            if (result.isFailure) Log.w(NXM_DIAG_TAG, "USF10_RECONNECT_UNAVAILABLE")
+            if (wake) nxmNotice = when {
+                result.isFailure -> "Cinderbox connection unavailable. Check Settings."
+                result.getOrDefault(false) -> "Browser connection ready. Return to Nexus to continue."
+                else -> "Enable direct connection in Cinderbox Settings once."
+            }
+        }
+    }
+
+    private fun isUserscriptWakeScheme(intent: Intent?): Boolean =
+        intent?.data?.scheme.equals("cinderbox-companion", ignoreCase = true)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        openDownloadsRequested = intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
-        highlightedDownloadJobId = intent?.getStringExtra("cinderbox_download_job_id")
+        openDownloadsRequested = !isUserscriptWakeScheme(intent) && intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
+        highlightedDownloadJobId = if (isUserscriptWakeScheme(intent)) null else intent?.getStringExtra("cinderbox_download_job_id")
         handleIncomingIntent(intent)
         // Only launch a foreground service from a STARTED (visible) Activity.
         // The service remains active while the app is backgrounded and until logout/opt-out.
@@ -198,7 +234,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra("cinderbox_open_downloads", false)) {
+        if (!isUserscriptWakeScheme(intent) && intent.getBooleanExtra("cinderbox_open_downloads", false)) {
             highlightedDownloadJobId = intent.getStringExtra("cinderbox_download_job_id")
             openDownloadsRequested = true
         }
@@ -213,6 +249,13 @@ class MainActivity : ComponentActivity() {
             return
         }
         val uri = intent.data
+        if (isUserscriptWakeScheme(intent)) {
+            // Consume every variant; malformed wake links never become imports or Nexus requests.
+            intent.data = null
+            if (intent.action == Intent.ACTION_VIEW && UserscriptProbe.isWakeUri(uri?.toString()))
+                resumeUserscriptBridge(true)
+            return
+        }
         if (uri?.scheme.equals("nxm", ignoreCase = true)) {
             // Safe physical-device witness; never log uri.toString(), auth keys, or URLs.
             Log.i(NXM_DIAG_TAG, if (intent.action == Intent.ACTION_VIEW)
@@ -274,6 +317,21 @@ internal object NxmAdmissionRuntime {
     private val mutableRecovery = MutableStateFlow(NxmRecoveryLedger.Snapshot())
     val recoveryState = mutableRecovery.asStateFlow()
     private var ledger: NxmRecoveryLedger? = null
+    // Fixed reason codes only; no URL, key, provider response or exception text is retained.
+    private val batchFailures = LinkedHashMap<String, String>()
+    private val batchJobs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var providerCooldownUntil = 0L
+
+    @Synchronized fun batchFailure(jobId: String): String? = batchFailures[jobId]
+    fun providerCoolingDown(): Boolean = android.os.SystemClock.elapsedRealtime() < providerCooldownUntil
+    @Synchronized private fun rememberFailure(parsed: NxmUriPolicy.Request, reason: String) {
+        val row = recoveryState.value.rows.singleOrNull { it.modId == parsed.modId && it.fileId == parsed.fileId }
+        if (row != null) {
+            batchFailures[row.id] = reason
+            while (batchFailures.size > 128) batchFailures.remove(batchFailures.keys.first())
+        }
+        if (reason == "RATE_LIMITED") providerCooldownUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
+    }
 
     fun initialize(context: Context) {
         check(!BuildConfig.CBNX_LAB)
@@ -284,9 +342,14 @@ internal object NxmAdmissionRuntime {
     fun dismissRecovery(id: String): Boolean = ledger?.dismiss(id) == true
 
     fun submit(parsed: NxmUriPolicy.Request, nexusSource: NexusModSource,
-               downloadManager: ModDownloadManager): NxmAdmissionQueue.Offer {
+               downloadManager: ModDownloadManager, requestedJobId: String? = null): NxmAdmissionQueue.Offer {
         check(!BuildConfig.CBNX_LAB)
-        val result = queue.offer(parsed) { ledger?.begin(parsed.modId, parsed.fileId) == true }
+        val result = if (requestedJobId == null) queue.offer(parsed) { ledger?.begin(parsed.modId, parsed.fileId) == true }
+        else queue.offer(parsed) {
+            val accepted = ledger?.begin(parsed.modId, parsed.fileId, requestedJobId) == true
+            if (accepted) batchJobs.add(requestedJobId)
+            accepted
+        }
         when (result) {
             NxmAdmissionQueue.Offer.START_WORKER -> scope.launch {
                 drain(nexusSource, downloadManager)
@@ -303,10 +366,24 @@ internal object NxmAdmissionRuntime {
         NxmAdmissionDrain(
             queue = queue,
             resolve = { parsed ->
-                val url = nexusSource.getDownloadUrl(parsed.modId, parsed.fileId, parsed.key, parsed.expires)
+                val url = try {
+                    nexusSource.getDownloadUrl(parsed.modId, parsed.fileId, parsed.key, parsed.expires)
+                } catch (e: com.sdvsync.mods.api.NexusApiException) {
+                    val reason = when (e.failure) {
+                        com.sdvsync.mods.api.NexusApiFailure.RATE_LIMITED -> "RATE_LIMITED"
+                        com.sdvsync.mods.api.NexusApiFailure.AUTHENTICATION,
+                        com.sdvsync.mods.api.NexusApiFailure.API_KEY_REQUIRED -> "AUTH_REQUIRED"
+                        else -> "RETRY"
+                    }
+                    rememberFailure(parsed, reason)
+                    throw e
+                }
                 val modName = try {
                     nexusSource.getModDetails(parsed.modId).name
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is com.sdvsync.mods.api.NexusApiException &&
+                        e.failure == com.sdvsync.mods.api.NexusApiFailure.RATE_LIMITED)
+                        rememberFailure(parsed, "RATE_LIMITED")
                     "Mod #${parsed.modId}"
                 }
                 NxmAdmissionDrain.Resolved(url, modName)
@@ -314,9 +391,16 @@ internal object NxmAdmissionRuntime {
             prepareDispatch = { parsed -> ledger?.prepareDispatch(parsed.modId, parsed.fileId) },
             dispatch = { parsed, resolved, jobId ->
                 val (url, modName) = resolved
-                downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)
+                if (batchJobs.contains(jobId))
+                    downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId, forceReview = true)
+                else downloadManager.startDownload(url, modName, parsed.modId, "nexus", parsed.fileId, jobId)
             },
-            complete = { parsed, receipt -> ledger?.complete(parsed.modId, parsed.fileId, receipt) },
+            complete = { parsed, receipt ->
+                if (receipt?.reason in setOf("QUEUE_FULL", "AUTH_EXPIRED")) rememberFailure(parsed, "RETRY")
+                val id = recoveryState.value.rows.singleOrNull { it.modId == parsed.modId && it.fileId == parsed.fileId }?.id
+                try { ledger?.complete(parsed.modId, parsed.fileId, receipt) }
+                finally { if (id != null) batchJobs.remove(id) }
+            },
             event = { event -> Log.i(NXM_DIAG_TAG, event.name) }
         ).drain()
     }

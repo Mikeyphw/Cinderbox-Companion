@@ -82,13 +82,29 @@ class ModDownloadJournal(private val context: Context) {
     private fun write(rows: List<ModDownloadRecord>) {
         // Unresolved outcomes must NEVER fall out of the bounded history just because
         // many completed downloads were recorded later.
-        val keep = rows.filter { it.status in protectedStatuses } +
-            rows.filterNot { it.status in protectedStatuses }
+        val previous = parse().associateBy { it.id }
+        // Retain newly terminal rows until their transition has committed to the journal.
+        // Only observations from the previous committed journal can be archived.
+        val newTerminal = rows.filter { UserscriptOutcomeStore.isTerminal(it.status) &&
+            previous[it.id]?.status != it.status }
+        val newIds = newTerminal.map { it.id }.toSet()
+        val keep = rows.filter { it.status in protectedStatuses } + newTerminal +
+            rows.filterNot { it.status in protectedStatuses || it.id in newIds }
         check(rows.count { it.status in protectedStatuses } <= 60) {
             "Too many unresolved download states; manual reconciliation required"
         }
+        val retained = keep.take(60)
+        check(newIds.all { id -> retained.any { it.id == id } }) { "Cannot retain newly completed download state" }
+        val retainedIds = retained.map { it.id }.toSet()
+        val outcomes = UserscriptOutcomeStore(context.filesDir)
+        // Includes explicit Clear history and bounded eviction. Failure preserves the
+        // previous journal rather than silently losing the only exact batch outcome.
+        previous.values.filter { it.id !in retainedIds && it.source == "nexus" &&
+            UserscriptOutcomeStore.isTerminal(it.status) }.forEach { row ->
+            outcomes.remember(row.id, row.modId, row.fileId, row.status, row.updatedAt)
+        }
         val json = JSONArray()
-        for (row in keep.take(60)) {
+        for (row in retained) {
             json.put(JSONObject().put("id", row.id).put("name", row.name)
                 .put("source", row.source).put("modId", row.modId).put("fileId", row.fileId)
                 .put("status", row.status).put("received", row.received)

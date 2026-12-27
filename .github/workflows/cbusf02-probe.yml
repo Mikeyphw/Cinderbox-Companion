@@ -3,6 +3,12 @@ on:
   pull_request:
     paths:
       - 'app/src/main/java/com/sdvsync/mods/UserscriptProbe.java'
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptBatchRegistry.java'
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptDownloadCoordinator.java'
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptInstallPolicyStore.java'
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptOutcomeStore.java'
+      - 'app/src/main/java/com/sdvsync/mods/ModDownloadJournal.kt'
+      - 'app/src/main/java/com/sdvsync/mods/UserscriptNativeAdmission.kt'
       - 'app/src/main/java/com/sdvsync/ui/screens/UserscriptProbePanel.kt'
       - 'app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt'
       - 'scripts/devtool/usf02/**'
@@ -20,7 +26,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - run: python3 scripts/devtool/usf02/wake_contract.py
       - run: |
           mkdir -p /tmp/usf02-classes
-          javac --release 11 -d /tmp/usf02-classes app/src/main/java/com/sdvsync/mods/UserscriptProbe.java scripts/devtool/usf02/UserscriptProbeTest.java
+          javac --release 11 -d /tmp/usf02-classes app/src/main/java/com/sdvsync/mods/UserscriptProbe.java app/src/main/java/com/sdvsync/mods/UserscriptBatchRegistry.java app/src/main/java/com/sdvsync/mods/UserscriptDownloadCoordinator.java app/src/main/java/com/sdvsync/mods/UserscriptInstallPolicyStore.java app/src/main/java/com/sdvsync/mods/UserscriptOutcomeStore.java scripts/devtool/usf02/*.java
           java -cp /tmp/usf02-classes UserscriptProbeTest
+          java -cp /tmp/usf02-classes UserscriptBatchRegistryTest
+          java -cp /tmp/usf02-classes UserscriptDownloadCoordinatorTest
+          java -cp /tmp/usf02-classes UserscriptInstallPolicyStoreTest
+          java -cp /tmp/usf02-classes UserscriptBatchManagementTest
+          java -cp /tmp/usf02-classes UserscriptOutcomeRecoveryTest
+          java -cp /tmp/usf02-classes UserscriptLifecycleTest
+          java -cp /tmp/usf02-classes UserscriptRememberedTest
