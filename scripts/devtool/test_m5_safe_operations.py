@@ -10,13 +10,13 @@ class M5SafeOperationsTest(unittest.TestCase):
     def test_import_requires_preview(self):
         m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('pending.enqueue(temp,',m)
-        self.assertIn('fun confirmPendingReview()',m)
+        self.assertIn('fun confirmPendingReview(',m)
         self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',m)
-        self.assertIn('fun discardPendingReview()',m)
+        self.assertIn('fun discardPendingReview(',m)
         self.assertNotIn('fileManager.installFromZip(tempFile)',m)
     def test_review_commit_does_not_suspend_under_queue_lock(self):
         m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-        confirm=m.split('fun confirmPendingReview()',1)[1].split('fun discardPendingReview()',1)[0]
+        confirm=m.split('fun confirmPendingReview(',1)[1].split('fun discardPendingReview(',1)[0]
         locked, outside=confirm.split('when (installedResult)',1)
         self.assertIn('val installedResult = pending.withReceipt(reviewReceipt)',locked)
         self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',locked)
@@ -53,8 +53,10 @@ class M5SafeOperationsTest(unittest.TestCase):
         self.assertIn('fun restoreSnapshot(id: String)',src)
     def test_visible_review_and_restore_controls(self):
         ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
-        self.assertIn('Approve install',ui)
-        self.assertIn('Discard archive',ui)
+        dialog=read('app/src/main/java/com/sdvsync/ui/screens/ModArchiveReviewDialog.kt')
+        self.assertIn('ModArchiveReviewDialog(',ui)
+        self.assertIn('cbreview.install',dialog)
+        self.assertIn('Discard archive',dialog)
         self.assertIn('Retained mod snapshots',ui)
         self.assertIn('Restore mod snapshot?',ui)
     def test_operations_and_journal_are_app_private(self):

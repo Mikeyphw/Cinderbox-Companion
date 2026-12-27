@@ -10,11 +10,14 @@ ROSTER = {
         "approvalCanBeDisabledAndRestored", "queuedReviewPreservesExactFileIdsAndPromotesNext",
         "journalRetainsFileIdentityWithoutBearerUrl", "stagedArchiveChecksumRejectsTamperingWithoutInstalling",
         "terminalInstallIsNotOverwrittenByServiceCancellation",
+        "ordinaryReviewSurvivesPreviewFailureAndDiscardsOnlyExactHead",
     },
     "com.sdvsync.ui.screens.CbNx02DownloadsUiDeviceTest": {
         "exactFileReviewCardOpensRealReviewRoute", "activeCardShowsBytesAndExplicitCancelAllAction",
         "backlogCardCannotApproveDifferentFile",
         "exactJobEvidenceButtonCannotStartInstallOrOpenWrongMod",
+        "invalidPreviewHasVisibleErrorAndExactDiscardAction",
+        "preparingReviewIsNotShownAsInvalidAndActionsStayDisabled",
     },
     "com.sdvsync.ui.screens.CbNx02BQueueControlsUiDeviceTest": {
         "queuedCardMovesAndCancelsOnlyItsOwnJob", "pausedCardCanResumeWithoutSecondAdmission",

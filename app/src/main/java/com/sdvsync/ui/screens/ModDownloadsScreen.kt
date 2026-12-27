@@ -73,11 +73,7 @@ fun ModDownloadsScreen(
     val reviewQueue = remember(context) { ModReviewQueue(context.filesDir) }
     val reviewCount = remember(revision) { reviewQueue.pendingCount() }
     val reviewHead = remember(revision) { reviewQueue.receipt() }
-    val previewMatchesCurrentArchive = reviewState.pendingJobId == reviewHead.jobId &&
-        reviewState.pendingDigest == reviewHead.sha256 &&
-        reviewState.pendingModId == reviewHead.modId &&
-        reviewState.pendingFileId == reviewHead.fileId &&
-        reviewState.pendingLabel == reviewHead.name
+    val previewMatchesCurrentArchive = reviewState.matchesReceipt(reviewHead)
     var reviewOpen by remember { mutableStateOf(false) }
     var inspectingEvidenceJob by remember { mutableStateOf<String?>(null) }
     var evidenceBusy by remember { mutableStateOf(false) }
@@ -133,11 +129,11 @@ fun ModDownloadsScreen(
         }
     }
     // ZIP previews can be expensive. Do not re-preview on each persisted byte update.
-    LaunchedEffect(reviewHead.jobId, reviewHead.sha256, reviewCount) {
+    LaunchedEffect(reviewHead) {
         if (reviewCount > 0) reviewModel.refreshSafetyState()
     }
     val showReview = {
-        reviewModel.refreshSafetyState()
+        if (!reviewState.isPreparingReview) reviewModel.refreshSafetyState()
         reviewOpen = true
     }
     var approvalRequired by remember(context) { mutableStateOf(ModDownloadPreferences.requiresApproval(context)) }
@@ -186,53 +182,16 @@ fun ModDownloadsScreen(
         )
     }
 
+    LaunchedEffect(reviewCount) { if (reviewCount == 0) reviewOpen = false }
     if (reviewOpen) {
-        AlertDialog(
-            onDismissRequest = { if (!reviewState.isApplyingReview) reviewOpen = false },
-            title = { Text("Review downloaded archive") },
-            text = {
-                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(reviewState.pendingLabel.ifBlank { reviewHead.name })
-                    if (reviewHead.modId.isNotBlank()) Text("Nexus mod: ${reviewHead.modId}")
-                    if (reviewHead.fileId.isNotBlank()) Text("Exact file: ${reviewHead.fileId}")
-                    if (reviewHead.sha256.isNotBlank()) Text("SHA-256: ${reviewHead.sha256}",
-                        style = MaterialTheme.typography.bodySmall)
-                    val preview = reviewState.pendingPreview.takeIf {
-                        previewMatchesCurrentArchive && reviewCount > 0
-                    }
-                    if (preview == null) {
-                        Text("This archive has no valid install preview. Installation is disabled; you may discard it.",
-                            color = MaterialTheme.colorScheme.error)
-                    } else {
-                        ModInstallReviewOptions(reviewState, reviewModel::chooseReplacementMode, reviewModel::chooseInstallCategory, reviewModel::chooseBatchPolicy)
-                        Text("Changes to review before installation:")
-                        preview.changes.take(15).forEach { c ->
-                            Text("${c.action}: ${c.modName} → ${c.folder}",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    reviewState.importMessage?.let { Text(it, color = Dark.Muted) }
-                    TextButton(onClick = { reviewOpen = false; onReview() }) {
-                        Text("Advanced local manager")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { reviewModel.confirmPendingReview() },
-                    enabled = reviewState.canInstallReviewed &&
-                        previewMatchesCurrentArchive && reviewCount > 0) {
-                    Text("Install reviewed archive")
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { reviewModel.discardPendingReview() },
-                        enabled = !reviewState.isApplyingReview) { Text("Discard") }
-                    TextButton(onClick = { reviewOpen = false },
-                        enabled = !reviewState.isApplyingReview) { Text("Close") }
-                }
-            }
+        ModArchiveReviewDialog(
+            state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,
+            onClose = { reviewOpen = false }, onRefresh = { reviewModel.refreshSafetyState() },
+            onInstall = { reviewModel.confirmPendingReview(reviewState) },
+            onDiscard = { reviewModel.discardPendingReview(reviewState) },
+            onMode = reviewModel::chooseReplacementMode, onCategory = reviewModel::chooseInstallCategory,
+            onBatchPolicy = reviewModel::chooseBatchPolicy,
+            onAdvanced = { reviewOpen = false; onReview() }
         )
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()

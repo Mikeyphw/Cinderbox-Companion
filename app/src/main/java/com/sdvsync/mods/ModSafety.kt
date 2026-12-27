@@ -201,7 +201,7 @@ internal class ModReviewQueue(private val root: File) {
     private val backlog get() = File(root, "mod-review-backlog")
 
     data class Receipt(val name: String, val source: String, val modId: String,
-        val fileId: String, val sha256: String, val jobId: String)
+        val fileId: String, val sha256: String, val jobId: String, val batchManaged: Boolean? = null)
 
     private fun next(): File? = backlog.listFiles()?.filter {
         it.isFile && it.name.endsWith(".zip") && File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile
@@ -257,7 +257,16 @@ internal class ModReviewQueue(private val root: File) {
             props.getProperty("mod_id") ?: "",
             props.getProperty("file_id") ?: "",
             props.getProperty("sha256") ?: "",
-            props.getProperty("job_id") ?: "")
+            props.getProperty("job_id") ?: "",
+            props.getProperty("batch_managed")?.let { value ->
+                when (value) { "true" -> true; "false" -> false; else -> error("Invalid review origin") }
+            })
+    }
+
+    /** Identity is retained even when ZIP bytes or previewing fail. Missing metadata is not authority. */
+    fun headReceipt(): Receipt? = synchronized(queueLock) {
+        promoteIfNeeded()
+        if (!metadata.isFile) null else receipt()
     }
 
     fun <T> withReceipt(expected: Receipt, action: () -> T): T = synchronized(queueLock) {
@@ -269,7 +278,7 @@ internal class ModReviewQueue(private val root: File) {
     fun source(): Pair<String, String> = receipt().let { it.source to it.modId }
 
     fun enqueue(file: File, name: String, source: String, modId: String,
-                fileId: String = "", jobId: String = "") = synchronized(queueLock) {
+                fileId: String = "", jobId: String = "", batchManaged: Boolean? = null) = synchronized(queueLock) {
         require(file.isFile && file.length() in 1..1_073_741_824L) { "Invalid mod archive size" }
         require(fileId.isEmpty() || Regex("[1-9][0-9]{0,11}").matches(fileId)) {
             "Invalid Nexus file identifier"
@@ -306,6 +315,7 @@ internal class ModReviewQueue(private val root: File) {
                 setProperty("name", name.take(150)); setProperty("source", source.take(50))
                 setProperty("mod_id", modId.take(100)); setProperty("file_id", fileId)
                 setProperty("sha256", digestHex); setProperty("job_id", jobId.take(64))
+                batchManaged?.let { setProperty("batch_managed", it.toString()) }
             }
             stageProps.outputStream().use { props.store(it, "Redacted mod download receipt") }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }

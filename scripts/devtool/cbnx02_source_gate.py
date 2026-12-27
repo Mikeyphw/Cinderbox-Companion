@@ -63,7 +63,7 @@ assert 'downloadLinkRequest.compareAndSet(false, true)' in vm, 'CBNX02_LINK_SING
 require(SCREENS+'ModDownloadsScreen.kt', [
     'cbnx02.downloads.review', 'cbnx02.downloads.job',
     'cbnx02.downloads.approval-toggle', 'onOpenMod', 'journal.clearHistory()',
-    'reviewModel.confirmPendingReview()', 'isReviewHead = record.id == reviewHead.jobId',
+    'reviewModel.confirmPendingReview(reviewState)', 'isReviewHead = record.id == reviewHead.jobId',
     'record.id == selectedJobId', 'statusBarsPadding().navigationBarsPadding()',
     'previewMatchesCurrentArchive && reviewCount > 0'])
 require(SCREENS+'ApprovedModsScreen.kt', ['cbnx02.mods.download-activity'])
@@ -188,7 +188,7 @@ reviewvm=require('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewMode
     '"Cannot discard uncertain installation evidence"'])
 
 # CB-MOD07 HF01: a synchronous receipt lock must not contain suspend DataStore writes.
-confirm = reviewvm.split('fun confirmPendingReview()', 1)[1].split('fun discardPendingReview()', 1)[0]
+confirm = reviewvm.split('fun confirmPendingReview(', 1)[1].split('fun discardPendingReview(', 1)[0]
 locked, outside = confirm.split('when (installedResult)', 1)
 assert 'val installedResult = pending.withReceipt(reviewReceipt)' in locked
 assert 'dataStore.setModMetadata' not in locked and 'dataStore.setModMetadata' in outside
@@ -214,7 +214,7 @@ inspect = require(SCREENS+'ModDownloadsScreen.kt', [
 assert 'NexusPairingAuthority.snapshot(recordsAtScan' in inspect
 suite = require('app/src/androidTest/java/com/sdvsync/ui/screens/CbNx02DownloadsUiDeviceTest.kt',
     ['exactJobEvidenceButtonCannotStartInstallOrOpenWrongMod'])
-assert len(re.findall(r'@Test\s+fun\s+([A-Za-z_0-9]+)\s*\(', suite)) == 4
+assert len(re.findall(r'@Test\s+fun\s+([A-Za-z_0-9]+)\s*\(', suite)) == 6
 unit = require('app/src/test/java/com/sdvsync/mods/ModDownloadEvidencePolicyTest.kt',
     ['class ModDownloadEvidencePolicyTest', 'wrongScopeAndForgedExactFileClaimFailClosed'])
 assert len(re.findall(r'@Test\s+fun\s+([A-Za-z_0-9]+)\s*\(', unit)) == 8
@@ -222,7 +222,7 @@ receipt = text('scripts/devtool/cbnx02_instrumentation_receipt.py')
 negative = text('scripts/devtool/cbnx02b_hf02_negative_tests.py')
 assert "'qualification': 'CBNX05A_API36_EXACT_JOB_EVIDENCE'" in receipt
 assert 'exactJobEvidenceButtonCannotStartInstallOrOpenWrongMod' in receipt
-assert 'len(items)==18' in negative and 'roster=18' in negative
+assert 'len(items)==21' in negative and 'roster=21' in negative
 assert 'roster=17' not in negative and 'OK (17 tests)' not in negative
 workflow = text('.github/workflows/cbnx02-download-ux.yml')
 runner = text('scripts/devtool/cbnx02_emulator_ci.sh')
@@ -234,4 +234,4 @@ for needed in ('pull_request:', 'CBNX02_HEAD_SHA:',
 assert 'sdkmanager --install' not in workflow
 assert '$CBNX02_HEAD_SHA' in runner and '"$GITHUB_SHA"' not in runner
 assert 'CbNx02DownloadsUiDeviceTest' in runner
-print('CBNX05A_CANONICAL_DOWNLOADS_EVIDENCE_AND_18_DEVICE_TESTS_PASS')
+print('CBNX05A_CANONICAL_DOWNLOADS_EVIDENCE_AND_21_DEVICE_TESTS_PASS')

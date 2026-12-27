@@ -5,6 +5,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import com.sdvsync.ui.viewmodels.ModManagerState
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sdvsync.mods.ModDownloadRecord
 import com.sdvsync.mods.models.ModDownloadState
@@ -77,5 +80,38 @@ class CbNx02DownloadsUiDeviceTest {
         rule.onNodeWithText("4 / 8 KiB").assertExists()
         rule.onNodeWithText("Cancel all transfers").performClick()
         assertEquals(1, cancellations)
+    }
+    @Test fun invalidPreviewHasVisibleErrorAndExactDiscardAction() {
+        var discarded = 0
+        var installed = 0
+        rule.setContent { MaterialTheme {
+            ModArchiveReviewDialog(
+                state = ModManagerState(hasPendingReview = true, pendingReceiptReady = true,
+                    pendingLabel = "Broken archive", pendingReviewError = "Invalid installed manifest: Content/X/manifest.json"),
+                matchesHead = true, onClose = {}, onRefresh = {},
+                onInstall = { installed++ }, onDiscard = { discarded++ },
+                onMode = { _, _ -> }, onCategory = {}, onBatchPolicy = { _, _, _ -> })
+        } }
+        rule.onNodeWithTag("cbreview.error").assertExists()
+        rule.onNodeWithTag("cbreview.install").assertIsNotEnabled()
+        rule.onNodeWithTag("cbreview.discard").assertIsEnabled().performClick()
+        assertEquals(0, discarded)
+        rule.onNodeWithTag("cbreview.discard-confirm").performClick()
+        assertEquals(1, discarded)
+        assertEquals(0, installed)
+    }
+
+    @Test fun preparingReviewIsNotShownAsInvalidAndActionsStayDisabled() {
+        rule.setContent { MaterialTheme {
+            ModArchiveReviewDialog(
+                state = ModManagerState(hasPendingReview = true, pendingReceiptReady = true,
+                    pendingLabel = "Preparing archive", isPreparingReview = true),
+                matchesHead = true, onClose = {}, onRefresh = {}, onInstall = {}, onDiscard = {},
+                onMode = { _, _ -> }, onCategory = {}, onBatchPolicy = { _, _, _ -> })
+        } }
+        rule.onNodeWithTag("cbreview.loading").assertExists()
+        rule.onNodeWithTag("cbreview.error").assertDoesNotExist()
+        rule.onNodeWithTag("cbreview.install").assertIsNotEnabled()
+        rule.onNodeWithTag("cbreview.discard").assertIsNotEnabled()
     }
 }

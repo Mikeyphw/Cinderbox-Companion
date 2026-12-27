@@ -68,6 +68,10 @@ data class ModManagerState(
     val pendingFileId: String = "",
     val pendingDigest: String = "",
     val pendingJobId: String = "",
+    val pendingSource: String = "",
+    val pendingBatchManaged: Boolean? = null,
+    val pendingReceiptReady: Boolean = false,
+    val pendingReviewError: String? = null,
     val pendingReplacement: ModReplacementMode? = null,
     val pendingCategory: String = "",
     val pendingBatchPolicy: UserscriptInstallPolicyStore.Snapshot? = null,
@@ -94,7 +98,14 @@ data class ModManagerState(
     val profileMessage: String? = null,
     val pendingPortableProfile: PortableProfileReview? = null
 ) {
-    val canInstallReviewed: Boolean get() = !isPreparingReview && !isApplyingReview &&
+    internal fun matchesReceipt(receipt: ModReviewQueue.Receipt): Boolean =
+        pendingReceiptReady && pendingJobId == receipt.jobId && pendingDigest == receipt.sha256 &&
+            pendingModId == receipt.modId && pendingFileId == receipt.fileId &&
+            pendingSource == receipt.source && pendingLabel == receipt.name &&
+            pendingBatchManaged == receipt.batchManaged
+
+    val canDiscardReviewed: Boolean get() = hasPendingReview && pendingReceiptReady && !isPreparingReview && !isApplyingReview
+    val canInstallReviewed: Boolean get() = canDiscardReviewed &&
         pendingPolicyReady && pendingPreview?.replacementChoicesComplete(pendingReplacement) == true
 }
 
@@ -123,6 +134,7 @@ class ModManagerViewModel(
     private val pending = ModReviewQueue(context.filesDir)
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _state = MutableStateFlow(ModManagerState())
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
@@ -270,8 +282,21 @@ class ModManagerViewModel(
         prepareReview(explicit = true, policyEdit = Triple(edit, key, value))
 
     private fun batchMembership(receipt: ModReviewQueue.Receipt): UserscriptInstallPolicyStore.Membership? =
-        if (receipt.source == "nexus" && receipt.jobId.isNotBlank())
-            batchPolicies.find(receipt.jobId, receipt.modId, receipt.fileId) else null
+        if (receipt.source == "nexus" && receipt.jobId.isNotBlank() && receipt.batchManaged != false)
+            batchPolicies.find(receipt.jobId, receipt.modId, receipt.fileId).also {
+                check(receipt.batchManaged != true || it != null) { "Registered batch identity unavailable." }
+            } else null
+
+    private fun reviewProblem(error: Throwable?): String =
+        error?.message?.replace(Regex("[\\r\\n]+"), " ")?.take(260)?.takeIf { it.isNotBlank() }
+            ?: "Archive or destination could not be inspected."
+
+    private fun publishReview(generation: Long, receipt: ModReviewQueue.Receipt,
+                              transform: (ModManagerState) -> ModManagerState) {
+        pending.withReceipt(receipt) {
+            _state.update { if (generation == reviewGeneration.get() && !reviewAction.get()) transform(it) else it }
+        }
+    }
 
     private fun prepareBatchReview(receipt: ModReviewQueue.Receipt, member: UserscriptInstallPolicyStore.Membership,
                                    generation: Long, edit: Triple<Edit, String?, String?>?, expectedRevision: String?) {
@@ -289,36 +314,67 @@ class ModManagerViewModel(
         // A provisional clean/root preview is never installation authority if the policy failed.
         val preview = if (safe) attempt?.getOrNull()
             else zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull() }
-        if (generation != reviewGeneration.get() || receipt != pending.receipt()) return
+        if (generation != reviewGeneration.get()) return
+        check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
         val policy = if (edit != null && safe) pending.withReceipt(receipt) {
             check(generation == reviewGeneration.get()) { "Review changed before saving policy" }
             batchPolicies.commit(proposed)
         } else stored
-        if (generation != reviewGeneration.get() || receipt != pending.receipt()) return
-        _state.update { it.copy(hasPendingReview = pending.hasPending(),
+        if (generation != reviewGeneration.get()) return
+        check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
+        publishReview(generation, receipt) { it.copy(hasPendingReview = true,
             pendingPreview = preview, pendingLabel = receipt.name, pendingModId = receipt.modId,
             pendingFileId = receipt.fileId, pendingDigest = receipt.sha256, pendingJobId = receipt.jobId,
             pendingBatchPolicy = policy, pendingPolicyReady = safe,
             pendingReplacement = selected.takeIf { safe && preview?.requiresReplacement == true },
             pendingCategory = if (safe) preview?.category.orEmpty() else policy.effectiveCategory(),
-            snapshots = fileManager.listRetainedSnapshots(),
-            importMessage = if (!safe) "Batch policy cannot be applied safely. Choose an explicit override or a valid destination."
-                else if (edit != null) "Batch policy saved. Review the resulting actions before installing."
+            snapshots = runCatching { fileManager.listRetainedSnapshots() }.getOrDefault(it.snapshots),
+            pendingReviewError = if (safe) null else if (zip == null) "Archive missing or checksum mismatch."
+                else reviewProblem(attempt?.exceptionOrNull()),
+            importMessage = if (edit != null && safe) "Batch policy saved. Review the resulting actions before installing."
                 else it.importMessage) }
     }
 
     private fun prepareReview(mode: ModReplacementMode? = null, category: String? = null,
                               applyToBatch: Boolean = false, explicit: Boolean = false,
                               policyEdit: Triple<Edit, String?, String?>? = null) {
+        if (reviewAction.get()) return
         val generation = reviewGeneration.incrementAndGet()
         val previous = _state.value
         _state.update { it.copy(isPreparingReview = true) }
         viewModelScope.launch(Dispatchers.IO) {
+            var captured: ModReviewQueue.Receipt? = null
             try {
-                val receipt = pending.receipt()
-                val same = receipt.jobId == previous.pendingJobId && receipt.sha256 == previous.pendingDigest &&
-                    receipt.modId == previous.pendingModId && receipt.fileId == previous.pendingFileId
-                check(!explicit || same) { "Review head changed" }
+                val receipt = pending.headReceipt()
+                if (receipt == null) {
+                    val hasPending = pending.hasPending()
+                    _state.update { if (generation == reviewGeneration.get()) it.copy(
+                        hasPendingReview = hasPending, pendingReceiptReady = false,
+                        pendingPreview = null, pendingReplacement = null, pendingBatchPolicy = null,
+                        pendingPolicyReady = false, pendingLabel = "", pendingJobId = "",
+                        pendingDigest = "", pendingModId = "", pendingFileId = "", pendingSource = "",
+                        pendingBatchManaged = null,
+                        pendingReviewError = if (hasPending) "Review receipt is missing; the archive needs recovery." else null
+                    ) else it }
+                    return@launch
+                }
+                captured = receipt
+                val same = previous.matchesReceipt(receipt)
+                // Publish receipt before policy lookup, ZIP hashing, recovery or inventory traversal.
+                // A failed preview must never leave the discard button bound to another archive.
+                publishReview(generation, receipt) { it.copy(
+                    hasPendingReview = true, pendingReceiptReady = true,
+                    pendingLabel = receipt.name, pendingModId = receipt.modId,
+                    pendingFileId = receipt.fileId, pendingDigest = receipt.sha256,
+                    pendingJobId = receipt.jobId, pendingSource = receipt.source,
+                    pendingBatchManaged = receipt.batchManaged,
+                    pendingPreview = if (same) it.pendingPreview else null,
+                    pendingReplacement = if (same) it.pendingReplacement else null,
+                    pendingCategory = if (same) it.pendingCategory else "",
+                    pendingBatchPolicy = if (same) it.pendingBatchPolicy else null,
+                    pendingPolicyReady = false, pendingReviewError = null)
+                }
+                check(!explicit || same) { "Review head changed; inspect the current archive." }
                 val membership = batchMembership(receipt)
                 if (membership != null) {
                     if (explicit) check(previous.pendingBatchPolicy?.let {
@@ -344,7 +400,8 @@ class ModManagerViewModel(
                 val fallback = attempt?.isFailure == true && (selected != null || destination.isNotEmpty())
                 val review = if (fallback) zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull() }
                     else attempt?.getOrNull()
-                if (generation != reviewGeneration.get() || receipt != pending.receipt()) return@launch
+                if (generation != reviewGeneration.get()) return@launch
+                check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
                 if (mode != null && review != null && !fallback && review.requiresReplacement) {
                     val jobs = ModDownloadJournal(context).list().filter {
                         it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING", "PAUSED", "REVIEW_REQUIRED", "BLOCKED")
@@ -354,24 +411,27 @@ class ModManagerViewModel(
                     }.map { it.id }
                     ModReplacementChoices.select(receipt.jobId, jobs + incoming, mode, applyToBatch)
                 }
-                _state.update { it.copy(hasPendingReview = pending.hasPending(),
+                publishReview(generation, receipt) { it.copy(hasPendingReview = true,
                     pendingPreview = review, pendingLabel = receipt.name,
                     pendingModId = receipt.modId, pendingFileId = receipt.fileId,
                     pendingDigest = receipt.sha256, pendingJobId = receipt.jobId,
                     pendingReplacement = selected.takeIf { !fallback && review?.requiresReplacement == true },
                     pendingCategory = review?.category.orEmpty(),
-                    pendingBatchPolicy = null, pendingPolicyReady = !fallback,
-                    snapshots = fileManager.listRetainedSnapshots(),
-                    importMessage = if (fallback) "Requested replacement or category is unsafe. Review another choice."
-                        else it.importMessage) }
-            } catch (_: Exception) {
-                if (generation == reviewGeneration.get()) _state.update {
-                    it.copy(pendingPreview = null, pendingReplacement = null,
-                        pendingBatchPolicy = null, pendingPolicyReady = false,
-                        importMessage = "Review changed or is unavailable; reopen it.")
+                    pendingBatchPolicy = null, pendingPolicyReady = !fallback && review != null,
+                    pendingReviewError = if (zip == null) "Archive missing or checksum mismatch."
+                        else if (fallback || review == null) reviewProblem(attempt?.exceptionOrNull()) else null,
+                    snapshots = runCatching { fileManager.listRetainedSnapshots() }.getOrDefault(it.snapshots)) }
+            } catch (e: Exception) {
+                _state.update {
+                    if (generation == reviewGeneration.get() && !reviewAction.get())
+                        it.copy(pendingPreview = null, pendingReplacement = null,
+                            pendingBatchPolicy = null, pendingPolicyReady = false,
+                            pendingReceiptReady = captured?.let { receipt -> it.matchesReceipt(receipt) } == true,
+                            pendingReviewError = reviewProblem(e))
+                    else it
                 }
             } finally {
-                if (generation == reviewGeneration.get()) _state.update { it.copy(isPreparingReview = false) }
+                _state.update { if (generation == reviewGeneration.get()) it.copy(isPreparingReview = false) else it }
             }
         }
     }
@@ -396,16 +456,15 @@ class ModManagerViewModel(
         }
     }
 
-    fun confirmPendingReview() {
+    fun confirmPendingReview(reviewedState: ModManagerState = _state.value) {
+        if (!reviewedState.canInstallReviewed || !reviewAction.compareAndSet(false, true)) return
+        reviewGeneration.incrementAndGet()
+        _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isApplyingReview = true) }
             try {
-                val reviewedState = _state.value
                 check(!reviewedState.isPreparingReview) { "Review is still preparing" }
-                val reviewReceipt = pending.receipt()
-                check(reviewReceipt.jobId == reviewedState.pendingJobId &&
-                    reviewReceipt.sha256 == reviewedState.pendingDigest &&
-                    reviewReceipt.modId == reviewedState.pendingModId && reviewReceipt.fileId == reviewedState.pendingFileId) {
+                val reviewReceipt = requireNotNull(pending.headReceipt()) { "Review receipt is missing" }
+                check(reviewedState.matchesReceipt(reviewReceipt)) {
                     "Review head changed; reopen it"
                 }
                 // Keep the exact receipt, filesystem install and durable journal transition
@@ -422,6 +481,7 @@ class ModManagerViewModel(
                     }
                     val archive = requireNotNull(pending.archive()) { "No pending mod" }
                     val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
+                    check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
                     check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
                         "Choose how to replace every installed mod and review the destination"
                     }
@@ -476,7 +536,7 @@ class ModManagerViewModel(
                                 AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
                             }
                         }
-                        _state.update { it.copy(pendingPreview = null, pendingReplacement = null,
+                        _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null, pendingReplacement = null,
                             importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
                                 if (metadataSaved) "" else " (source metadata could not be saved)") }
                         loadInstalledMods()
@@ -489,17 +549,20 @@ class ModManagerViewModel(
                 _state.update { it.copy(importMessage = "Installation failed: ${e.message}") }
             } finally {
                 _state.update { it.copy(isApplyingReview = false) }
+                reviewAction.set(false)
                 refreshSafetyState()
             }
         }
     }
 
-    fun discardPendingReview() {
+    fun discardPendingReview(reviewed: ModManagerState = _state.value) {
+        if (!reviewed.canDiscardReviewed || !reviewAction.compareAndSet(false, true)) return
+        reviewGeneration.incrementAndGet()
+        _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val receipt = pending.receipt()
-                val reviewed = _state.value
-                check(receipt.jobId == reviewed.pendingJobId && receipt.sha256 == reviewed.pendingDigest) {
+            try {
+                val receipt = requireNotNull(pending.headReceipt()) { "Review receipt is missing" }
+                check(reviewed.matchesReceipt(receipt)) {
                     "Review head changed; reopen it"
                 }
                 pending.withReceipt(receipt) {
@@ -518,10 +581,15 @@ class ModManagerViewModel(
                 pending.clear()
                 ModReplacementChoices.forget(receipt.jobId)
                 }
-            }.onFailure {
-                _state.update { old -> old.copy(importMessage = "Cannot discard: ${it.message}") }
+                _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null,
+                    pendingReviewError = null, importMessage = "Archive discarded") }
+            } catch (e: Exception) {
+                _state.update { old -> old.copy(importMessage = "Cannot discard: ${reviewProblem(e)}") }
+            } finally {
+                _state.update { it.copy(isApplyingReview = false) }
+                reviewAction.set(false)
+                refreshSafetyState()
             }
-            refreshSafetyState()
         }
     }
 

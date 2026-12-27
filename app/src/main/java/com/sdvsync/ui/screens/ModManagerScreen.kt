@@ -113,31 +113,17 @@ fun ModManagerScreen(
     var showSnapshots by remember { mutableStateOf(false) }
     var groupMenuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.importMessage) { viewModel.refreshSafetyState() }
-    if (state.hasPendingReview) {
-        AlertDialog(onDismissRequest = {}, title = { Text("Review mod installation") },
-            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                Text(state.pendingLabel)
-                if (state.pendingModId.isNotBlank()) Text("Nexus mod: ${state.pendingModId}")
-                if (state.pendingFileId.isNotBlank()) Text("Exact Nexus file: ${state.pendingFileId}")
-                if (state.pendingDigest.isNotBlank()) Text("Archive SHA-256: ${state.pendingDigest}",
-                    style = MaterialTheme.typography.bodySmall)
-                ModInstallReviewOptions(state, viewModel::chooseReplacementMode, viewModel::chooseInstallCategory, viewModel::chooseBatchPolicy)
-                state.pendingPreview?.changes?.forEach { c ->
-                    Spacer(Modifier.height(8.dp))
-                    Text("${c.action}: ${c.modName} → ${c.folder}")
-                    Text("Add ${c.added}, replace ${c.replaced}, remove ${c.removed} files",
-                        style = MaterialTheme.typography.bodySmall)
-                } ?: Text("Archive cannot be safely inspected. Discard it; no files were installed.")
-                Text("All mods in this archive install together, or the whole batch rolls back. " +
-                    "Original versions remain available as snapshots. A crash during installation " +
-                    "will trigger recovery before other mod operations.",
-                    style = MaterialTheme.typography.bodySmall)
-            } },
-            confirmButton = { TextButton(onClick = viewModel::confirmPendingReview,
-                enabled = state.canInstallReviewed) { Text("Approve install") } },
-            dismissButton = { TextButton(onClick = viewModel::discardPendingReview,
-                enabled = !state.isApplyingReview) { Text("Discard archive") } })
+    var dismissedReview by remember { mutableStateOf<String?>(null) }
+    val reviewKey = "${state.pendingJobId}:${state.pendingDigest}"
+    LaunchedEffect(state.hasPendingReview) { if (!state.hasPendingReview) dismissedReview = null }
+    if (state.hasPendingReview && dismissedReview != reviewKey) {
+        ModArchiveReviewDialog(
+            state = state, matchesHead = state.pendingReceiptReady,
+            onClose = { dismissedReview = reviewKey }, onRefresh = { viewModel.refreshSafetyState() },
+            onInstall = { viewModel.confirmPendingReview(state) }, onDiscard = { viewModel.discardPendingReview(state) },
+            onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
+            onBatchPolicy = viewModel::chooseBatchPolicy
+        )
     }
     if (showSnapshots) {
         AlertDialog(onDismissRequest = { showSnapshots = false },
@@ -211,6 +197,14 @@ fun ModManagerScreen(
     Scaffold(
         modifier = Modifier.testTag("cinderbox.screen.advanced-mods"),
         containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (state.hasPendingReview && dismissedReview == reviewKey) {
+                Surface(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { dismissedReview = null; viewModel.refreshSafetyState() },
+                        modifier = Modifier.navigationBarsPadding()) { Text("Open pending archive review") }
+                }
+            }
+        },
         topBar = {
             CinderboxAdvancedModsHeader(
                 onBack = onBack,
