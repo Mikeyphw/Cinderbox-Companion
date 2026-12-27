@@ -18,7 +18,7 @@ tests=source('app/src/androidTest/java/com/sdvsync/mods/CbNx04AuthorityDeviceTes
 for marker in ('internal object NexusPairingAuthority', 'fun snapshot(records:',
                'Files.isSymbolicLink(modsDir.toPath())', 'Files.isSymbolicLink(folder.toPath())',
                'Files.isSymbolicLink(manifest.toPath())', 'MAX_MANIFEST_BYTES', 'MAX_FOLDERS',
-               'folder.name.startsWith(".")', 'getOrPut(nexusId)', 'uniqueId.matches(id)',
+               'ModTreePaths.disabled(', 'getOrPut(nexusId)', 'uniqueId.matches(id)',
                '"UNAVAILABLE"', '"QUALIFIED"', '"AMBIGUOUS"', '"DISABLED_PRESENT"',
                '.put("exact_file_installed", "UNKNOWN")', '.put("update_state", update.status)',
                '.put("archive_checksum_qualified", verified)', '.put("remote_update_check", freshness)',

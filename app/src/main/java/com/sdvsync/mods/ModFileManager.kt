@@ -47,11 +47,20 @@ class ModFileManager(
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(safety.recover()) { "An interrupted mod operation needs recovery" }
+        val snapshot = safety.list().firstOrNull { it.id == id } ?: return false
+        val manifest = requireNotNull(safety.snapshotManifest(id)?.let { parser.parse(it.readText()) }) { "Invalid snapshot manifest" }
+        val inventory = scanInventory()
+        check(inventory.none { it.manifest.uniqueID.equals(manifest.uniqueID, true) && it.folderName != snapshot.folder }) { "Snapshot would duplicate an installed UniqueID at another location" }
+        check(inventory.none { it.folderName == snapshot.folder && !it.manifest.uniqueID.equals(manifest.uniqueID, true) }) { "Snapshot target belongs to another mod" }
+        val target = safeFolder(snapshot.folder)
+        check(!target.exists() || inventory.any { it.folderName == snapshot.folder }) { "Snapshot target is not a mod" }
         return safety.restore(id)
     }
 
     /** A read-only review of all destination changes. ZIP extraction uses existing budgets. */
-    @Synchronized fun previewFromZip(zipFile: File): ModArchivePreview {
+    @Synchronized fun previewFromZip(zipFile: File, mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+                                      category: String = ""): ModArchivePreview {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
@@ -63,9 +72,11 @@ class ModFileManager(
             val manifests = temporary.walkTopDown().filter { it.isFile &&
                 it.name.equals("manifest.json", ignoreCase = true) }.toList()
             require(manifests.isNotEmpty()) { "No mod manifests in archive" }
+            require(manifests.all { it.name == "manifest.json" }) { "Archive manifests must be named manifest.json" }
+            require(manifests.all { it.length() in 1..262144L }) { "Manifest exceeds size limit" }
             // A preview must never rename legacy disabled folders.
-            val currentMods = modsDir.listFiles()?.filter { it.isDirectory }
-                ?.mapNotNull { parseMod(it) } ?: emptyList()
+            val currentMods = scanInventory()
+            val destinationCategory = ModTreePaths.category(modsDir, category)
             val ids = mutableSetOf<String>()
             val targets = mutableSetOf<String>()
             val sourceFolders = manifests.map { requireNotNull(it.parentFile).canonicalFile }
@@ -82,10 +93,15 @@ class ModFileManager(
                     ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
                 val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
                 require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
-                val target = safeFolder(matches.singleOrNull()?.folderName ?: name)
-                require(targets.add(target.name.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
+                val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
+                val relative = matches.singleOrNull()?.folderName ?: newName
+                val target = safeFolder(relative)
+                require(targets.add(relative.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
                 check(!target.exists() || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
                 check(!target.exists() || target.isDirectory) { "Invalid existing mod directory" }
+                if (target.exists() && mode == ModReplacementMode.MERGE_FILES) {
+                    batchTransactions.validateMergeShape(target, source)
+                }
                 // Do not follow symbolic links inside the target or inside staging.
                 val original = if (target.isDirectory) target.walkTopDown().filter { it.isFile }.map {
                     require(!Files.isSymbolicLink(it.toPath())) { "Mod contains a symlink" }
@@ -96,13 +112,14 @@ class ModFileManager(
                     it.relativeTo(source).invariantSeparatorsPath
                 }.toSet()
                 val preserved = setOf("config.json")
-                ModReviewChange(manifest.name, manifest.uniqueID, target.name,
-                    if (target.exists()) "REPLACE" else "ADD",
-                    (incoming - original).size, (incoming intersect original).size,
-                    ((original - incoming) - preserved).size)
+                ModReviewChange(manifest.name, manifest.uniqueID, relative,
+                    if (!target.exists()) "ADD" else if (mode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
+                    (incoming - original).size, ((incoming intersect original) - preserved).size,
+                    if (mode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
             }
+            require(ModTreePaths.disjoint(changes.map { it.folder })) { "Overlapping destinations" }
             return ModArchivePreview(digest, changes,
-                batchTransactions.destinationFingerprint(changes.map { it.folder }))
+                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory)
         } finally { temporary.deleteRecursively() }
     }
 
@@ -115,46 +132,35 @@ class ModFileManager(
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         if (!modsDir.exists()) return emptyList()
 
-        return modsDir.listFiles()
-            ?.filter { it.isDirectory }
-            ?.mapNotNull { folder ->
-                val normalized = if (folder.name.endsWith(DISABLED_SUFFIX) &&
-                    !folder.name.startsWith(".") &&
-                    File(folder, "manifest.json").isFile
-                ) {
-                    val target = File(modsDir, ".${folder.name.removeSuffix(DISABLED_SUFFIX)}")
-                    if (!target.exists() && folder.renameTo(target)) target else folder
-                } else {
-                    folder
-                }
-                parseMod(normalized)
+        // Preserve legacy .disabled migration without moving the containing category.
+        check(safety.recover()) { "An interrupted mod operation needs recovery" }
+        val folders = ModTreePaths.manifests(modsDir)
+        for (folder in folders) {
+            if (folder.name.endsWith(DISABLED_SUFFIX) && !folder.name.startsWith(".")) {
+                val relative = ModTreePaths.relative(modsDir, folder)
+                val parent = relative.substringBeforeLast('/', "")
+                val leaf = ".${folder.name.removeSuffix(DISABLED_SUFFIX)}"
+                val target = safeFolder(if (parent.isEmpty()) leaf else "$parent/$leaf")
+                if (!target.exists()) folder.renameTo(target)
             }
-            ?.sortedBy { it.manifest.name.lowercase() }
-            ?: emptyList()
+        }
+        return scanInventory()
     }
 
-    private fun parseMod(folder: File): InstalledMod? {
+    private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
+        ModTreePaths.manifests(modsDir).map { folder ->
+            requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest" }
+        }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+
+    private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
         if (!manifestFile.exists()) return null
-
-        val manifest = try {
-            parser.parse(manifestFile.readText())
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Failed to read manifest in ${folder.name}", e)
-            null
-        } ?: return null
-
-        val enabled = !folder.name.startsWith(".")
-        val folderSize = folder.walk().filter { it.isFile }.sumOf { it.length() }
-
-        return InstalledMod(
-            manifest = manifest,
-            folderName = folder.name,
-            folderPath = folder.absolutePath,
-            enabled = enabled,
-            installedAt = manifestFile.lastModified(),
-            fileSize = folderSize
-        )
+        val manifest = parser.parse(manifestFile.readText()) ?: return null
+        val relative = ModTreePaths.relative(modsDir, folder)
+        val enabled = !ModTreePaths.disabled(relative) && !folder.name.endsWith(DISABLED_SUFFIX)
+        return InstalledMod(manifest = manifest, folderName = relative, folderPath = folder.absolutePath,
+            enabled = enabled, installedAt = manifestFile.lastModified(),
+            fileSize = if (withSize) folder.walk().filter { it.isFile }.sumOf { it.length() } else 0L)
     }
 
     /** Journaled before the first rename; recovery reverses interrupted profile changes. */
@@ -192,27 +198,8 @@ class ModFileManager(
      */
     /** Read without migrating legacy names or walking arbitrary mod file trees. */
     private fun scanBulkInventoryNoMigrations(): List<InstalledMod> {
-        val folders = requireNotNull(modsDir.listFiles()) { "Mods inventory unavailable" }
-        check(folders.none { Files.isSymbolicLink(it.toPath()) }) { "Linked entry in Mods" }
-        // Avoid parseMod(): that legacy helper recursively walks files and follows aliases.
-        // Byte verification belongs exclusively to the symlink-refusing transaction scanner.
-        return folders.filter { it.isDirectory && File(it, "manifest.json").isFile }
-            .map { folder ->
-                val manifestFile = File(folder, "manifest.json")
-                check(!Files.isSymbolicLink(folder.toPath()) &&
-                    !Files.isSymbolicLink(manifestFile.toPath()) &&
-                    manifestFile.length() in 1..262144L) { "Unsafe mod manifest" }
-                val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
-                    "Unreadable mod manifest" }
-                InstalledMod(
-                    manifest = manifest,
-                    folderName = folder.name,
-                    folderPath = folder.absolutePath,
-                    enabled = !folder.name.startsWith("."),
-                    installedAt = manifestFile.lastModified(),
-                    fileSize = 0L
-                )
-            }
+        // No legacy renames; recursive inventory validates bounds, links and manifest readback.
+        return scanInventory(withSize = false)
     }
 
     @Synchronized fun previewBulkWithWitness(requestedIds: Set<String>, enable: Boolean): ModBulkPreview {
@@ -283,44 +270,43 @@ class ModFileManager(
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
-        if (!folderName.startsWith(".")) return true
-        return renameMod(folderName, folderName.removePrefix("."))
+        check(safety.recover()) { "An interrupted mod operation needs recovery" }
+        check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
+        val target = ModTreePaths.toggle(folderName, true)
+        return if (target == folderName) true else renameMod(folderName, target)
     }
 
     @Synchronized fun disableMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
-        if (folderName.startsWith(".")) return true
-        // SMAPI only skips folders whose names start with a dot.
-        return renameMod(folderName, ".$folderName")
+        check(safety.recover()) { "An interrupted mod operation needs recovery" }
+        check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
+        val target = ModTreePaths.toggle(folderName, false)
+        return if (target == folderName) true else renameMod(folderName, target)
     }
 
-    /** A mod operation must never escape Mods/ through ../ or a symlink. */
-    private fun safeFolder(name: String): File {
-        require(name.isNotBlank() && name != "." && name != ".." &&
-            '/' !in name && '\\' !in name && '\u0000' !in name) { "Invalid mod folder name" }
-        val folder = File(modsDir, name)
-        require(folder.canonicalFile.parentFile == modsDir.canonicalFile) {
-            "Mod path is outside the Mods directory"
-        }
-        return folder
-    }
+    /** Resolve a validated Mods-relative path, never a caller-supplied absolute path. */
+    private fun safeFolder(name: String): File = ModTreePaths.resolve(modsDir, name)
 
     private fun renameMod(from: String, to: String): Boolean {
         val target = safeFolder(to)
         if (target.exists()) return false
-        return safeFolder(from).renameTo(target)
+        val source = safeFolder(from)
+        check(File(source, "manifest.json").isFile) { "Not a mod folder" }
+        return source.renameTo(target)
     }
 
-    /** Remove one validated direct child, never an arbitrary path. */
+    /** Remove one validated mod folder, never an arbitrary path. */
     @Synchronized fun removeMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         val folder = safeFolder(folderName)
+        check(!folder.exists() || File(folder, "manifest.json").isFile) { "Not a mod folder" }
         check(safety.recover()) { "An interrupted mod transaction needs recovery" }
         if (!folder.exists()) return true
+        check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
         val snapshot = requireNotNull(safety.snapshot(folder)) { "Cannot snapshot mod before removal" }
         val held = File(modsDir, ".m5-delete-${UUID.randomUUID()}")
         safety.begin(folderName, snapshot, "remove")
@@ -345,11 +331,13 @@ class ModFileManager(
     fun installFromZip(zipFile: File): InstallResult = InstallResult.Error("Preview and confirm the archive in Mods first")
 
     /** A multi-mod archive is one durable transaction, never a partially installed subset. */
-    @Synchronized fun installFromZip(zipFile: File, approvedReviewKey: String): InstallResult {
+    @Synchronized fun installFromZip(zipFile: File, approvedReviewKey: String,
+                                       mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+                                       category: String = ""): InstallResult {
         val tempDir = Files.createTempDirectory(context.cacheDir.toPath(), "m9_extract_").toFile()
         try {
             // The approval includes ZIP bytes, all target actions AND original folder bytes.
-            val currentReview = previewFromZip(zipFile)
+            val currentReview = previewFromZip(zipFile, mode, category)
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
@@ -364,7 +352,7 @@ class ModFileManager(
                     it.path.startsWith(parent.path + File.separator) } }) {
                 "Nested or duplicate mod manifests are not safe to install together"
             }
-            val current = listInstalledMods()
+            val current = scanInventory()
             val seenIds = mutableSetOf<String>()
             val entries = manifestFiles.map { manifestFile ->
                 val manifest = requireNotNull(parser.parse(manifestFile.readText())) {
@@ -378,8 +366,10 @@ class ModFileManager(
                 val source = requireNotNull(manifestFile.parentFile)
                 val folder = source.name.takeIf { it != tempDir.name }
                     ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
-                val targetName = safeFolder(existing.singleOrNull()?.folderName ?: folder).name
-                BatchModEntry(targetName, source)
+                val newName = if (currentReview.category.isEmpty()) folder else "${currentReview.category}/$folder"
+                val targetName = existing.singleOrNull()?.folderName ?: newName
+                safeFolder(targetName)
+                BatchModEntry(targetName, source, mode)
             }
             // The second extraction must resolve exactly the same reviewed destinations.
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
@@ -403,10 +393,14 @@ class ModFileManager(
     private fun extractZip(zipFile: File, destDir: File) {
         // 3,000 files, 128 MiB per entry, 1 GiB total uncompressed.
         val budget = ZipBudget(3_000, 128L * 1024 * 1024, 1024L * 1024 * 1024)
+        val seen = mutableSetOf<String>()
         ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 budget.nextEntry()
+                val path = entry.name.removeSuffix("/")
+                require(path.isNotEmpty() && path.split('/').all { it.isNotEmpty() && it != "." && it != ".." && 92.toChar() !in it && ':' !in it && it.none { char -> char.isISOControl() } }) { "Unsafe ZIP member" }
+                require(seen.add(path.lowercase(Locale.ROOT))) { "Repeated or case-ambiguous ZIP member" }
                 val file = File(destDir, entry.name)
                 if (!file.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
                     throw SecurityException("Zip entry outside target dir: ${entry.name}")

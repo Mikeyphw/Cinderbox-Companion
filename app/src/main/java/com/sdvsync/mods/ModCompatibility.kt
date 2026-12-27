@@ -105,18 +105,22 @@ object ModCompatibility {
         val errors = (target - currentById.keys).sorted().map { missing ->
             ModCompatibilityIssue(profile.name, "Profile references missing mod: $missing", true)
         }
+        val pathIssues = mutableListOf<ModCompatibilityIssue>()
         val steps = mods.filter { it.enabled != (id(it.manifest.uniqueID) in target) }
-            .map { mod ->
+            .mapNotNull { mod ->
                 val enable = id(mod.manifest.uniqueID) in target
                 val name = mod.folderName
-                ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, name,
-                    if (enable) name.removePrefix(".") else ".$name", enable)
+                val destination = runCatching { ModTreePaths.toggle(name, enable) }.getOrNull()
+                if (destination == null || destination == name) {
+                    pathIssues += ModCompatibilityIssue(mod.manifest.name, "Hidden or unsafe category; cannot toggle mod", true)
+                    null
+                } else ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, name, destination, enable)
             }.sortedWith(compareBy<ModProfileStep> { it.enable }.thenBy { it.uniqueId })
         val destinationNames = steps.map { it.toFolder }
         val nameIssues = if (destinationNames.size != destinationNames.toSet().size) {
             listOf(ModCompatibilityIssue(profile.name, "Conflicting profile destination folders", true))
         } else emptyList()
         return ModProfilePreview(fingerprint(mods), steps,
-            (errors + nameIssues + audit(mods, target)).distinct())
+            (errors + nameIssues + pathIssues + audit(mods, target)).distinct())
     }
 }

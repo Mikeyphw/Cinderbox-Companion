@@ -153,4 +153,39 @@ class ModBatchTransactionTest {
                 f.tx.destinationFingerprint(listOf("gamma", "beta", "alpha")))
         } finally { f.root.deleteRecursively() }
     }
+    @Test fun nestedMergeAndCleanReplacePreserveCategory() {
+        val f = fixture()
+        try {
+            val category = File(f.mods, "Content/Packs").apply { mkdirs() }
+            assertTrue(File(f.mods, "alpha").renameTo(File(category, "alpha")))
+            val target = File(category, "alpha")
+            val source = File(f.incoming, "alpha")
+            File(source, "old.txt").writeText("updated")
+            File(target, "stale.txt").writeText("stale")
+            val merge = BatchModEntry("Content/Packs/alpha", source, ModReplacementMode.MERGE_FILES)
+            assertEquals(1, f.tx.install(listOf(merge), snapshot = {}))
+            assertEquals("updated", File(target, "old.txt").readText())
+            assertEquals("stale", File(target, "stale.txt").readText())
+            assertEquals("settings-alpha", File(target, "config.json").readText())
+            assertEquals(1, f.newTransaction().install(listOf(merge.copy(mode = ModReplacementMode.CLEAN_REPLACE)), snapshot = {}))
+            assertFalse(File(target, "stale.txt").exists())
+            assertTrue(category.isDirectory)
+            assertTrue(File(f.mods, "beta").isDirectory)
+        } finally { f.root.deleteRecursively() }
+    }
+
+    @Test fun nestedMergeCrashRollsBackBytes() {
+        val f = fixture()
+        try {
+            val category = File(f.mods, "Content/Packs").apply { mkdirs() }
+            val target = File(category, "alpha")
+            assertTrue(File(f.mods, "alpha").renameTo(target))
+            val entry = BatchModEntry("Content/Packs/alpha", File(f.incoming, "alpha"), ModReplacementMode.MERGE_FILES)
+            assertTrue(runCatching { f.tx.install(listOf(entry), snapshot = {}, afterStep = { throw AssertionError("process death") }) }.isFailure)
+            assertTrue(f.newTransaction().recover())
+            assertEquals("old-alpha", File(target, "old.txt").readText())
+            assertFalse(File(target, "new.txt").exists())
+            assertTrue(category.isDirectory)
+        } finally { f.root.deleteRecursively() }
+    }
 }

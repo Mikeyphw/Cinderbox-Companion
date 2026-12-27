@@ -70,7 +70,8 @@ fun ModDownloadsScreen(
     val reviewQueue = remember(context) { ModReviewQueue(context.filesDir) }
     val reviewCount = remember(revision) { reviewQueue.pendingCount() }
     val reviewHead = remember(revision) { reviewQueue.receipt() }
-    val previewMatchesCurrentArchive = reviewState.pendingDigest == reviewHead.sha256 &&
+    val previewMatchesCurrentArchive = reviewState.pendingJobId == reviewHead.jobId &&
+        reviewState.pendingDigest == reviewHead.sha256 &&
         reviewState.pendingModId == reviewHead.modId &&
         reviewState.pendingFileId == reviewHead.fileId &&
         reviewState.pendingLabel == reviewHead.name
@@ -200,6 +201,7 @@ fun ModDownloadsScreen(
                         Text("This archive has no valid install preview. Installation is disabled; you may discard it.",
                             color = MaterialTheme.colorScheme.error)
                     } else {
+                        ModInstallReviewOptions(reviewState, reviewModel::chooseReplacementMode, reviewModel::chooseInstallCategory)
                         Text("Changes to review before installation:")
                         preview.changes.take(15).forEach { c ->
                             Text("${c.action}: ${c.modName} → ${c.folder}",
@@ -214,8 +216,8 @@ fun ModDownloadsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { reviewModel.confirmPendingReview() },
-                    enabled = reviewState.pendingPreview != null &&
-                        previewMatchesCurrentArchive && reviewCount > 0 && !reviewState.isApplyingReview) {
+                    enabled = reviewState.canInstallReviewed &&
+                        previewMatchesCurrentArchive && reviewCount > 0) {
                     Text("Install reviewed archive")
                 }
             },

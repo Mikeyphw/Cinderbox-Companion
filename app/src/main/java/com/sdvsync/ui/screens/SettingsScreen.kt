@@ -484,7 +484,7 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Require approval before installing",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("Off by default. Without approval, downloaded archives are validated and installed with rollback protection. Unsafe archives require attention.",
+                        Text("Off by default for new mods. Existing mods always require a replacement choice. All installations use rollback protection; unsafe archives require attention.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

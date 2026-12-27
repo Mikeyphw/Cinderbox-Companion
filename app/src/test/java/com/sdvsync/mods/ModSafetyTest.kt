@@ -95,4 +95,17 @@ class ModSafetyTest {
         Files.createSymbolicLink(link.toPath(), elsewhere.toPath())
         assertThrows(IllegalArgumentException::class.java) { safety.snapshot(link) }
     }
+    @Test fun nestedSnapshotRestoresOnlyOriginalMod() = withDirectories { _, mods, safety ->
+        val category = File(mods, "Content/Packs").apply { mkdirs() }
+        val target = File(category, "Alpha").apply { mkdir() }
+        File(target, "manifest.json").writeText("original")
+        File(category, "notes.txt").writeText("category notes")
+        val snapshot = requireNotNull(safety.snapshot(target))
+        assertEquals("Content/Packs/Alpha", snapshot.folder)
+        assertTrue(target.deleteRecursively())
+        assertTrue(safety.restore(snapshot.id))
+        assertEquals("original", File(target, "manifest.json").readText())
+        assertEquals("category notes", File(category, "notes.txt").readText())
+    }
+
 }

@@ -1,0 +1,9 @@
+# CB-MOD07 — Recursive mod organization and replacement
+
+- An installed SMAPI mod is identified by its manifest UniqueID, globally and case-insensitively, not its leaf folder name. Every filesystem action uses a validated path relative to the selected Mods root.
+- Existing mods are replaced in their original category and retain their enabled/disabled folder name. A new mod may target an existing visible organizational folder; leave the category blank for Mods root. Category folders are never removed by mod removal.
+- Existing IDs always enter review, including when automatic installation of new mods is enabled. Merge overwrites incoming files and retains files absent from the new archive. Clean replacement stages only the new archive; both preserve the existing root config.json. All archive changes use the same rollback journal and retained snapshots.
+- Reuse is process-local and limited to exact currently known nonterminal download/request IDs. It preselects the same replacement mode; archives still require their own approval bound to the actual bytes and paths.
+- A mod manifest denotes a leaf mod: nested manifests inside another mod, symlinks, case collisions, traversal, unsafe destination paths, and duplicate matching UniqueIDs are refused. Disabled parent categories are visible as disabled but must be enabled manually before toggling a child.
+- Snapshot restoration retains the original path and refuses conflicting identities or missing categories. Production bulk application remains disabled; nested isolated bulk transactions and production read-only preview are supported.
+- Qualification: source gates, JVM nested discovery, transaction merge/clean, interrupted merge, nested snapshot, profile recovery and isolated bulk tests; API36 synthetic recursive installation exercise inside the existing exact-file admission test. Physical Steam/Cinderbox and Iceraven acceptance remains required.

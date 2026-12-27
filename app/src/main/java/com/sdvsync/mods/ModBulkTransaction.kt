@@ -45,9 +45,6 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private fun MessageDigest.text(text: String) { update(text.toByteArray(Charsets.UTF_8)); update(0) }
     private fun attrs(file: File): BasicFileAttributes = Files.readAttributes(
         file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-    private fun validName(name: String) = name.isNotBlank() && name != "." && name != ".." &&
-        !name.startsWith("..") && name.none { it == '/' || it == '\\' || it.isISOControl() }
-
     private fun root(): File {
         require(PlatformStoragePaths.inspect(modsDir).safe) { "Unsafe Mods storage" }
         require(modsDir.isAbsolute && modsDir.isDirectory && modsDir.canRead() && modsDir.canWrite()) {
@@ -58,11 +55,8 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     }
 
     private fun child(name: String, canonicalRoot: File): File {
-        require(validName(name)) { "Unsafe direct-child name" }
-        val file = File(modsDir, name)
-        require(!Files.isSymbolicLink(file.toPath())) { "Symlinked mod path" }
-        require(file.canonicalFile.parentFile == canonicalRoot) { "Mod path escaped Mods" }
-        return file
+        require(modsDir.canonicalFile == canonicalRoot) { "Mods root changed" }
+        return ModTreePaths.resolve(modsDir, name)
     }
 
     private fun validateMoves(moves: List<ProfileFolderMove>, canonicalRoot: File): List<File> {
@@ -72,11 +66,12 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         val from = moves.map { it.from.lowercase(Locale.ROOT) }
         val to = moves.map { it.to.lowercase(Locale.ROOT) }
         require(from.distinct().size == moves.size && to.distinct().size == moves.size &&
-            from.toSet().intersect(to.toSet()).isEmpty()) { "Ambiguous source or destination" }
+            from.toSet().intersect(to.toSet()).isEmpty() && ModTreePaths.disjoint(from + to)) {
+            "Ambiguous source or destination"
+        }
         moves.forEach { move ->
             require(move.from != move.to &&
-                (if (move.from.startsWith('.')) move.from.drop(1) == move.to
-                 else ".${move.from}" == move.to)) { "Only exact SMAPI dot toggles are allowed" }
+                ModTreePaths.toggle(move.from, move.from.substringAfterLast('/').startsWith(".")) == move.to) { "Only exact SMAPI dot toggles are allowed" }
         }
         // Filesystems can be case insensitive. Even unrelated collisions are unsafe.
         val names = requireNotNull(modsDir.listFiles()) { "Mods inventory unavailable" }
@@ -142,15 +137,25 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private fun rootWitness(canonicalRoot: File): String {
         val a = attrs(modsDir)
         require(a.isDirectory && !a.isSymbolicLink) { "Mods root changed" }
-        val names = requireNotNull(modsDir.listFiles()) { "Cannot inspect Mods contents" }
         val digest = sha()
         digest.text(canonicalRoot.path)
         digest.text(a.fileKey()?.toString().orEmpty())
-        names.sortedBy { it.name }.forEach { file ->
-            val state = attrs(file)
-            require(!state.isSymbolicLink && !state.isOther) { "Linked or special mod root child" }
-            digest.text("${file.name}:${state.isDirectory}:${state.isRegularFile}")
+        var entries = 0
+        fun walk(dir: File, depth: Int) {
+            require(depth <= MAX_DEPTH) { "Category nesting exceeds limit" }
+            val names = requireNotNull(dir.listFiles()) { "Cannot inspect Mods contents" }
+            require(names.map { it.name.lowercase(Locale.ROOT) }.distinct().size == names.size) {
+                "Case-folded Mods collision"
+            }
+            names.sortedBy { it.name }.forEach { file ->
+                require(++entries <= MAX_FILES) { "Mod inventory exceeds witness limit" }
+                val state = attrs(file)
+                require(!state.isSymbolicLink && !state.isOther) { "Linked or special mod root child" }
+                digest.text("${file.relativeTo(modsDir).invariantSeparatorsPath}:${state.isDirectory}:${state.isRegularFile}")
+                if (state.isDirectory && !File(file, "manifest.json").isFile) walk(file, depth + 1)
+            }
         }
+        walk(modsDir, 0)
         return hex(digest.digest())
     }
 
@@ -235,11 +240,11 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             require(moves.map { it.to.lowercase(Locale.ROOT) }.distinct().size == moves.size)
             require(moves.map { it.from.lowercase(Locale.ROOT) }.toSet().intersect(
                 moves.map { it.to.lowercase(Locale.ROOT) }.toSet()).isEmpty())
+            require(ModTreePaths.disjoint(moves.flatMap { listOf(it.from, it.to) }))
             moves.forEach { m ->
                 child(m.from, root); child(m.to, root)
                 require(m.from != m.to &&
-                    (if (m.from.startsWith('.')) m.from.drop(1) == m.to
-                     else ".${m.from}" == m.to))
+                    ModTreePaths.toggle(m.from, m.from.substringAfterLast('/').startsWith(".")) == m.to)
             }
         }.isFailure) return null
         return moves to hashes

@@ -11,7 +11,7 @@ class M5SafeOperationsTest(unittest.TestCase):
         m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('pending.enqueue(temp,',m)
         self.assertIn('fun confirmPendingReview()',m)
-        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey)',m)
+        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',m)
         self.assertIn('fun discardPendingReview()',m)
         self.assertNotIn('fileManager.installFromZip(tempFile)',m)
     def test_remote_download_preserves_review_or_guarded_auto_install(self):

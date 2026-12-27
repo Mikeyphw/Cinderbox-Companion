@@ -1,0 +1,121 @@
+package com.sdvsync.mods
+
+import com.sdvsync.local.PlatformStoragePaths
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.Locale
+
+/** Every mod identity is a bounded relative path under one canonical Mods root. */
+internal object ModTreePaths {
+    private const val MAX_DEPTH = 48
+    private const val MAX_ENTRIES = 250000
+    private fun reserved(name: String) = listOf(".m5-", ".m8-", ".m9-batch-", ".m25-")
+        .any { name.startsWith(it, ignoreCase = true) }
+    private fun validSegment(name: String) = name.isNotBlank() && name != "." &&
+        !name.startsWith("..") && !reserved(name) &&
+        name.none { it in "/\\\\:|<>?*\"" || it.isISOControl() }
+
+    fun valid(path: String): Boolean = path.length in 1..2048 &&
+        path.split('/').let { it.size <= MAX_DEPTH && it.all(::validSegment) }
+
+    fun relative(root: File, target: File): String =
+        target.absoluteFile.relativeTo(root.absoluteFile).invariantSeparatorsPath.also {
+            require(valid(it)) { "Unsafe relative mod path" }
+        }
+
+    private fun exists(file: File) = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    /** Parents must already be real directories, not mod roots or aliases. */
+    fun resolve(root: File, path: String): File {
+        require(valid(path) && PlatformStoragePaths.inspect(root).safe &&
+            !Files.isSymbolicLink(root.toPath())) { "Unsafe mod path" }
+        val canonical = root.canonicalFile
+        var current = root
+        val parts = path.split('/')
+        for ((index, segment) in parts.withIndex()) {
+            if (current.isDirectory) {
+                val names = requireNotNull(current.listFiles()) { "Unreadable mod parent" }
+                val matches = names.filter { it.name.equals(segment, ignoreCase = true) }
+                require(matches.size <= 1 && (matches.isEmpty() || matches.single().name == segment)) {
+                    "Case-ambiguous mod path"
+                }
+            } else require(current == root && !exists(root)) { "Missing mod parent" }
+            current = File(current, segment)
+            require(!Files.isSymbolicLink(current.toPath())) { "Linked mod path" }
+            if (index != parts.lastIndex) {
+                require(current.isDirectory && requireNotNull(current.listFiles()).none { it.name.equals("manifest.json", true) }) {
+                    "Category must be an existing organizational folder"
+                }
+            }
+        }
+        require(current.canonicalFile.toPath().startsWith(canonical.toPath()) &&
+            current.canonicalFile != canonical) { "Mod path escaped Mods" }
+        return current
+    }
+
+    fun disjoint(paths: List<String>): Boolean {
+        val keys = paths.map { it.lowercase(Locale.ROOT) }
+        return keys.distinct().size == keys.size && keys.none { a -> keys.any { b -> a != b && b.startsWith("$a/") } }
+    }
+
+    fun disabled(path: String): Boolean = path.split('/').any { it.startsWith(".") }
+    fun hiddenParent(path: String): Boolean = path.substringBeforeLast('/', "").split('/')
+        .any { it.startsWith(".") }
+    fun toggle(path: String, enable: Boolean): String {
+        require(valid(path) && !hiddenParent(path)) { "Enable the hidden category manually first" }
+        val leaf = path.substringAfterLast('/')
+        return path.substringBeforeLast('/', "").let { parent ->
+            val name = if (enable) leaf.removePrefix(".") else if (leaf.startsWith(".")) leaf else ".$leaf"
+            (if (parent.isEmpty()) name else "$parent/$name").also { require(valid(it)) }
+        }
+    }
+
+    fun category(root: File, path: String): String {
+        if (path.isBlank()) return ""
+        require(!disabled(path)) { "Hidden categories are not install destinations" }
+        val directory = resolve(root, path)
+        require(directory.isDirectory && requireNotNull(directory.listFiles()).none { it.name.equals("manifest.json", true) }) {
+            "Select an existing organizational folder"
+        }
+        return path
+    }
+
+    /** Inventory is fail-closed on unreadable/symlinked/case-colliding categories.
+     * A manifest marks a leaf mod; nested SMAPI manifests under a mod are ambiguous. */
+    fun manifests(root: File): List<File> {
+        if (!exists(root)) return emptyList()
+        require(root.isDirectory && PlatformStoragePaths.inspect(root).safe &&
+            !Files.isSymbolicLink(root.toPath())) { "Mods inventory unavailable" }
+        val found = mutableListOf<File>()
+        var entries = 0
+        fun walk(dir: File, depth: Int, containingMod: Boolean) {
+            require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath())) { "Unsafe Mods inventory" }
+            val children = requireNotNull(dir.listFiles()) { "Unreadable Mods directory" }
+            entries += children.size
+            require(entries <= MAX_ENTRIES) { "Mods inventory exceeds scan limit" }
+            require(children.map { it.name.lowercase(Locale.ROOT) }.distinct().size == children.size) {
+                "Case-ambiguous Mods inventory"
+            }
+            val manifest = children.singleOrNull { it.name.equals("manifest.json", true) }
+            if (manifest != null) {
+                require(manifest.name == "manifest.json" && depth > 0 && !containingMod && manifest.isFile &&
+                    !Files.isSymbolicLink(manifest.toPath()) &&
+                    manifest.length() in 1..262144L) { "Ambiguous or unsafe mod manifest" }
+                found += dir
+            }
+            for (file in children) {
+                if (depth == 0 && reserved(file.name)) continue // Historical transaction workspaces.
+                require(!Files.isSymbolicLink(file.toPath())) { "Linked Mods entry" }
+                if (file.isDirectory) {
+                    if (manifest == null && !containingMod) require(validSegment(file.name)) {
+                        "Unsafe organizational folder name"
+                    }
+                    walk(file, depth + 1, containingMod || manifest != null)
+                } else require(file.isFile) { "Special Mods entry" }
+            }
+        }
+        walk(root, 0, false)
+        return found
+    }
+}

@@ -20,16 +20,7 @@ internal class ModProfileTransaction(private val privateRoot: File, private val 
     private val journal get() = File(privateRoot, "m8-profile-transaction.properties")
     private fun exists(file: File): Boolean = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
-    private fun safe(name: String): File {
-        require(name.isNotBlank() && name != "." && name != ".." &&
-            '/' !in name && '\\' !in name && '\u0000' !in name) { "Invalid profile folder name" }
-        // Reject symlink components, including a replacement of the Mods root.
-        require(PlatformStoragePaths.inspect(modsDir).safe) { "Mods path contains an unsafe symlink" }
-        val child = File(modsDir, name)
-        require(!Files.isSymbolicLink(child.toPath())) { "Mod folder is a symlink" }
-        require(child.canonicalFile.parentFile == modsDir.canonicalFile) { "Mod path escaped Mods" }
-        return child
-    }
+    private fun safe(name: String): File = ModTreePaths.resolve(modsDir, name)
 
     private fun validateNames(moves: List<ProfileFolderMove>) {
         require(moves.isNotEmpty() && moves.size <= 512) { "Invalid profile transaction length" }
@@ -37,7 +28,11 @@ internal class ModProfileTransaction(private val privateRoot: File, private val 
         val targets = moves.map { safe(it.to); it.to }
         require(sources.size == sources.toSet().size && targets.size == targets.toSet().size &&
             sources.toSet().intersect(targets.toSet()).isEmpty() &&
-            moves.none { it.from == it.to }) { "Conflicting profile rename paths" }
+            ModTreePaths.disjoint(sources + targets) &&
+            moves.all { it.from != it.to &&
+                ModTreePaths.toggle(it.from, it.from.substringAfterLast('/').startsWith(".")) == it.to }) {
+            "Conflicting profile rename paths"
+        }
     }
 
     private fun load(): List<ProfileFolderMove>? {
