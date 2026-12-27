@@ -11,7 +11,9 @@ def source(rel:str,root:Path=ROOT)->str:
     return path.read_text(encoding='utf-8')
 
 def check(root:Path=ROOT)->dict:
-    view=source('app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt',root)
+    discover=source('app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt',root)
+    local=source('app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt',root)
+    view=local+'\n'+discover
     main=source('app/src/main/java/com/sdvsync/MainActivity.kt',root)
     r48=source('app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt',root)
     old=source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt',root)
@@ -26,22 +28,23 @@ def check(root:Path=ROOT)->dict:
     assert 'val Background = Color(0xFF101915)' in tokens
     assert main.count('composable("mods")')==1 and main.count('composable("mods_advanced")')==1
     assert main.count('ApprovedModsScreen(')==1 and main.count('ModManagerScreen(')==1
-    assert 'onBrowseMods = { parentNavController.navigate("mods_browse") }' in main
+    assert main.count('ApprovedDiscoverScreen(')==1 and main.count('composable("discover")')==1
+    assert 'onBrowseMods = { navController.navigate("mods_browse") }' in main
     assert 'onOpenRemoteMod = { modId, source ->' in main
-    assert 'parentNavController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")' in main
+    assert 'navController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")' in main
     assert 'onOpenAdvancedMods = { parentNavController.navigate("mods_advanced") }' in main
     assert 'onOpenInstalledMod = { uniqueId ->' in main
     assert 'parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")' in main
     assert 'composable("mods_browse")' in main and 'route = "installed_mod/{uniqueId}"' in main
     assert 'startDestination = "home"' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.mods' in view and 'cinderbox.mods.sections' in view
-    for label in ('Mods','Discover','Installed','Updates','Profiles',
+    for label in ('My Mods','Discover','Installed','Updates','Profiles',
                   'Browse mod catalog','No installed mods found',
                   'Check update metadata','No actionable updates listed',
                   'Manage profiles','Manage local mods'):
         assert label in view,'UX05_APPROVED_COPY_MISSING:'+label
     # UX09D01: exact visible page title, not an arbitrary occurrence of "Mods".
-    assert 'Text("Mods", color = Dark.Ink' in view, 'UX05_MODS_TITLE_MISSING'
+    assert 'Text("My Mods", color = Dark.Ink' in local, 'UX05_MODS_TITLE_MISSING'
     assert 'Text("Manage local mods")' in view, 'UX05_MANAGER_ACTION_MISSING'
     for marker in ('ModManagerViewModel = koinViewModel()',
                    'state.installedMods', 'state.updates', 'state.profiles',
@@ -73,8 +76,8 @@ def check(root:Path=ROOT)->dict:
     assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm
-    assert 'Triple(BottomTab.MODS, "Discover, organize and customize.", "mods")' in r48
-    assert 'rule.onNodeWithText("Discover, organize and customize.").assertExists()' in r48
+    assert 'Triple(BottomTab.MODS, "My Mods", "mods")' in r48
+    assert 'rule.onNodeWithTag("cbmod11.local.title").assertExists()' in r48
     for flag in ('release_enabled','publication_enabled',
                  'automatic_device_install','device_qualification_complete'):
         assert policy[flag] is False,'UX05_RELEASE_SAFETY_CHANGED:'+flag
@@ -82,7 +85,7 @@ def check(root:Path=ROOT)->dict:
     assert 'const val LIVE_UPDATES_ENABLED: Boolean = false' in coordinator
     assert 'const val DEVICE_ACCEPTED: Boolean = false' in coordinator
     return {'result':'UX05_APPROVED_DARK_MODS_SOURCE_PASS',
-            'source_only':True,'four_panes':True,'nexus_discover_ui':True,'real_mod_inventory':True,
+            'source_only':True,'three_local_panes_and_independent_discover':True,'nexus_discover_ui':True,'real_mod_inventory':True,
             'updates_advisory_only':True,'profile_mutations_in_legacy_only':True,
             'automatic_mod_install':False,'release_enabled':False,
             'pixel_parity_verified':False,'physical_device_qualified':False,

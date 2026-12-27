@@ -5,6 +5,9 @@ import ux_05_mods_gate as gate
 
 VIEW='app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt'
 MAIN='app/src/main/java/com/sdvsync/MainActivity.kt'
+LOCAL='app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt'
+
+def combined(): return gate.source(LOCAL)+'\n'+gate.source(VIEW)
 
 class ModsUxContract(unittest.TestCase):
     def test_main_source_and_service_safety(self):
@@ -15,8 +18,8 @@ class ModsUxContract(unittest.TestCase):
         self.assertFalse(result['pixel_parity_verified'])
 
     def test_each_pane_is_present_and_review_routes_are_explicit(self):
-        s=gate.source(VIEW)
-        for pane in ('DISCOVER("Discover")', 'INSTALLED("Installed")',
+        s=combined()
+        for pane in ('fun ApprovedDiscoverScreen(', 'INSTALLED("Installed")',
                      'UPDATES("Updates")', 'PROFILES("Profiles")'):
             self.assertIn(pane,s)
         self.assertIn('onOpenAdvancedMods',s)
@@ -25,7 +28,7 @@ class ModsUxContract(unittest.TestCase):
         self.assertIn('onOpenRemoteMod(mod.modId, mod.sourceId)',s)
 
     def test_ui_cannot_toggle_install_or_apply_profiles(self):
-        s=gate.source(VIEW)
+        s=combined()
         for method in ('toggleMod(', 'installMod(', 'applyProfile(', 'previewSelectedMods(',
                        'deleteRecursively(', 'startDownload(', 'File('):
             with self.subTest(method=method):self.assertNotIn(method,s)
@@ -41,7 +44,7 @@ class ModsUxContract(unittest.TestCase):
         self.assertIn('onOpenRemoteMod = { modId, source ->',s)
 
     def test_discover_real_provider_and_user_actions(self):
-        s=gate.source(VIEW)
+        s=combined()
         for code in ('ModBrowseViewModel = koinViewModel()', 'browseViewModel.search(it)',
                      'browseViewModel.loadCategory(category)', 'browseViewModel::loadMore',
                      'browseViewModel::retry', 'browse.error', 'browse.hasApiKey',
@@ -53,7 +56,7 @@ class ModsUxContract(unittest.TestCase):
             with self.subTest(code=code): self.assertIn(code,s)
 
     def test_missing_nexus_key_is_not_steam_login(self):
-        s=gate.source(VIEW)
+        s=combined()
         self.assertIn('Nexus connection required',s)
         self.assertIn('Steam is not required.',s)
         self.assertNotIn('steamAuthenticator.login',s)

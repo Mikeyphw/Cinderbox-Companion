@@ -171,6 +171,9 @@ class ModFileManager(
         return scanInventory()
     }
 
+    /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
+    @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
+
     private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
         ModTreePaths.manifests(modsDir).map { folder ->
             requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest: ${ModTreePaths.relative(modsDir, folder)}/manifest.json" }

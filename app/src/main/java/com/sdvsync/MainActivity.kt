@@ -87,6 +87,7 @@ import com.sdvsync.ui.screens.ModDetailScreen
 import com.sdvsync.ui.screens.ModManagerScreen
 import com.sdvsync.ui.screens.ModDownloadsScreen
 import com.sdvsync.ui.screens.ApprovedModsScreen
+import com.sdvsync.ui.screens.ApprovedDiscoverScreen
 import com.sdvsync.ui.screens.OperationCenterScreen
 import com.sdvsync.ui.screens.SaveViewerScreen
 import com.sdvsync.ui.screens.SettingsScreen
@@ -558,7 +559,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
         composable("mods_advanced") {
             ModManagerScreen(
                 onBack = { navController.popBackStack() },
-                onBrowseClick = { navController.navigate("mods_browse") },
+                onBrowseClick = { navController.navigate("discover") { launchSingleTop = true } },
                 onModClick = { uniqueId ->
                     navController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                 }
@@ -763,6 +764,24 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             )
         }
 
+        // Discover has its own back-stack entry and never constructs the local manager.
+        composable("discover") {
+            ApprovedDiscoverScreen(
+                onBack = { navController.popBackStack() },
+                onBrowseMods = { navController.navigate("mods_browse") },
+                onOpenRemoteMod = { modId, source ->
+                    navController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")
+                },
+                onOpenExactNexusSelection = { modId, fileId ->
+                    navController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
+                    navController.currentBackStackEntry?.savedStateHandle
+                        ?.set("cbnx01_selected_file_id", fileId)
+                },
+                onOpenQueue = { navController.navigate("download_queue") },
+                onOpenOperationCenter = { navController.navigate("operation_center") }
+            )
+        }
+
         composable("mods_browse") {
             val viewModel: ModBrowseViewModel = koinViewModel()
             ModBrowseScreen(
@@ -910,6 +929,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                     onOpenGame = { navigateToPrimaryTab("game_download") },
                     onOpenSaves = { navigateToPrimaryTab("saves") },
                     onOpenMods = { navigateToPrimaryTab("mods") },
+                    onOpenDiscover = { parentNavController.navigate("discover") { launchSingleTop = true } },
                     onOpenMore = { navigateToPrimaryTab("settings") },
                     onOpenInstallationHealth = {
                         parentNavController.navigate("installation_health")
@@ -944,16 +964,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             // UX-05: approved four-pane Mods overview, no implicit mutation.
             composable("mods") {
                 ApprovedModsScreen(
-                    onBrowseMods = { parentNavController.navigate("mods_browse") },
-                    onOpenRemoteMod = { modId, source ->
-                        parentNavController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")
-                    },
-                    onOpenExactNexusSelection = { modId, fileId ->
-                        parentNavController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
-                        // No file-ID query parameter: preserve all legacy route contracts.
-                        parentNavController.currentBackStackEntry?.savedStateHandle
-                            ?.set("cbnx01_selected_file_id", fileId)
-                    },
+                    onOpenDiscover = { parentNavController.navigate("discover") { launchSingleTop = true } },
                     onOpenInstalledMod = { uniqueId ->
                         parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                     },
