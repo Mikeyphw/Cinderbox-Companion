@@ -23,7 +23,8 @@ data class ModReviewChange(
 data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChange>,
                              val existingDigest: String = "", val replacementMode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                              val category: String = "",
-                             val replacementOverrides: Map<String, ModReplacementMode> = emptyMap()) {
+                             val replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
+                             val manifests: List<com.sdvsync.mods.models.ModManifest> = emptyList()) {
     val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
     fun replacementChoicesComplete(selected: ModReplacementMode?): Boolean =
         !requiresReplacement || selected == replacementMode || changes.filter { it.action != "ADD" }.all {
