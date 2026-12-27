@@ -18,11 +18,13 @@ import com.sdvsync.mods.ModDependencyPlanner
 import com.sdvsync.mods.ModHealthReport
 import com.sdvsync.mods.SmapiLogReport
 import com.sdvsync.mods.ModSelectionPolicy
+import com.sdvsync.mods.OrganizationInventory
+import com.sdvsync.mods.OrganizationRequest
+import com.sdvsync.mods.OrganizationPreview
+import com.sdvsync.mods.OrganizationGameProbe
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.GameSessionObservation
-import com.sdvsync.mods.GameSessionProbe
 import com.sdvsync.mods.GameSessionSafety
-import com.sdvsync.fileaccess.ShizukuFileAccess
 import com.sdvsync.mods.ModBulkPreview
 import com.sdvsync.mods.ModCompatibilityIssue
 import com.sdvsync.mods.ModProfilePreview
@@ -51,6 +53,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class ModOrganizationState(
+    val inventory: OrganizationInventory? = null,
+    val preview: OrganizationPreview? = null,
+    val loading: Boolean = false,
+    val committing: Boolean = false,
+    val recoveryPending: Boolean = false,
+    val observation: GameSessionObservation? = null,
+    val message: String? = null,
+    val error: String? = null
+)
 
 data class ModHealthState(
     val report: ModHealthReport? = null,
@@ -107,6 +120,7 @@ data class ModManagerState(
     val selectedModIds: Set<String> = emptySet(),
     val bulkPreview: ModBulkPreview? = null,
     val isPreparingBulkPreview: Boolean = false,
+    val isApplyingBulkSelection: Boolean = false,
     val isCheckingGameStatus: Boolean = false,
     val gameStatusForBulk: GameSessionObservation? = null,
     val profiles: List<ModProfile> = emptyList(),
@@ -822,7 +836,7 @@ class ModManagerViewModel(
             gameStatusForBulk = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val verified = fileManager.previewBulkWithWitness(selected, enable)
+                val verified = fileManager.previewBulkWithWitness(selected, enable, production = !com.sdvsync.BuildConfig.CBNX_LAB)
                 _state.update { current ->
                     val sameInventory = ModCompatibility.fingerprint(current.installedMods) ==
                         verified.inventoryFingerprint
@@ -834,7 +848,7 @@ class ModManagerViewModel(
             } catch (error: Exception) {
                 AppLogger.e(TAG, "Bulk filesystem review could not be verified", error)
                 _state.update { it.copy(isPreparingBulkPreview = false, bulkPreview = null,
-                    profileMessage = "Bulk preview unavailable; no mod folders were changed") }
+                    profileMessage = "Bulk preview unavailable; no mod folders were changed: ${error.message.orEmpty().take(160)}") }
             }
         }
     }
@@ -845,9 +859,7 @@ class ModManagerViewModel(
         if (opened.filesystemWitness == null || _state.value.isCheckingGameStatus) return
         _state.update { it.copy(isCheckingGameStatus = true, gameStatusForBulk = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val observation = GameSessionSafety.fromProviders(ShizukuFileAccess.queryGameStatus()) {
-                GameSessionProbe().observe()
-            }
+            val observation = OrganizationGameProbe.observe(context)
             _state.update { state ->
                 if (state.bulkPreview !== opened) state.copy(isCheckingGameStatus = false)
                 else state.copy(isCheckingGameStatus = false, gameStatusForBulk = observation)
@@ -856,8 +868,111 @@ class ModManagerViewModel(
     }
 
     fun dismissBulkPreview() {
+        if (_state.value.isApplyingBulkSelection) return
         _state.update { it.copy(bulkPreview = null, isCheckingGameStatus = false,
             gameStatusForBulk = null) }
+    }
+
+    private val organizationAction = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val _organization = MutableStateFlow(ModOrganizationState())
+    val organization: StateFlow<ModOrganizationState> = _organization.asStateFlow()
+    private val organizationGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    fun loadOrganization() {
+        if (organizationAction.get()) return
+        val generation = organizationGeneration.incrementAndGet()
+        _organization.value = ModOrganizationState(loading = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { fileManager.organizationInventory() }
+            val recovery = fileManager.organizationRecoveryPending()
+            _organization.update { if (organizationGeneration.get() == generation) it.copy(
+                loading = false, inventory = result.getOrNull(), recoveryPending = recovery,
+                error = result.exceptionOrNull()?.message?.take(250)) else it }
+        }
+    }
+
+    fun previewOrganization(request: OrganizationRequest) {
+        if (organizationAction.get()) return
+        val generation = organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(loading = true, preview = null, error = null, message = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { fileManager.previewOrganization(request) }
+            val recovery = fileManager.organizationRecoveryPending()
+            _organization.update { if (organizationGeneration.get() == generation) it.copy(
+                loading = false, preview = result.getOrNull(), recoveryPending = recovery,
+                observation = null, error = result.exceptionOrNull()?.message?.take(250)) else it }
+        }
+    }
+
+    fun dismissOrganizationPreview() {
+        if (organizationAction.get()) return
+        organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(preview = null, loading = false, observation = null) }
+    }
+
+    private fun runOrganizationAction(stopped: Boolean, apply: (GameSessionObservation) -> Int) {
+        if (!stopped || !organizationAction.compareAndSet(false, true)) return
+        organizationGeneration.incrementAndGet()
+        _organization.update { it.copy(committing = true, loading = false, error = null, message = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var count: Int? = null
+            var error: String? = null
+            var observation: GameSessionObservation? = null
+            try {
+                val observed = OrganizationGameProbe.observe(context)
+                observation = observed
+                count = apply(observed)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
+            finally {
+                val refreshed = runCatching { fileManager.organizationInventory() }
+                val recovery = fileManager.organizationRecoveryPending()
+                _organization.update { it.copy(preview = null, committing = false,
+                    inventory = refreshed.getOrNull(), recoveryPending = recovery, observation = observation,
+                    message = count?.let { n -> if (n == 0) "Recovery completed" else "Completed $n reviewed folder changes. Undo is available." },
+                    error = error ?: refreshed.exceptionOrNull()?.message?.take(250)) }
+                organizationAction.set(false)
+                if (count != null) loadInstalledMods()
+            }
+        }
+    }
+
+    fun confirmOrganization(approved: OrganizationPreview, stopped: Boolean) {
+        if (_organization.value.preview !== approved) return
+        runOrganizationAction(stopped) { observation ->
+            check(_organization.value.preview === approved) { "Organization review changed" }
+            fileManager.commitOrganization(approved, stopped, observation)
+        }
+    }
+
+    fun recoverOrganization(stopped: Boolean) {
+        if (!_organization.value.recoveryPending) return
+        runOrganizationAction(stopped) { observation ->
+            fileManager.recoverInterruptedOrganization(stopped, observation)
+            0
+        }
+    }
+
+    fun confirmReviewedSelection(approved: ModBulkPreview, stopped: Boolean) {
+        if (!stopped || _state.value.bulkPreview !== approved || !organizationAction.compareAndSet(false, true)) return
+        _state.update { it.copy(isApplyingBulkSelection = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var committed = false
+            try {
+                val observation = OrganizationGameProbe.observe(context)
+                check(_state.value.bulkPreview === approved) { "Bulk review changed" }
+                val count = fileManager.commitReviewedSelection(approved, stopped, observation)
+                committed = true
+                _state.update { it.copy(profileMessage = "Changed $count mod folders. Undo in Organize.") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                _state.update { it.copy(profileMessage = e.message?.take(250) ?: "Bulk action refused") }
+            } finally {
+                _state.update { it.copy(isApplyingBulkSelection = false, bulkPreview = null, gameStatusForBulk = null) }
+                organizationAction.set(false)
+                if (committed) loadInstalledMods()
+            }
+        }
     }
 
     // ── Profiles ─────────────────────────────────────────────────────────

@@ -15,6 +15,7 @@ POLICY = ROOT/'docs/security/M3_RELEASE_POLICY.json'
 def main():
     fm, sel, vm, screen, eng, tests = (p.read_text() for p in
         (FILE_MANAGER, SELECTION, VM, SCREEN, ENGINE, TESTS))
+    screen += SCREEN.with_name('ModOrganizationDialog.kt').read_text()
     assert 'fun previewBulkWithWitness(' in fm
     assert 'bulkTransactions.review(' in fm
     assert 'scanInventory(withSize = false)' in fm and 'manifest.length() in 1..262144L' in (ROOT / 'app/src/main/java/com/sdvsync/mods/ModTreePaths.kt').read_text()
@@ -30,11 +31,15 @@ def main():
     assert 'bulkTransactions.apply(' not in preview_body
     assert 'Production bulk writes remain disabled; cache fixtures only' in fm
     assert 'filesystemWitness: String? = null' in sel
-    assert 'fileManager.previewBulkWithWitness(selected, enable)' in vm
+    assert 'fileManager.previewBulkWithWitness(selected, enable, production = ' in vm
     assert 'isPreparingBulkPreview' in vm and 'Dispatchers.IO' in vm
     assert 'Bulk preview unavailable; no mod folders were changed' in vm
     assert 'preview.filesystemWitness' in screen and 'Live bulk apply is not enabled' in screen
     assert 'viewModel.confirmBulk' not in screen and 'viewModel.applyBulk' not in screen
+    assert 'model.confirmReviewedSelection(' in screen
+    assert 'approved === held.first && approved.productionInventory' in fm
+    assert 'requireProductionOrganization(stopped, observation)' in fm
+    assert 'bulkTransactions.applyOrganization(held.second' in fm
     assert 'fun apply(' in eng and 'internal class ModBulkTransaction' in eng
     cases = re.findall(r'@Test fun (\w+)\(',tests)
     assert len(cases) == 4 and len(set(cases)) == 4, cases

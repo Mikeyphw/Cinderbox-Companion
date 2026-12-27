@@ -206,4 +206,113 @@ class ModBulkTransactionTest {
             assertBytes(bytes, f.bytes("Category/Packs/.alpha"))
         } finally { f.clean() }
     }
+
+    @Test fun organizationMovesDisabledModAndRetainsUndoAcrossRestart() {
+        val f = fixture()
+        try {
+            File(f.mods, "Old").mkdir(); File(f.mods, "New").mkdir()
+            f.folder("Old/.alpha")
+            val bytes = f.bytes("Old/.alpha")
+            val tx = f.manager()
+            val preview = tx.review(listOf(ProfileFolderMove("Old/.alpha", "New/.alpha")),
+                fingerprint, BulkMoveKind.RELOCATE)
+            assertEquals(1, tx.applyOrganization(preview, fingerprint))
+            assertBytes(bytes, f.bytes("New/.alpha"))
+            assertTrue(File(f.mods, "Old").isDirectory)
+            val reopened = f.manager()
+            assertTrue(reopened.hasUndo())
+            assertEquals(1, reopened.applyOrganization(reopened.reviewUndo(fingerprint), fingerprint))
+            assertBytes(bytes, f.bytes("Old/.alpha"))
+            assertFalse(File(f.mods, "New/.alpha").exists())
+        } finally { f.clean() }
+    }
+
+    @Test fun categoryRenamePreservesNestedContentAndEmptyFolders() {
+        val f = fixture()
+        try {
+            File(f.mods, "Old/Empty").mkdirs(); f.folder("Old/alpha")
+            File(f.mods, "Old/notes.txt").writeText("keep")
+            val before = f.bytes("Old/alpha")
+            val tx = f.manager()
+            val preview = tx.review(listOf(ProfileFolderMove("Old", "New")), fingerprint,
+                BulkMoveKind.CATEGORY_RENAME)
+            assertEquals(1, tx.applyOrganization(preview, fingerprint))
+            assertTrue(File(f.mods, "New/Empty").isDirectory)
+            assertEquals("keep", File(f.mods, "New/notes.txt").readText())
+            assertBytes(before, f.bytes("New/alpha"))
+            assertTrue(runCatching { tx.review(listOf(ProfileFolderMove("New", "")),
+                fingerprint, BulkMoveKind.CATEGORY_REMOVE) }.isFailure)
+        } finally { f.clean() }
+    }
+
+    @Test fun createAndRemoveEmptyCategoryHaveReviewedInverse() {
+        val f = fixture()
+        try {
+            val tx = f.manager()
+            val create = tx.review(listOf(ProfileFolderMove("", "Category")), fingerprint,
+                BulkMoveKind.CATEGORY_CREATE)
+            tx.applyOrganization(create, fingerprint)
+            assertTrue(File(f.mods, "Category").isDirectory)
+            tx.applyOrganization(tx.reviewUndo(fingerprint), fingerprint)
+            assertFalse(File(f.mods, "Category").exists())
+            tx.applyOrganization(tx.reviewUndo(fingerprint), fingerprint)
+            assertTrue(File(f.mods, "Category").isDirectory)
+        } finally { f.clean() }
+    }
+
+    @Test fun productionRecoveryRequiresExplicitStoppedGamePath() {
+        val f = fixture()
+        try {
+            File(f.mods, "New").mkdir()
+            f.folder("alpha"); f.folder("beta")
+            val a = f.bytes("alpha"); val b = f.bytes("beta")
+            val tx = f.manager()
+            val preview = tx.review(listOf(ProfileFolderMove("alpha", "New/alpha"),
+                ProfileFolderMove("beta", "New/beta")), fingerprint, BulkMoveKind.RELOCATE)
+            tx.prepare(preview)
+            Files.move(File(f.mods, "alpha").toPath(), File(f.mods, "New/alpha").toPath())
+            val reopened = f.manager()
+            assertFalse(reopened.recover())
+            assertTrue(reopened.hasInterruptedOrganization())
+            assertTrue(reopened.recoverOrganization())
+            assertBytes(a, f.bytes("alpha")); assertBytes(b, f.bytes("beta"))
+            assertFalse(reopened.hasUndo())
+        } finally { f.clean() }
+    }
+
+    @Test fun undoRefusesEditedDestinationAndCategoryCollision() {
+        val f = fixture()
+        try {
+            File(f.mods, "New").mkdir(); f.folder("alpha")
+            val tx = f.manager()
+            val move = tx.review(listOf(ProfileFolderMove("alpha", "New/alpha")), fingerprint,
+                BulkMoveKind.RELOCATE)
+            tx.applyOrganization(move, fingerprint)
+            File(f.mods, "New/alpha/nested/config.json").writeText("changed")
+            assertTrue(runCatching { f.manager().reviewUndo(fingerprint) }.isFailure)
+            assertEquals("changed", File(f.mods, "New/alpha/nested/config.json").readText())
+            assertTrue(runCatching { tx.review(listOf(ProfileFolderMove("", "New")), fingerprint,
+                BulkMoveKind.CATEGORY_CREATE) }.isFailure)
+        } finally { f.clean() }
+    }
+    @Test fun undoCannotDisableProviderNeededByNewConsumer() {
+        fun mod(id: String, dependencies: List<com.sdvsync.mods.models.ModDependency> = emptyList()) =
+            com.sdvsync.mods.models.InstalledMod(
+                com.sdvsync.mods.models.ModManifest(id, "Fixture", "1.0.0", id, "", dependencies = dependencies),
+                id, "", true)
+        val provider = mod("Provider")
+        val consumer = mod("Consumer", listOf(com.sdvsync.mods.models.ModDependency("Provider")))
+        val inverse = listOf(ProfileFolderMove("Provider", ".Provider"))
+        ModOrganization.validateUndo(BulkMoveKind.TOGGLE, inverse, listOf(provider))
+        assertTrue(runCatching { ModOrganization.validateUndo(BulkMoveKind.TOGGLE, inverse,
+            listOf(provider, consumer)) }.isFailure)
+    }
+
+    @Test fun stoppedGameAcknowledgementDoesNotOverrideRunningObservation() {
+        for (observation in GameSessionObservation.values()) {
+            assertFalse(ModOrganization.permitsReviewedWrite(false, observation))
+            assertEquals(observation != GameSessionObservation.RUNNING,
+                ModOrganization.permitsReviewedWrite(true, observation))
+        }
+    }
 }
