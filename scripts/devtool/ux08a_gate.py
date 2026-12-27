@@ -5,6 +5,7 @@ import json
 import cbmod11_gate
 import cbmod12_gate
 import cbmod13_gate
+import cbmod14_gate
 ROOT=Path(__file__).resolve().parents[2]
 def source(relative,root=ROOT):
     f=root/relative
@@ -64,6 +65,7 @@ def check(root=ROOT):
     cbmod11_gate.check(root)
     cbmod12_gate.check(root)
     cbmod13_gate.check(root)
+    cbmod14_gate.check(root)
     return {'result':'UX08A_DEEP_ROUTE_AND_SAFETY_PASS','native_deep_screens':2,
             'historical_routes_retained':True,'permissions_requested_by_navigation':False,
             'physical_device_qualified':False,'pixel_parity_verified':False,
