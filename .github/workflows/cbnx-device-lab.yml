@@ -1,0 +1,71 @@
+name: Cinderbox Device Lab and Main Debug APK
+on:
+  pull_request:
+    paths:
+      - 'app/build.gradle.kts'
+      - 'app/src/cbnxDevice/**'
+      - 'app/src/main/java/com/sdvsync/fileaccess/**'
+      - 'scripts/devtool/cbnx_device_lab_artifact.py'
+      - 'scripts/devtool/test_cbnx_device_lab.py'
+      - 'scripts/devtool/test_m3g_devtool_ci.py'
+      - '.github/workflows/cbnx-device-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-device-lab:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Distinct variant and permission regression checks
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_cbnx_device_lab.py' -v
+      - name: Provision pinned debug signer (same repository only)
+        env:
+          CINDERBOX_DEBUG_KEYSTORE_B64: ${{ secrets.CINDERBOX_DEBUG_KEYSTORE_B64 }}
+          CINDERBOX_DEBUG_STORE_PASSWORD: ${{ secrets.CINDERBOX_DEBUG_STORE_PASSWORD }}
+          CINDERBOX_DEBUG_KEY_PASSWORD: ${{ secrets.CINDERBOX_DEBUG_KEY_PASSWORD }}
+          CINDERBOX_DEBUG_CERT_SHA256: ${{ vars.CINDERBOX_DEBUG_CERT_SHA256 }}
+        run: python3 scripts/devtool/m16_debug_signing.py provision --path "$RUNNER_TEMP/cinderbox-device-lab.p12"
+      - name: Assemble and verify physical device lab APK
+        env:
+          CINDERBOX_DEBUG_STORE_PASSWORD: ${{ secrets.CINDERBOX_DEBUG_STORE_PASSWORD }}
+          CINDERBOX_DEBUG_KEY_PASSWORD: ${{ secrets.CINDERBOX_DEBUG_KEY_PASSWORD }}
+          CINDERBOX_DEBUG_CERT_SHA256: ${{ vars.CINDERBOX_DEBUG_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 :app:assembleCbnxDevice
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+          test -n "$aapt"
+          python3 -B scripts/devtool/cbnx_device_lab_artifact.py \
+            --apk-dir app/build/outputs/apk/cbnxDevice \
+            --output-dir "$RUNNER_TEMP/cinderbox-device-lab" \
+            --source-sha "$EXPECTED_SOURCE" --aapt "$aapt"
+      - name: Upload identity-attested real-device debug APK
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cinderbox-device-lab-apk
+          path: ${{ runner.temp }}/cinderbox-device-lab/
+          if-no-files-found: error
+          retention-days: 14
+  main-debug:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+    secrets: inherit

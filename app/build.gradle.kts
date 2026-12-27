@@ -19,6 +19,7 @@ android {
         versionCode = 14
         versionName = "0.1.1"
         buildConfigField("boolean", "CBNX_LAB", "false")
+        buildConfigField("boolean", "CBNX_DEVICE_LAB", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -73,6 +74,17 @@ android {
             isDebuggable = true
             signingConfig = signingConfigs.getByName("debug")
             buildConfigField("boolean", "CBNX_LAB", "true")
+            matchingFallbacks += listOf("debug")
+        }
+        // Physical device lab: separate app identity, normal file-access capabilities.
+        // Never use this variant for the isolated synthetic/emulator qualification.
+        create("cbnxDevice") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".cbnxdevice"
+            versionNameSuffix = "-device-lab"
+            isDebuggable = true
+            buildConfigField("boolean", "CBNX_LAB", "false")
+            buildConfigField("boolean", "CBNX_DEVICE_LAB", "true")
             matchingFallbacks += listOf("debug")
         }
         release {

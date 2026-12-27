@@ -292,6 +292,13 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             StardewCard {
                 Column(modifier = Modifier.padding(12.dp)) {
+                    if (BuildConfig.CBNX_DEVICE_LAB) {
+                        Text("Device lab — live game files", style = MaterialTheme.typography.titleSmall)
+                        Text("This build can modify the same game, Mods and saves as Cinderbox Companion. Use one app at a time and back up important files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     val currentModeDisplay = strategyDisplayName(state.fileAccessMode)
                     val availableModesDisplay = state.availableModes.map { strategyDisplayName(it) }
                     Text(
