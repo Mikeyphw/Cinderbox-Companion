@@ -113,16 +113,20 @@ fun ModManagerScreen(
     var showSnapshots by remember { mutableStateOf(false) }
     var groupMenuExpanded by remember { mutableStateOf(false) }
 
+    var showHealth by remember { mutableStateOf(false) }
+    if (showHealth) ModHealthDialog(viewModel) { showHealth = false }
+
     var dismissedReview by remember { mutableStateOf<String?>(null) }
     val reviewKey = "${state.pendingJobId}:${state.pendingDigest}"
     LaunchedEffect(state.hasPendingReview) { if (!state.hasPendingReview) dismissedReview = null }
-    if (state.hasPendingReview && dismissedReview != reviewKey) {
+    if (state.hasPendingReview && dismissedReview != reviewKey && !showHealth) {
         ModArchiveReviewDialog(
             state = state, matchesHead = state.pendingReceiptReady,
             onClose = { dismissedReview = reviewKey }, onRefresh = { viewModel.refreshSafetyState() },
             onInstall = { viewModel.confirmPendingReview(state) }, onDiscard = { viewModel.discardPendingReview(state) },
             onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
-            onBatchPolicy = viewModel::chooseBatchPolicy
+            onBatchPolicy = viewModel::chooseBatchPolicy,
+            onHealth = { showHealth = true }
         )
     }
     if (showSnapshots) {
@@ -211,7 +215,8 @@ fun ModManagerScreen(
                 onBackups = { viewModel.refreshSafetyState(); showSnapshots = true },
                 onUpdates = { viewModel.checkForUpdates() },
                 onBrowse = onBrowseClick,
-                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) }
+                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                onHealth = { showHealth = true }
             )
         }
     ) { padding ->

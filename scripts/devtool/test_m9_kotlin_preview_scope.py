@@ -7,11 +7,35 @@ ROOT = Path(__file__).resolve().parents[2]
 class M9PreviewKotlinSourceContract(unittest.TestCase):
     def test_preview_uses_declared_match_collection_not_removed_existing_variable(self):
         source = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModFileManager.kt').read_text(encoding='utf-8')
-        preview = source.split('            val changes = manifests.map { manifestFile ->', 1)[1].split(
+        preview = source.split('            val changes = incomingManifests.map { (manifestFile, manifest) ->', 1)[1].split(
             '            return ModArchivePreview(digest, changes,', 1)[0]
         self.assertIn('val matches = currentMods.filter', preview)
         self.assertIn('require(matches.size <= 1)', preview)
         self.assertIn('check(!target.exists() || matches.isNotEmpty())', preview)
         self.assertNotIn('check(!target.exists() || existing != null)', preview)
+
+    def test_health_is_a_separate_read_only_observation(self):
+        source = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModFileManager.kt').read_text()
+        scan = source.split('fun scanHealth()', 1)[1].split('fun listRetainedSnapshots()', 1)[0]
+        self.assertIn('ModHealth.scan(modsDir, parser::parse)', scan)
+        self.assertNotIn('recover(', scan)
+        health = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModHealth.kt').read_text()
+        for forbidden in ('Files.delete', 'Files.move', 'Files.copy', 'Files.write',
+                          'renameTo(', 'deleteRecursively(', 'mkdirs(', 'recover('):
+            self.assertNotIn(forbidden, health)
+        for guard in ('NOFOLLOW_LINKS', 'MAX_ENTRIES', 'MAX_MANIFEST_BYTES', 'MAX_ISSUES', 'SCAN_LIMIT'):
+            self.assertIn(guard, health)
+        self.assertLess(source.index('val incomingManifests = manifests.map'),
+                        source.index('val currentMods = try { scanInventory'))
+        self.assertIn('currentReview.approvalKey == approvedReviewKey', source)
+
+    def test_diagnostic_entry_points_are_available_without_inventory(self):
+        screens = ROOT / 'app/src/main/java/com/sdvsync/ui/screens'
+        screen = (screens / 'ModManagerScreen.kt').read_text()
+        self.assertLess(screen.index('onHealth = { showHealth = true }'),
+                        screen.index('state.error != null ->'))
+        self.assertIn('onHealth = { healthOpen = true }', (screens / 'ModDownloadsScreen.kt').read_text())
+        self.assertIn('cbmod08.review-health', (screens / 'ModArchiveReviewDialog.kt').read_text())
+        self.assertIn('ActivityResultContracts.OpenDocument()', (screens / 'ModHealthDialog.kt').read_text())
 
 if __name__ == '__main__': unittest.main()

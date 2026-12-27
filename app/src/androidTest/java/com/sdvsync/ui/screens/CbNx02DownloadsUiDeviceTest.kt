@@ -84,15 +84,19 @@ class CbNx02DownloadsUiDeviceTest {
     @Test fun invalidPreviewHasVisibleErrorAndExactDiscardAction() {
         var discarded = 0
         var installed = 0
+        var diagnosed = 0
         rule.setContent { MaterialTheme {
             ModArchiveReviewDialog(
                 state = ModManagerState(hasPendingReview = true, pendingReceiptReady = true,
                     pendingLabel = "Broken archive", pendingReviewError = "Invalid installed manifest: Content/X/manifest.json"),
                 matchesHead = true, onClose = {}, onRefresh = {},
                 onInstall = { installed++ }, onDiscard = { discarded++ },
-                onMode = { _, _ -> }, onCategory = {}, onBatchPolicy = { _, _, _ -> })
+                onMode = { _, _ -> }, onCategory = {}, onBatchPolicy = { _, _, _ -> },
+                onHealth = { diagnosed++ })
         } }
         rule.onNodeWithTag("cbreview.error").assertExists()
+        rule.onNodeWithTag("cbmod08.review-health").assertIsEnabled().performClick()
+        assertEquals(1, diagnosed)
         rule.onNodeWithTag("cbreview.install").assertIsNotEnabled()
         rule.onNodeWithTag("cbreview.discard").assertIsEnabled().performClick()
         assertEquals(0, discarded)

@@ -75,6 +75,8 @@ fun ModDownloadsScreen(
     val reviewHead = remember(revision) { reviewQueue.receipt() }
     val previewMatchesCurrentArchive = reviewState.matchesReceipt(reviewHead)
     var reviewOpen by remember { mutableStateOf(false) }
+    var healthOpen by remember { mutableStateOf(false) }
+    if (healthOpen) ModHealthDialog(reviewModel) { healthOpen = false }
     var inspectingEvidenceJob by remember { mutableStateOf<String?>(null) }
     var evidenceBusy by remember { mutableStateOf(false) }
     var evidenceDetails by remember { mutableStateOf<ModDownloadEvidencePolicy.Details?>(null) }
@@ -183,7 +185,7 @@ fun ModDownloadsScreen(
     }
 
     LaunchedEffect(reviewCount) { if (reviewCount == 0) reviewOpen = false }
-    if (reviewOpen) {
+    if (reviewOpen && !healthOpen) {
         ModArchiveReviewDialog(
             state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,
             onClose = { reviewOpen = false }, onRefresh = { reviewModel.refreshSafetyState() },
@@ -191,7 +193,8 @@ fun ModDownloadsScreen(
             onDiscard = { reviewModel.discardPendingReview(reviewState) },
             onMode = reviewModel::chooseReplacementMode, onCategory = reviewModel::chooseInstallCategory,
             onBatchPolicy = reviewModel::chooseBatchPolicy,
-            onAdvanced = { reviewOpen = false; onReview() }
+            onAdvanced = { reviewOpen = false; onReview() },
+            onHealth = { healthOpen = true }
         )
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
