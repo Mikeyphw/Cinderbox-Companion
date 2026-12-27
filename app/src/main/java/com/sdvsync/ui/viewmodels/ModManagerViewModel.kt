@@ -344,45 +344,63 @@ class ModManagerViewModel(
                     reviewReceipt.modId == reviewedState.pendingModId && reviewReceipt.fileId == reviewedState.pendingFileId) {
                     "Review head changed; reopen it"
                 }
-                pending.withReceipt(reviewReceipt) {
-                if (reviewReceipt.jobId.isNotBlank()) {
-                    val record = ModDownloadJournal(context).list().firstOrNull { it.id == reviewReceipt.jobId }
-                    check(record != null && record.source == reviewReceipt.source &&
-                        record.modId == reviewReceipt.modId && record.fileId == reviewReceipt.fileId &&
-                        record.status in setOf("REVIEW_REQUIRED", "BLOCKED")) {
-                        "Review outcome is uncertain; inspect Mods and operation history first"
-                    }
-                }
-                val archive = requireNotNull(pending.archive()) { "No pending mod" }
-                val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
-                check(!prior.requiresReplacement || reviewedState.pendingReplacement == prior.replacementMode) {
-                    "Choose how to replace the installed mod"
-                }
-                val result = fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
-                when (result) {
-                    is InstallResult.Success -> {
-                        val (source, modId) = pending.source()
-                        if (source != "local") {
-                            result.mods.forEach { mod -> dataStore.setModMetadata(mod.manifest.uniqueID,
-                                com.sdvsync.mods.ModMetadata(installedFrom = "$source:$modId",
-                                    installedAt = System.currentTimeMillis())) }
+                // Keep the exact receipt, filesystem install and durable journal transition
+                // in the synchronous queue lock. DataStore writes suspend, so perform them
+                // only after the committed receipt has been cleared and the lock released.
+                val installedResult = pending.withReceipt(reviewReceipt) {
+                    if (reviewReceipt.jobId.isNotBlank()) {
+                        val record = ModDownloadJournal(context).list().firstOrNull { it.id == reviewReceipt.jobId }
+                        check(record != null && record.source == reviewReceipt.source &&
+                            record.modId == reviewReceipt.modId && record.fileId == reviewReceipt.fileId &&
+                            record.status in setOf("REVIEW_REQUIRED", "BLOCKED")) {
+                            "Review outcome is uncertain; inspect Mods and operation history first"
                         }
-                        val receipt = pending.receipt()
-                        if (receipt.jobId.isNotBlank()) {
-                            check(ModDownloadJournal(context).update(receipt.jobId, "INSTALLED",
+                    }
+                    val archive = requireNotNull(pending.archive()) { "No pending mod" }
+                    val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
+                    check(!prior.requiresReplacement || reviewedState.pendingReplacement == prior.replacementMode) {
+                        "Choose how to replace the installed mod"
+                    }
+                    val result = fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                    if (result is InstallResult.Success) {
+                        if (reviewReceipt.jobId.isNotBlank()) {
+                            check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",
                                 detail = "Approved and installed")) {
                                 "Installed archive requires manual state reconciliation"
                             }
                         }
                         pending.clear()
                         ModReplacementChoices.forget(reviewReceipt.jobId)
+                    }
+                    result
+                }
+                when (installedResult) {
+                    is InstallResult.Success -> {
+                        // The installation is already committed. A metadata write failure
+                        // must not falsely report an installation failure or retry the ZIP.
+                        var metadataSaved = true
+                        if (reviewReceipt.source != "local") {
+                            try {
+                                installedResult.mods.forEach { mod ->
+                                    dataStore.setModMetadata(mod.manifest.uniqueID,
+                                        com.sdvsync.mods.ModMetadata(
+                                            installedFrom = "${reviewReceipt.source}:${reviewReceipt.modId}",
+                                            installedAt = System.currentTimeMillis()))
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (metadataError: Exception) {
+                                metadataSaved = false
+                                AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
+                            }
+                        }
                         _state.update { it.copy(pendingPreview = null, pendingReplacement = null,
-                            importMessage = "Installed: ${result.mods.joinToString { m -> m.manifest.name }}") }
+                            importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
+                                if (metadataSaved) "" else " (source metadata could not be saved)") }
                         loadInstalledMods()
                     }
                     is InstallResult.Error -> _state.update {
-                        it.copy(importMessage = "Installation rejected: ${result.message}") }
-                }
+                        it.copy(importMessage = "Installation rejected: ${installedResult.message}") }
                 }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Reviewed mod installation failed", e)

@@ -14,6 +14,18 @@ class M5SafeOperationsTest(unittest.TestCase):
         self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',m)
         self.assertIn('fun discardPendingReview()',m)
         self.assertNotIn('fileManager.installFromZip(tempFile)',m)
+    def test_review_commit_does_not_suspend_under_queue_lock(self):
+        m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
+        confirm=m.split('fun confirmPendingReview()',1)[1].split('fun discardPendingReview()',1)[0]
+        locked, outside=confirm.split('when (installedResult)',1)
+        self.assertIn('val installedResult = pending.withReceipt(reviewReceipt)',locked)
+        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',locked)
+        self.assertIn('update(reviewReceipt.jobId, "INSTALLED"',locked)
+        self.assertLess(locked.index('update(reviewReceipt.jobId, "INSTALLED"'),locked.index('pending.clear()'))
+        self.assertNotIn('dataStore.setModMetadata',locked)
+        self.assertIn('dataStore.setModMetadata',outside)
+        self.assertIn('reviewReceipt.source',outside)
+        self.assertIn('Install succeeded, metadata update failed',outside)
     def test_remote_download_preserves_review_or_guarded_auto_install(self):
         service=read('app/src/main/java/com/sdvsync/mods/ModDownloadService.kt')
         self.assertIn('ModReviewQueue(filesDir).enqueue(', service)
