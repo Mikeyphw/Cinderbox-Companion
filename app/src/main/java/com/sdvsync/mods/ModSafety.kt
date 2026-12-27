@@ -24,7 +24,8 @@ data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChan
                              val existingDigest: String = "", val replacementMode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                              val category: String = "",
                              val replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
-                             val manifests: List<com.sdvsync.mods.models.ModManifest> = emptyList()) {
+                             val manifests: List<com.sdvsync.mods.models.ModManifest> = emptyList(),
+                             val inventoryWarning: String? = null) {
     val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
     fun replacementChoicesComplete(selected: ModReplacementMode?): Boolean =
         !requiresReplacement || selected == replacementMode || changes.filter { it.action != "ADD" }.all {
@@ -32,7 +33,8 @@ data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChan
         }
     val approvalKey: String get() = sha256 + ":" + existingDigest + ":" + replacementMode.name + ":" + category + ":" + changes.joinToString("|") {
         "${it.uniqueId}:${it.folder}:${it.action}:${it.added}:${it.replaced}:${it.removed}"
-    } + if (replacementOverrides.isEmpty()) "" else replacementOverrides.toSortedMap().entries.joinToString("|", prefix = ":overrides:") {
+    } + (inventoryWarning?.let { ":inventory-warning:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) } ?: "") +
+        if (replacementOverrides.isEmpty()) "" else replacementOverrides.toSortedMap().entries.joinToString("|", prefix = ":overrides:") {
         java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.key.toByteArray(Charsets.UTF_8)) + "=" + it.value.name
     }
 }

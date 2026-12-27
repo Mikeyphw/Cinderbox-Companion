@@ -53,6 +53,10 @@ class ModManifestParser {
         }
     }
 
+    /** Recover an identity from parseable JSON even if required manifest fields are absent. */
+    internal fun readUniqueId(jsonString: String): String? =
+        runCatching { JSONObject(sanitizeJson(jsonString)).getStringCI("UniqueID") }.getOrNull()
+
     /** Strip trailing commas before } and ] — common in SMAPI mod manifests. */
     private fun sanitizeJson(json: String): String = json.replace(Regex(",\\s*([}\\]])"), "$1")
 

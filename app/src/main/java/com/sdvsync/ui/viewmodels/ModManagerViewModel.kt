@@ -629,7 +629,12 @@ class ModManagerViewModel(
                 val destination = category ?: if (same) previous.pendingCategory else ""
                 val zip = pending.archive()
                 val attempt = zip?.let {
-                    runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview -> verifyDependencyFile(receipt, preview) } }
+                    runCatching {
+                        fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview ->
+                            check(receipt.sha256.isBlank() || preview.sha256 == receipt.sha256) { "Archive checksum changed during review; refresh." }
+                            verifyDependencyFile(receipt, preview)
+                        }
+                    }
                 }
                 // Keep a usable clean/root preview if the selected merge or category is unsafe.
                 val fallback = attempt?.isFailure == true && (selected != null || destination.isNotEmpty())
@@ -657,6 +662,7 @@ class ModManagerViewModel(
                         else if (fallback || review == null) reviewProblem(attempt?.exceptionOrNull()) else null,
                     snapshots = runCatching { fileManager.listRetainedSnapshots() }.getOrDefault(it.snapshots)) }
             } catch (e: Exception) {
+                AppLogger.e(TAG, "Unable to prepare archive review", e)
                 _state.update {
                     if (generation == reviewGeneration.get() && !reviewAction.get())
                         it.copy(pendingPreview = null, pendingReplacement = null,

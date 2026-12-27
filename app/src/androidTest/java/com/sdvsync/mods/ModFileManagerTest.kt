@@ -83,7 +83,7 @@ class ModFileManagerTest {
     }
 
     @Test
-    fun healthDiagnosesBrokenInventoryWithoutChangingFilesOrAuthorizingInstall() {
+    fun unrelatedBrokenInventoryDoesNotBlockReviewedInstallation() {
         val broken = root.resolve("Mods/Nested/Broken").apply { mkdirs() }
         val manifest = File(broken, "manifest.json").apply { writeText("not JSON") }
         val ordinary = root.resolve("Mods/Category/Healthy").apply { mkdirs() }
@@ -93,11 +93,53 @@ class ModFileManagerTest {
         assertFalse(result.complete)
         assertTrue(result.entries.any { it.path == "Category/Healthy" })
         assertTrue(result.issues.any { it.code == "INVALID_MANIFEST" && it.path == "Nested/Broken/manifest.json" })
-        val preview = runCatching { manager.previewFromZip(zip) }
-        assertTrue(preview.isFailure)
-        assertTrue(preview.exceptionOrNull()?.message.orEmpty().contains("Installed Mods inventory"))
+        val preview = manager.previewFromZip(zip)
+        assertEquals("ADD", preview.changes.single().action)
+        assertTrue(preview.inventoryWarning.orEmpty().contains("Nested/Broken/manifest.json"))
+        assertFalse(root.resolve("Mods/TestMod").exists())
+        assertTrue(manager.installFromZip(zip, preview.approvalKey) is InstallResult.Success)
         assertEquals("not JSON", manifest.readText())
         assertTrue(File(ordinary, "manifest.json").isFile)
+        assertTrue(root.resolve("Mods/TestMod/manifest.json").isFile)
+        assertTrue(runCatching { manager.listInstalledMods() }.isFailure)
+    }
+
+    @Test
+    fun invalidMatchingIdentityAndOccupiedUnknownFolderCannotBeOverwritten() {
+        val broken = root.resolve("Mods/Other").apply { mkdirs() }
+        val manifest = File(broken, "manifest.json").apply { writeText("""{"UniqueID":"Test.Fixture"}""") }
+        val zip = archive("1.0.0")
+        assertTrue(runCatching { manager.previewFromZip(zip) }.exceptionOrNull()?.message.orEmpty()
+            .contains("Incoming mod identity conflicts"))
+        manifest.writeText("not JSON")
+        val occupied = root.resolve("Mods/TestMod").apply { mkdirs() }
+        File(occupied, "keep").writeText("preserve")
+        assertTrue(runCatching { manager.previewFromZip(zip) }.isFailure)
+        assertEquals("preserve", File(occupied, "keep").readText())
+    }
+
+    @Test
+    fun nestedUnrelatedManifestWarnsButCannotBeDeletedByReplacement() {
+        val parent = root.resolve("Mods/TestMod").apply { mkdirs() }
+        File(parent, "manifest.json").writeText("""{"Name":"Test Mod","Version":"1","UniqueID":"Test.Fixture"}""")
+        val child = File(parent, "Nested").apply { mkdirs() }
+        val nested = File(child, "manifest.json").apply {
+            writeText("""{"Name":"Nested","Version":"1","UniqueID":"Other.Mod"}""")
+        }
+        val zip = archive("2.0.0")
+        assertTrue(runCatching { manager.previewFromZip(zip) }.exceptionOrNull()?.message.orEmpty()
+            .contains("contains an invalid or nested manifest"))
+        assertTrue(nested.isFile)
+    }
+
+    @Test
+    fun changedInventoryWarningInvalidatesCleanApproval() {
+        val zip = archive("1.0.0")
+        val clean = manager.previewFromZip(zip)
+        assertNull(clean.inventoryWarning)
+        val broken = root.resolve("Mods/Broken").apply { mkdirs() }
+        File(broken, "manifest.json").writeText("not JSON")
+        assertTrue(manager.installFromZip(zip, clean.approvalKey) is InstallResult.Error)
         assertFalse(root.resolve("Mods/TestMod").exists())
     }
 

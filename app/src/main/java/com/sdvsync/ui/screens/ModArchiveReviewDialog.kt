@@ -67,7 +67,7 @@ internal fun ModArchiveReviewDialog(
                             Text(if (!matchesHead && state.pendingReceiptReady) "Review changed. Refresh to inspect the current archive."
                                 else state.pendingReviewError ?: "The archive has no safe installation preview.",
                                 color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("cbreview.error"))
-                            Text("Installation is disabled until a valid preview is available.",
+                            Text("The downloaded archive is retained. Fix the reported problem and refresh; discarding is optional.",
                                 style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = onRefresh, modifier = Modifier.testTag("cbreview.retry")) { Text("Refresh review") }
                             if (onHealth != null) TextButton(onClick = onHealth, modifier = Modifier.testTag("cbmod08.review-health")) { Text("Diagnose installed mods") }
@@ -79,6 +79,11 @@ internal fun ModArchiveReviewDialog(
                             if (!busy && state.pendingReviewError != null)
                                 Text(state.pendingReviewError, color = MaterialTheme.colorScheme.error,
                                     style = MaterialTheme.typography.bodySmall)
+                            preview.inventoryWarning?.let { warning ->
+                                Text(warning, color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall)
+                                if (onHealth != null) TextButton(onClick = onHealth) { Text("Diagnose installed mods") }
+                            }
                             ModInstallReviewOptions(state, onMode, onCategory, onBatchPolicy)
                             HorizontalDivider()
                             if (onDependencies != null && preview.manifests.isNotEmpty())
