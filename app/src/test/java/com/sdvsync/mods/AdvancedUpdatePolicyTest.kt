@@ -1,0 +1,67 @@
+package com.sdvsync.mods
+
+import com.sdvsync.mods.models.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class AdvancedUpdatePolicyTest {
+    private fun mod(id: String, version: String = "1.0", deps: List<ModDependency> = emptyList(),
+                    pack: ContentPackFor? = null, enabled: Boolean = true) =
+        InstalledMod(ModManifest(id, "Test", version, id, "", dependencies = deps, contentPackFor = pack),
+            "category/$id", "/mods/category/$id", enabled)
+    private fun file(mod: InstalledMod, target: String = "2.0", fileId: String = "1") =
+        UpdateFileSelection(AdvancedUpdatePolicy.key(mod.manifest.uniqueID), mod.manifest.version,
+            target, mod.folderName, "10", fileId, "Test archive")
+    private fun update(mod: InstalledMod, version: String = "2.0") =
+        ModUpdateInfo(mod.manifest.uniqueID, mod.manifest.version, version, null, "nexus")
+    private fun refuses(action: () -> Unit) {
+        try { action(); fail("Expected refusal") } catch (_: IllegalStateException) {}
+    }
+
+    @Test fun eligibleFiltersPinsDuplicatesStaleAndUnknown() {
+        val a = mod("a"); val b = mod("b"); val c = mod("c"); val d = mod("d")
+        assertEquals(listOf(a), AdvancedUpdatePolicy.eligible(listOf(a,b,c,c,d),
+            listOf(update(a), update(b), update(c), update(d).copy(installedVersion = "0.1")), mapOf("b" to "1.0")))
+        assertTrue(AdvancedUpdatePolicy.eligible(listOf(a), listOf(update(a, "unknown")), emptyMap()).isEmpty())
+    }
+    @Test fun orderKnownProvidersAndContentPacksFirst() {
+        val base = mod("z"); val pack = mod("a", pack = ContentPackFor("z"))
+        assertEquals(listOf("z", "a"), AdvancedUpdatePolicy.order(listOf(base, pack),
+            listOf(file(pack, fileId = "2"), file(base))).map { it.uniqueId })
+    }
+    @Test fun cycleRefused() {
+        val a = mod("a", deps = listOf(ModDependency("b")))
+        val b = mod("b", deps = listOf(ModDependency("a")))
+        refuses { AdvancedUpdatePolicy.order(listOf(a,b), listOf(file(a), file(b, fileId = "2"))) }
+    }
+    @Test fun exactArchiveIdentityAndVersionRequired() {
+        val a = mod("a"); val f = file(a)
+        val incoming = a.manifest.copy(version = "2.0")
+        AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming))
+        refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming.copy(version = "2.0.0"))) }
+        refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming.copy(uniqueID = "b"))) }
+        refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming, mod("b").manifest)) }
+    }
+    @Test fun downgradeCannotBreakReverseDependency() {
+        val base = mod("base", "2.0"); val addon = mod("addon", deps = listOf(ModDependency("base", "2.0")))
+        val f = file(base, "1.0")
+        refuses { AdvancedUpdatePolicy.verify(listOf(base, addon), f, listOf(base.manifest.copy(version = "1.0"))) }
+        AdvancedUpdatePolicy.verify(listOf(base, addon.copy(enabled = false)), f, listOf(base.manifest.copy(version = "1.0")))
+    }
+    @Test fun actualIncomingPrereleaseAndMissingProviderBlock() {
+        val a = mod("a"); val base = mod("base", "2.0-beta")
+        val f = file(a)
+        refuses { AdvancedUpdatePolicy.verify(listOf(a,base), f, listOf(a.manifest.copy(version = "2.0",
+            dependencies = listOf(ModDependency("base", "2.0"))))) }
+        refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(a.manifest.copy(version = "2.0",
+            contentPackFor = ContentPackFor("not-installed")))) }
+    }
+    @Test fun staleSourcePinAndMovedFolderRefused() {
+        val a = mod("a"); val f = file(a)
+        AdvancedUpdatePolicy.validateSource(listOf(a), f, emptyMap())
+        refuses { AdvancedUpdatePolicy.validateSource(listOf(a), f, mapOf("a" to "1.0")) }
+        refuses { AdvancedUpdatePolicy.validateSource(listOf(a.copy(folderName = "other/a")), f, emptyMap()) }
+        refuses { AdvancedUpdatePolicy.validateSource(listOf(mod("a", "1.1")), f, emptyMap()) }
+        assertTrue(AdvancedUpdatePolicy.completed(listOf(mod("a", "2.0")), f))
+    }
+}
