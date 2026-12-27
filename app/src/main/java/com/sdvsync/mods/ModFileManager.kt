@@ -60,7 +60,13 @@ class ModFileManager(
 
     /** A read-only review of all destination changes. ZIP extraction uses existing budgets. */
     @Synchronized fun previewFromZip(zipFile: File, mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
-                                      category: String = ""): ModArchivePreview {
+                                      category: String = "",
+                                      replacementOverrides: Map<String, ModReplacementMode> = emptyMap()): ModArchivePreview {
+        val overrides = replacementOverrides.toSortedMap()
+        require(overrides.size <= 128 && overrides.keys.all {
+            it.isNotBlank() && it == it.lowercase(Locale.ROOT) && it.toByteArray(Charsets.UTF_8).size <= 256 &&
+                it.none { char -> char.isISOControl() }
+        }) { "Invalid per-manifest replacement choices" }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
@@ -99,7 +105,8 @@ class ModFileManager(
                 require(targets.add(relative.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
                 check(!target.exists() || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
                 check(!target.exists() || target.isDirectory) { "Invalid existing mod directory" }
-                if (target.exists() && mode == ModReplacementMode.MERGE_FILES) {
+                val entryMode = overrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode
+                if (target.exists() && entryMode == ModReplacementMode.MERGE_FILES) {
                     batchTransactions.validateMergeShape(target, source)
                 }
                 // Do not follow symbolic links inside the target or inside staging.
@@ -113,13 +120,16 @@ class ModFileManager(
                 }.toSet()
                 val preserved = setOf("config.json")
                 ModReviewChange(manifest.name, manifest.uniqueID, relative,
-                    if (!target.exists()) "ADD" else if (mode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
+                    if (!target.exists()) "ADD" else if (entryMode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
                     (incoming - original).size, ((incoming intersect original) - preserved).size,
-                    if (mode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
+                    if (entryMode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
             }
             require(ModTreePaths.disjoint(changes.map { it.folder })) { "Overlapping destinations" }
+            require(overrides.keys.all { id -> changes.any { it.action != "ADD" && it.uniqueId.lowercase(Locale.ROOT) == id } }) {
+                "Replacement override does not identify an existing mod in the archive"
+            }
             return ModArchivePreview(digest, changes,
-                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory)
+                batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides)
         } finally { temporary.deleteRecursively() }
     }
 
@@ -333,11 +343,12 @@ class ModFileManager(
     /** A multi-mod archive is one durable transaction, never a partially installed subset. */
     @Synchronized fun installFromZip(zipFile: File, approvedReviewKey: String,
                                        mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
-                                       category: String = ""): InstallResult {
+                                       category: String = "",
+                                       replacementOverrides: Map<String, ModReplacementMode> = emptyMap()): InstallResult {
         val tempDir = Files.createTempDirectory(context.cacheDir.toPath(), "m9_extract_").toFile()
         try {
             // The approval includes ZIP bytes, all target actions AND original folder bytes.
-            val currentReview = previewFromZip(zipFile, mode, category)
+            val currentReview = previewFromZip(zipFile, mode, category, replacementOverrides)
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
@@ -369,12 +380,15 @@ class ModFileManager(
                 val newName = if (currentReview.category.isEmpty()) folder else "${currentReview.category}/$folder"
                 val targetName = existing.singleOrNull()?.folderName ?: newName
                 safeFolder(targetName)
-                BatchModEntry(targetName, source, mode)
+                BatchModEntry(targetName, source, currentReview.replacementOverrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode)
             }
             // The second extraction must resolve exactly the same reviewed destinations.
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
                 "Archive destinations changed since review"
             }
+            check(entries.zip(currentReview.changes).all { (entry, change) ->
+                change.action == "ADD" || (change.action == "MERGE") == (entry.mode == ModReplacementMode.MERGE_FILES)
+            }) { "Archive replacement actions changed since review" }
             val count = batchTransactions.install(entries, snapshot = { target ->
                 check(safety.snapshot(target) != null) { "Unable to retain pre-install mod snapshot" }
             }, expectedExistingDigest = currentReview.existingDigest)

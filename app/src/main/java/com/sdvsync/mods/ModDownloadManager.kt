@@ -16,7 +16,7 @@ class ModDownloadManager(private val context: Context) {
     val progress: StateFlow<ModDownloadProgress> = _progress.asStateFlow()
 
     fun startDownload(url: String, modName: String, modId: String, source: String,
-                      fileId: String = "", requestedJobId: String? = null): ModDownloadAdmission {
+                      fileId: String = "", requestedJobId: String? = null, forceReview: Boolean = false): ModDownloadAdmission {
         // Storage preflight precedes journal allocation. A failed preflight leaves no ghost QUEUED row.
         val storageReady = runCatching {
             StoragePreflight.requireWritable(File(CinderboxPaths.MODS_DIR))
@@ -32,7 +32,8 @@ class ModDownloadManager(private val context: Context) {
         if (!admission.accepted) return refused(admission.reason, modName)
         val id = admission.jobId ?: return refused("JOURNAL_UNAVAILABLE", modName)
         return try {
-            ModDownloadService.start(context, url, modName, modId, source, fileId, id)
+            if (forceReview) ModDownloadService.start(context, url, modName, modId, source, fileId, id, forceReview = true)
+            else ModDownloadService.start(context, url, modName, modId, source, fileId, id)
             admission
         } catch (_: Exception) {
             // Do not report success if Android refused to start; this failed attempt stays auditable.

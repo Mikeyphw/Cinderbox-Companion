@@ -23,6 +23,9 @@ import com.sdvsync.mods.ModProfilePreview
 import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.mods.ModReplacementMode
 import com.sdvsync.mods.ModReplacementChoices
+import com.sdvsync.mods.UserscriptInstallPolicyStore
+import com.sdvsync.mods.UserscriptInstallPolicyStore.Edit
+import java.util.Locale
 import com.sdvsync.NxmAdmissionRuntime
 import com.sdvsync.mods.api.NxmRecoveryPolicy
 import com.sdvsync.mods.ModReviewQueue
@@ -67,6 +70,8 @@ data class ModManagerState(
     val pendingJobId: String = "",
     val pendingReplacement: ModReplacementMode? = null,
     val pendingCategory: String = "",
+    val pendingBatchPolicy: UserscriptInstallPolicyStore.Snapshot? = null,
+    val pendingPolicyReady: Boolean = true,
     val isPreparingReview: Boolean = false,
     val hasPendingReview: Boolean = false,
     val isApplyingReview: Boolean = false,
@@ -90,7 +95,7 @@ data class ModManagerState(
     val pendingPortableProfile: PortableProfileReview? = null
 ) {
     val canInstallReviewed: Boolean get() = !isPreparingReview && !isApplyingReview &&
-        pendingPreview?.let { !it.requiresReplacement || pendingReplacement == it.replacementMode } == true
+        pendingPolicyReady && pendingPreview?.replacementChoicesComplete(pendingReplacement) == true
 }
 
 /** The import candidate is metadata only and never implies any mod action. */
@@ -116,6 +121,7 @@ class ModManagerViewModel(
     }
 
     private val pending = ModReviewQueue(context.filesDir)
+    private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val _state = MutableStateFlow(ModManagerState())
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
@@ -260,8 +266,50 @@ class ModManagerViewModel(
 
     fun chooseInstallCategory(category: String) = prepareReview(category = category.trim(), explicit = true)
 
+    fun chooseBatchPolicy(edit: Edit, key: String?, value: String?) =
+        prepareReview(explicit = true, policyEdit = Triple(edit, key, value))
+
+    private fun batchMembership(receipt: ModReviewQueue.Receipt): UserscriptInstallPolicyStore.Membership? =
+        if (receipt.source == "nexus" && receipt.jobId.isNotBlank())
+            batchPolicies.find(receipt.jobId, receipt.modId, receipt.fileId) else null
+
+    private fun prepareBatchReview(receipt: ModReviewQueue.Receipt, member: UserscriptInstallPolicyStore.Membership,
+                                   generation: Long, edit: Triple<Edit, String?, String?>?, expectedRevision: String?) {
+        val stored = batchPolicies.read(member, receipt.sha256)
+        check(edit == null || stored.revision == expectedRevision) { "Batch policy changed; reopen the review" }
+        val proposed = if (edit == null) stored else stored.edit(edit.first, edit.second, edit.third)
+        val selected = proposed.effectiveMode().takeUnless { it == "ASK" }?.let { ModReplacementMode.valueOf(it) }
+        val overrides = proposed.modModes.mapValues { ModReplacementMode.valueOf(it.value) }
+        val destination = proposed.effectiveCategory()
+        val zip = pending.archive()
+        val attempt = zip?.let {
+            runCatching { fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination, overrides) }
+        }
+        val safe = attempt?.getOrNull()?.sha256 == receipt.sha256
+        // A provisional clean/root preview is never installation authority if the policy failed.
+        val preview = if (safe) attempt?.getOrNull()
+            else zip?.let { runCatching { fileManager.previewFromZip(it) }.getOrNull() }
+        if (generation != reviewGeneration.get() || receipt != pending.receipt()) return
+        val policy = if (edit != null && safe) pending.withReceipt(receipt) {
+            check(generation == reviewGeneration.get()) { "Review changed before saving policy" }
+            batchPolicies.commit(proposed)
+        } else stored
+        if (generation != reviewGeneration.get() || receipt != pending.receipt()) return
+        _state.update { it.copy(hasPendingReview = pending.hasPending(),
+            pendingPreview = preview, pendingLabel = receipt.name, pendingModId = receipt.modId,
+            pendingFileId = receipt.fileId, pendingDigest = receipt.sha256, pendingJobId = receipt.jobId,
+            pendingBatchPolicy = policy, pendingPolicyReady = safe,
+            pendingReplacement = selected.takeIf { safe && preview?.requiresReplacement == true },
+            pendingCategory = if (safe) preview?.category.orEmpty() else policy.effectiveCategory(),
+            snapshots = fileManager.listRetainedSnapshots(),
+            importMessage = if (!safe) "Batch policy cannot be applied safely. Choose an explicit override or a valid destination."
+                else if (edit != null) "Batch policy saved. Review the resulting actions before installing."
+                else it.importMessage) }
+    }
+
     private fun prepareReview(mode: ModReplacementMode? = null, category: String? = null,
-                              applyToBatch: Boolean = false, explicit: Boolean = false) {
+                              applyToBatch: Boolean = false, explicit: Boolean = false,
+                              policyEdit: Triple<Edit, String?, String?>? = null) {
         val generation = reviewGeneration.incrementAndGet()
         val previous = _state.value
         _state.update { it.copy(isPreparingReview = true) }
@@ -271,6 +319,20 @@ class ModManagerViewModel(
                 val same = receipt.jobId == previous.pendingJobId && receipt.sha256 == previous.pendingDigest &&
                     receipt.modId == previous.pendingModId && receipt.fileId == previous.pendingFileId
                 check(!explicit || same) { "Review head changed" }
+                val membership = batchMembership(receipt)
+                if (membership != null) {
+                    if (explicit) check(previous.pendingBatchPolicy?.let {
+                        it.membership.batchId == membership.batchId && it.membership.jobId == membership.jobId
+                    } == true) { "Batch review changed" }
+                    val edit = policyEdit ?: when {
+                        mode != null -> Triple(if (applyToBatch) Edit.DEFAULT_MODE else Edit.ARCHIVE_MODE, null, mode.name)
+                        category != null -> Triple(Edit.ARCHIVE_CATEGORY, null, category)
+                        else -> null
+                    }
+                    prepareBatchReview(receipt, membership, generation, edit, previous.pendingBatchPolicy?.revision)
+                    return@launch
+                }
+                check(policyEdit == null && (!explicit || previous.pendingBatchPolicy == null)) { "Batch membership changed" }
                 val selected = mode ?: (if (same) previous.pendingReplacement else null)
                     ?: ModReplacementChoices.mode(receipt.jobId)
                 val destination = category ?: if (same) previous.pendingCategory else ""
@@ -298,12 +360,14 @@ class ModManagerViewModel(
                     pendingDigest = receipt.sha256, pendingJobId = receipt.jobId,
                     pendingReplacement = selected.takeIf { !fallback && review?.requiresReplacement == true },
                     pendingCategory = review?.category.orEmpty(),
+                    pendingBatchPolicy = null, pendingPolicyReady = !fallback,
                     snapshots = fileManager.listRetainedSnapshots(),
                     importMessage = if (fallback) "Requested replacement or category is unsafe. Review another choice."
                         else it.importMessage) }
             } catch (_: Exception) {
                 if (generation == reviewGeneration.get()) _state.update {
                     it.copy(pendingPreview = null, pendingReplacement = null,
+                        pendingBatchPolicy = null, pendingPolicyReady = false,
                         importMessage = "Review changed or is unavailable; reopen it.")
                 }
             } finally {
@@ -358,10 +422,28 @@ class ModManagerViewModel(
                     }
                     val archive = requireNotNull(pending.archive()) { "No pending mod" }
                     val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
-                    check(!prior.requiresReplacement || reviewedState.pendingReplacement == prior.replacementMode) {
-                        "Choose how to replace the installed mod"
+                    check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
+                        "Choose how to replace every installed mod and review the destination"
                     }
-                    val result = fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                    val member = batchMembership(reviewReceipt)
+                    val approvedPolicy = reviewedState.pendingBatchPolicy
+                    if (member != null) {
+                        val currentPolicy = batchPolicies.read(member, reviewReceipt.sha256)
+                        check(approvedPolicy != null && approvedPolicy.membership.batchId == member.batchId &&
+                            approvedPolicy.membership.jobId == member.jobId && approvedPolicy.digest == reviewReceipt.sha256 &&
+                            approvedPolicy.revision == currentPolicy.revision) {
+                            "Batch policy changed; reopen the archive review"
+                        }
+                        val effective = currentPolicy.effectiveMode().takeUnless { it == "ASK" }?.let { ModReplacementMode.valueOf(it) }
+                        check(prior.replacementMode == (effective ?: ModReplacementMode.CLEAN_REPLACE) &&
+                            prior.category == currentPolicy.effectiveCategory() &&
+                            prior.replacementOverrides == currentPolicy.modModes.mapValues { ModReplacementMode.valueOf(it.value) }) {
+                            "Archive review does not match the batch policy"
+                        }
+                    } else check(approvedPolicy == null && prior.replacementOverrides.isEmpty()) { "Batch membership changed" }
+                    val result = if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
+                        prior.replacementMode, prior.category, prior.replacementOverrides)
+                    else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
                     if (result is InstallResult.Success) {
                         if (reviewReceipt.jobId.isNotBlank()) {
                             check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",

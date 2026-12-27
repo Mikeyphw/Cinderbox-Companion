@@ -122,7 +122,7 @@ fun ModManagerScreen(
                 if (state.pendingFileId.isNotBlank()) Text("Exact Nexus file: ${state.pendingFileId}")
                 if (state.pendingDigest.isNotBlank()) Text("Archive SHA-256: ${state.pendingDigest}",
                     style = MaterialTheme.typography.bodySmall)
-                ModInstallReviewOptions(state, viewModel::chooseReplacementMode, viewModel::chooseInstallCategory)
+                ModInstallReviewOptions(state, viewModel::chooseReplacementMode, viewModel::chooseInstallCategory, viewModel::chooseBatchPolicy)
                 state.pendingPreview?.changes?.forEach { c ->
                     Spacer(Modifier.height(8.dp))
                     Text("${c.action}: ${c.modName} → ${c.folder}")

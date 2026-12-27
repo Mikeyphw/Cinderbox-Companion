@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import com.sdvsync.NxmAdmissionRuntime
 import com.sdvsync.BuildConfig
 import com.sdvsync.mods.ModDownloadJournal
+import com.sdvsync.mods.UserscriptNativeAdmission
+import com.sdvsync.mods.UserscriptProbe
+import com.sdvsync.mods.api.NexusModSource
 import com.sdvsync.mods.ModDownloadManager
 import com.sdvsync.mods.ModDownloadPreferences
 import com.sdvsync.mods.ModDownloadRecord
@@ -145,6 +148,7 @@ fun ModDownloadsScreen(
     var filter by remember { mutableStateOf("All") }
     var showUpdates by remember { mutableStateOf(false) }
     var preferenceError by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf(false) }
 
     val attention = records.count { it.status in setOf("REVIEW_REQUIRED", "BLOCKED", "FAILED", "INTERRUPTED", "VERIFY_REQUIRED") }
     val pausedCount = records.count { it.status == "PAUSED" }
@@ -201,7 +205,7 @@ fun ModDownloadsScreen(
                         Text("This archive has no valid install preview. Installation is disabled; you may discard it.",
                             color = MaterialTheme.colorScheme.error)
                     } else {
-                        ModInstallReviewOptions(reviewState, reviewModel::chooseReplacementMode, reviewModel::chooseInstallCategory)
+                        ModInstallReviewOptions(reviewState, reviewModel::chooseReplacementMode, reviewModel::chooseInstallCategory, reviewModel::chooseBatchPolicy)
                         Text("Changes to review before installation:")
                         preview.changes.take(15).forEach { c ->
                             Text("${c.action}: ${c.modName} → ${c.folder}",
@@ -242,6 +246,29 @@ fun ModDownloadsScreen(
         Text("$current active · $pausedCount paused · $attention need attention · $reviewCount awaiting review",
             style = MaterialTheme.typography.bodyMedium, color = Dark.Muted)
         if (!BuildConfig.CBNX_LAB) {
+            var batchOpen by remember { mutableStateOf(false) }
+            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().testTag("cbusf07.dashboard")) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { batchOpen = !batchOpen }) {
+                        Text(if (batchOpen) "Hide batch dashboard" else "Open batch dashboard")
+                    }
+                    if (batchOpen) {
+                        val nexus = koinInject<NexusModSource>()
+                        val adapter = remember(context, nexus, manager) {
+                            UserscriptNativeAdmission(context.applicationContext, nexus, manager)
+                        }
+                        val probe = UserscriptProbe.INSTANCE
+                        var windowOpen by remember { mutableStateOf(probe.snapshot().downloadsEnabled) }
+                        LaunchedEffect(probe) {
+                            while (true) { windowOpen = probe.snapshot().downloadsEnabled; delay(1500) }
+                        }
+                        UserscriptBatchControls(probe, File(context.filesDir, "userscript-batches-v1"),
+                            File(context.filesDir, "userscript-batch-runs-v1"), adapter, windowOpen,
+                            onReview = showReview, onOperations = onOpenOperations)
+                    }
+                }
+            }
             val admission by NxmAdmissionRuntime.state.collectAsState()
             val recovery by NxmAdmissionRuntime.recoveryState.collectAsState()
             var detailsOpen by remember { mutableStateOf(false) }
@@ -416,7 +443,8 @@ fun ModDownloadsScreen(
                 })
         }
         if (records.any { it.status in setOf("INSTALLED", "COMPLETED", "CANCELLED", "FAILED", "DISCARDED") }) {
-            OutlinedButton(onClick = { journal.clearHistory() }, modifier = Modifier.fillMaxWidth()) {
+            if (historyError) Text("History retained: could not preserve exact batch outcome evidence.", color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { historyError = runCatching { journal.clearHistory() }.isFailure }, modifier = Modifier.fillMaxWidth()) {
                 Text("Clear finished history")
             }
         }

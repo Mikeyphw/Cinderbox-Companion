@@ -58,9 +58,9 @@ internal class NxmRecoveryLedger(context: Context, private val state: MutableSta
         }
     }
 
-    @Synchronized fun begin(modId: String, fileId: String): Boolean {
+    @Synchronized fun begin(modId: String, fileId: String, requestedId: String? = null): Boolean {
         if (!available) return false
-        val row = Row(UUID.randomUUID().toString(), modId, fileId, Phase.WAITING)
+        val row = Row(requestedId ?: UUID.randomUUID().toString(), modId, fileId, Phase.WAITING)
         val next = NxmRecoveryPolicy.begin(rows, row) ?: return false
         return persist(next)
     }

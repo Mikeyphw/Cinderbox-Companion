@@ -22,10 +22,17 @@ data class ModReviewChange(
 
 data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChange>,
                              val existingDigest: String = "", val replacementMode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
-                             val category: String = "") {
+                             val category: String = "",
+                             val replacementOverrides: Map<String, ModReplacementMode> = emptyMap()) {
     val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
+    fun replacementChoicesComplete(selected: ModReplacementMode?): Boolean =
+        !requiresReplacement || selected == replacementMode || changes.filter { it.action != "ADD" }.all {
+            replacementOverrides.containsKey(it.uniqueId.lowercase(java.util.Locale.ROOT))
+        }
     val approvalKey: String get() = sha256 + ":" + existingDigest + ":" + replacementMode.name + ":" + category + ":" + changes.joinToString("|") {
         "${it.uniqueId}:${it.folder}:${it.action}:${it.added}:${it.replaced}:${it.removed}"
+    } + if (replacementOverrides.isEmpty()) "" else replacementOverrides.toSortedMap().entries.joinToString("|", prefix = ":overrides:") {
+        java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.key.toByteArray(Charsets.UTF_8)) + "=" + it.value.name
     }
 }
 
