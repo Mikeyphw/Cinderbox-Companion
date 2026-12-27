@@ -54,9 +54,19 @@ class DevtoolActionsContract(unittest.TestCase):
         self.assertIn('m3_build_evidence.py generate', self.workflow)
         self.assertIn("'test_m3g_*.py'", self.workflow)
         self.assertIn('GITHUB_SHA', self.workflow)
-        pr = (ROOT / '.github/workflows/build.yml').read_text()
-        self.assertIn("'test_m3g_*.py'", pr)
-        self.assertIn('pull_request:', pr)
+        legacy = (ROOT / '.github/workflows/build.yml').read_text()
+        self.assertIn("'test_m3g_*.py'", legacy)
+        # Heavy CI is now centrally dispatched on master, not on every PR.
+        self.assertIn('workflow_call:', legacy)
+        self.assertIn('workflow_dispatch:', legacy)
+        self.assertNotIn('pull_request:', legacy)
+        router = (ROOT / '.github/workflows/cinderbox-full-gate.yml').read_text()
+        policy = (ROOT / 'scripts/ci/cinderbox_ci_policy.py').read_text()
+        targeted = (ROOT / '.github/workflows/cinderbox-targeted.yml').read_text()
+        self.assertIn('gate-dispatch', router)
+        self.assertIn("'build.yml': {'build'}", policy)
+        self.assertIn("api('POST', f'actions/workflows/{file}/dispatches', {'ref': 'master'})", policy)
+        self.assertIn('pull_request:', targeted)
 
     def test_no_auto_install_or_release_signing(self):
         self.assertNotIn('adb install', self.script)

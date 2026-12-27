@@ -82,23 +82,39 @@ fun main(args:Array<String>) {
 }
 ''')
             jar=root/'smoke.jar'
-            # Compile the real R43-B3 recovery dependencies. The only test stub
-            # replaces CinderboxLayout's Android-dependent isInstalled() method;
-            # production CinderboxPaths, admission and SHA-256 integrity are real.
+            # Compile real recovery, path boundary, admission and byte-integrity code.
+            # Supply only the unavailable Android context/build configuration and
+            # the pre-existing layout probe as host stubs; never fake recovery.
             layout_stub = root / 'CinderboxLayoutStub.kt'
             layout_stub.write_text(
                 'package com.sdvsync.cinderbox\n'
                 'class CinderboxLayout { fun isInstalled(): Boolean = false }\n'
             )
+            context_stub = root / 'AndroidContextStub.kt'
+            context_stub.write_text(
+                'package android.content\n'
+                'class Context {\n'
+                '  val packageName: String get() = error("Android context unavailable in host test")\n'
+                '  val dataDir: java.io.File get() = error("Android data unavailable in host test")\n'
+                '  val filesDir: java.io.File get() = error("Android files unavailable in host test")\n'
+                '}\n'
+            )
+            build_config = root / 'BuildConfigStub.kt'
+            build_config.write_text(
+                'package com.sdvsync\n'
+                'object BuildConfig { const val CBNX_LAB = false; const val APPLICATION_ID = "com.sdvsync" }\n'
+            )
             dependencies = (
                 'app/src/main/java/com/sdvsync/local/PlatformStoragePaths.kt',
                 'app/src/main/java/com/sdvsync/cinderbox/CinderboxPaths.kt',
+                'app/src/main/java/com/sdvsync/cinderbox/CinderboxLabBoundary.kt',
                 'app/src/main/java/com/sdvsync/download/GameFileIntegrity.kt',
                 'app/src/main/java/com/sdvsync/download/R43BUpdateAdmission.kt',
             )
             build = subprocess.run(
                 ['kotlinc', *(str(ROOT / p) for p in dependencies),
-                 str(REC), str(layout_stub), str(harness), '-d', str(jar)],
+                 str(REC), str(layout_stub), str(context_stub), str(build_config),
+                 str(harness), '-d', str(jar)],
                 capture_output=True, text=True, timeout=60
             )
             self.assertEqual(0,build.returncode,build.stderr)

@@ -32,6 +32,31 @@ class M13QualificationTests(unittest.TestCase):
         self.assertFalse(result['publication_allowed'])
         self.assertEqual('NOT_RUN', result['instrumentation'])
 
+    def test_routed_manual_ci_is_recognized_without_qualifying_release(self):
+        fixture = run()
+        fixture['event'] = 'workflow_dispatch'
+        result = qual.assess_ci(fixture, jobs(), 'a'*40)
+        self.assertEqual('PASS_GITHUB_REST_OBSERVATION', result['ci_run'])
+        self.assertFalse(result['release_qualified'])
+        fixture['event'] = 'schedule'
+        with self.assertRaises(qual.GateError):
+            qual.assess_ci(fixture, jobs(), 'a'*40)
+
+    def test_router_contract_is_fail_closed(self):
+        legacy = (ROOT / '.github/workflows/build.yml').read_text()
+        router = (ROOT / '.github/workflows/cinderbox-full-gate.yml').read_text()
+        policy = (ROOT / 'scripts/ci/cinderbox_ci_policy.py').read_text()
+        targeted = (ROOT / '.github/workflows/cinderbox-targeted.yml').read_text()
+        qual.audit_ci_routing(legacy, router, policy, targeted)
+        for inputs in (
+            (legacy.replace('  workflow_dispatch:', '  schedule:'), router, policy, targeted),
+            (legacy, router.replace('gate-dispatch', 'disabled'), policy, targeted),
+            (legacy, router, policy.replace("'build.yml': {'build'}", "'other.yml': {'build'}"), targeted),
+            (legacy, router, policy, targeted.replace('  pull_request:', '  schedule:')),
+        ):
+            with self.assertRaises(qual.GateError):
+                qual.audit_ci_routing(*inputs)
+
     def test_pending_ci_is_not_success(self):
         fixture=run(); fixture['status']='in_progress'; fixture['conclusion']=None
         with self.assertRaises(qual.GateError):qual.assess_ci(fixture,jobs(),'a'*40)
