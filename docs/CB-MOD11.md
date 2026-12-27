@@ -1,0 +1,11 @@
+# CB-MOD11 — My Mods / Discover separation
+
+Predecessor: CB-MOD10 `5b56f0c94ed8263fb1deb5a6cb0e2fde2d0dc2bd`.
+
+The five existing bottom tab route keys remain unchanged. `mods` now opens My Mods (Installed by default, cached Updates, Profiles). Search, sort, refresh, local detail and Manage local mods remain independent of Nexus credentials and network availability. Local update metadata comes from the existing on-device cache; a provider update check runs only after an explicit user action. Existing archive review, organization, snapshots, dependency health and production-safe operations remain in the advanced local manager. Local inventory errors and cache errors are separate.
+
+Discover is its own `discover` route opened directly from Home or the explicit My Mods/advanced manager shortcut. It exclusively owns the Nexus browsing ViewModel, search, filters, bookmarks, pagination, pictures, exact mod/file IDs and credential configuration. Returning from credential configuration checks whether a key was added/removed. The existing `mods_browse` route remains available for configuration and legacy catalog callers. Provider browsing does not construct the local manager. Its optional installed badges use a bounded read-only manifest observation and existing metadata, without migration, recovery, or write permission changes; failure does not cancel provider results. Saved metadata remains available without a key. No Nexus request is sent by local inventory load, refresh, or download review initialization.
+
+Both destinations link to the existing Downloads queue, operation center and reviewed native exact-file handoff. No new download, install, update, or authorization shortcut triggers automatically; NXM and userscript admission are unchanged. Home's installed-mods shortcut still opens My Mods; the Explore/Discover shortcuts open Discover directly. No extra sixth bottom tab is added, keeping the phone navigation stable and compact.
+
+Qualification: source boundary and negative tests, adapted UX05/08A contracts, existing CB-NX and M25 source gates; real activity navigation assertions and cache-only catalog scan fixture authored. Hosted Android compile, JVM, emulator instrumentation and physical acceptance remain distinct from source-only checks.

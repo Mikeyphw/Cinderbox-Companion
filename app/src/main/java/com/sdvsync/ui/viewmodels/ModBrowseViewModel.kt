@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,7 @@ data class ModBrowseState(
     val totalResults: Int = 0,
     val mods: List<RemoteMod> = emptyList(),
     val installedSourceIds: Set<String> = emptySet(),
+    val installedStatusUnavailable: Boolean = false,
     val isLoading: Boolean = false,
     val page: Int = 0,
     val hasMore: Boolean = false,
@@ -107,6 +109,7 @@ class ModBrowseViewModel(
 
     private var browseJob: Job? = null
     private val requestGate = BrowseRequestGate()
+    private var initialized = false
 
     init {
         viewModelScope.launch {
@@ -116,23 +119,44 @@ class ModBrowseViewModel(
             _state.update { it.copy(filters = saved) }
             checkApiKey()
         }
-        loadInstalledSourceIds()
     }
 
     private fun checkApiKey() {
-        val hasApiKey = !dataStore.getNexusApiKey().isNullOrBlank()
-        _state.value = _state.value.copy(hasApiKey = hasApiKey)
+        initialized = true
+        refreshCatalogAccess()
+    }
+
+    /** The legacy configuration screen is a different route. Recheck its saved key on return. */
+    fun refreshCatalogAccess() {
+        if (!initialized) return
+        val hasApiKey = runCatching { !dataStore.getNexusApiKey().isNullOrBlank() }.getOrDefault(false)
+        val current = _state.value
+        if (current.hasApiKey == hasApiKey) return
+        _state.update { it.copy(hasApiKey = hasApiKey) }
         if (hasApiKey) {
-            requestCatalog("", _state.value.filters, _state.value.category, debounce = false)
+            requestCatalog(current.searchQuery, current.filters, current.category, debounce = false)
+        } else {
+            beginBrowseRequest()
+            _state.update { it.copy(mods = emptyList(), totalResults = 0, page = 0, hasMore = false,
+                isLoading = false, isLoadingMore = false, error = null, loadMoreError = null) }
         }
     }
 
-    private fun loadInstalledSourceIds() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val installedMods = fileManager.listInstalledMods()
-            val metadata = dataStore.getAllModMetadata()
-            _state.update {
-                it.copy(installedSourceIds = collectInstalledSourceIds(installedMods, metadata))
+    private var installedBadgeJob: Job? = null
+
+    /** Optional local enrichment. Broken or inaccessible Mods cannot stop browsing. */
+    fun refreshInstalledSourceIds() {
+        installedBadgeJob?.cancel()
+        installedBadgeJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val installedMods = fileManager.observeInstalledModsForCatalog()
+                val metadata = dataStore.getAllModMetadata()
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                _state.update { it.copy(installedSourceIds = collectInstalledSourceIds(installedMods, metadata),
+                    installedStatusUnavailable = false) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                _state.update { it.copy(installedSourceIds = emptySet(), installedStatusUnavailable = true) }
             }
         }
     }
@@ -243,11 +267,11 @@ class ModBrowseViewModel(
         _state.value = _state.value.copy(
             category = category, filters = filters, searchQuery = query,
             mods = emptyList(), totalResults = 0,
-            isLoading = !needsMore, page = 0, hasMore = false,
+            isLoading = !needsMore && _state.value.hasApiKey, page = 0, hasMore = false,
             isLoadingMore = false, loadMoreError = null,
             searchNeedsMoreCharacters = needsMore, error = null
         )
-        if (needsMore) return
+        if (needsMore || !_state.value.hasApiKey) return
         browseJob = viewModelScope.launch {
             if (debounce && normalized.isNotEmpty()) delay(300)
             try {

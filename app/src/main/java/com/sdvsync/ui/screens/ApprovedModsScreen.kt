@@ -67,22 +67,13 @@ import com.sdvsync.ui.components.CinderboxBrandTopBar
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.BrowseCategory
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
-import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import com.sdvsync.ui.viewmodels.NexusErrorAction
 import com.sdvsync.ui.viewmodels.remoteModSourceIdentifier
 import org.json.JSONArray
 import org.json.JSONObject
 import org.koin.androidx.compose.koinViewModel
 
-/**
- * UX-05: real, native, single-dark Mods experience. Discover is powered by the
- * existing Nexus browse provider; no fake listings, permissions, or Steam login.
- * Local metadata-only bookmarks never modify mod folders. Actual installation,
- * bulk changes, and profile application remain in the existing reviewed flows.
- */
-private enum class ModsPane(val label: String) {
-    DISCOVER("Discover"), INSTALLED("Installed"), UPDATES("Updates"), PROFILES("Profiles")
-}
+/** Discover owns remote catalog and bookmark state; local management is a separate destination. */
 private enum class DiscoverFilter(val label: String) {
     ALL("All"), INSTALLED("Installed"), SAVED("Saved")
 }
@@ -151,26 +142,22 @@ private fun savedCardsJson(cards: Collection<ModCardData>): String = JSONArray()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ApprovedModsScreen(
+fun ApprovedDiscoverScreen(
+    onBack: () -> Unit,
     onBrowseMods: () -> Unit,
     onOpenRemoteMod: (String, String) -> Unit,
-    onOpenInstalledMod: (String) -> Unit,
-    onOpenAdvancedMods: () -> Unit,
     onOpenQueue: () -> Unit = {},
-    onOpenProfileDetail: (String) -> Unit = {},
-    viewModel: ModManagerViewModel = koinViewModel(),
     browseViewModel: ModBrowseViewModel = koinViewModel(),
     onOpenOperationCenter: () -> Unit = {},
     onOpenExactNexusSelection: (String, String) -> Unit = { _, _ -> }
 ) {
-    val state by viewModel.state.collectAsState()
     val browse by browseViewModel.state.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(browseViewModel) {
+        browseViewModel.refreshCatalogAccess()
+        browseViewModel.refreshInstalledSourceIds()
+        onPauseOrDispose {}
+    }
     val ctx = LocalContext.current
-    val journalRevision by ModDownloadJournal.revision.collectAsState()
-    val downloadRecords = remember(journalRevision) { ModDownloadJournal(ctx).list() }
-    val reviewCount = remember(journalRevision) { ModReviewQueue(ctx.filesDir).pendingCount() }
-    val activeTransfers = downloadRecords.count { it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING", "INSTALLING") }
-    val attentionTransfers = downloadRecords.count { it.status in setOf("REVIEW_REQUIRED", "BLOCKED", "FAILED") }
     // Persist only public provider/mod identifiers, never account data or API keys.
     val bookmarks = androidx.compose.runtime.remember(ctx) {
         ctx.getSharedPreferences("ux05_mod_bookmarks", Context.MODE_PRIVATE)
@@ -183,7 +170,7 @@ fun ApprovedModsScreen(
         onPauseOrDispose {}
     }
     val savedIds = savedCards.keys
-    // Always available from Mods: no catalogue search or numeric-result guessing.
+    // Exact-file lookup belongs to Discover, independent of catalog results.
     var idLookupOpen by rememberSaveable { mutableStateOf(false) }
     var idLookupMod by rememberSaveable { mutableStateOf("") }
     var idLookupFile by rememberSaveable { mutableStateOf("") }
@@ -225,13 +212,11 @@ fun ApprovedModsScreen(
             }
         }
     }
-    var pane by rememberSaveable { mutableStateOf(ModsPane.DISCOVER) }
     var filter by rememberSaveable { mutableStateOf(DiscoverFilter.ALL) }
     var gridMode by rememberSaveable { mutableStateOf(true) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     // Source-bound local bookmark identity only; no remote mod route when offline.
     var offlineSavedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var installedOrder by rememberSaveable { mutableStateOf(0) }
     val bookmarkToggle: (ModCardData) -> Unit = { mod ->
         val next = if (mod.id in savedIds) savedCards - mod.id
                    else (savedCards + (mod.id to mod)).entries.toList().takeLast(256)
@@ -373,63 +358,25 @@ fun ApprovedModsScreen(
             DiscoverFilter.SAVED -> mod.id in savedIds
         }
     }
-    val installedMods = when (installedOrder) {
-        1 -> state.installedMods.sortedBy { it.manifest.author.lowercase(java.util.Locale.ROOT) }
-        2 -> state.installedMods.sortedBy { if (it.enabled) 0 else 1 }
-        else -> state.installedMods.sortedBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
-    }
-
     // Retain LazyListState (including its Saver) while returning from mod details.
     val discoverScroll = rememberLazyListState()
     LazyColumn(
         state = discoverScroll,
         modifier = Modifier.fillMaxSize().background(Dark.Background)
-            .testTag("cinderbox.screen.mods"),
+            .testTag("cinderbox.screen.discover"),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = 18.dp, end = 18.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item { CinderboxBrandTopBar(subtitle = "NEXUS MODS", onOpenOperationCenter = onOpenOperationCenter) }
         item {
-            CinderboxBrandTopBar(
-                subtitle = "YOUR MOD LIBRARY",
-                onOpenOperationCenter = onOpenOperationCenter
-            )
-        }
-        item {
-            Column {
-                Text("MAKE IT YOUR VALLEY", color = Dark.Muted,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp))
-                Spacer(Modifier.height(5.dp))
-                Text("Mods", color = Dark.Ink,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Bold, fontSize = 25.sp),
-                    modifier = Modifier.semantics { heading() })
-                Text("Discover, organize and customize.",
-                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onOpenQueue,
-                    modifier = Modifier.testTag("cinderbox.mods.download-queue")
-                        .semantics { contentDescription = "Open mod download queue" }) {
-                    Text("Download queue", color = Dark.Forest)
-                }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Discover", color = Dark.Ink, style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f).semantics { heading() })
+                TextButton(onClick = onBack, modifier = Modifier.testTag("cbmod11.discover.back")) { Text("Back") }
             }
         }
-        item {
-            if (reviewCount > 0 || activeTransfers > 0 || attentionTransfers > 0) {
-                Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text("Download activity", style = MaterialTheme.typography.titleSmall,
-                            color = Dark.Ink)
-                        Text("$activeTransfers active · $reviewCount awaiting review · $attentionTransfers need attention",
-                            color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = onOpenQueue, modifier = Modifier.fillMaxWidth()
-                            .testTag("cbnx02.mods.download-activity")) { Text("Open downloads") }
-                    }
-                }
-            }
-        }
-        item { ModsPaneSelector(pane) { pane = it } }
+        item { ModQueueActivity(onOpenQueue) }
         // Fast source-ID entry is independent of catalogue sorting and loaded pages.
         item {
             OutlinedButton(onClick = { idLookupOpen = true },
@@ -437,283 +384,189 @@ fun ApprovedModsScreen(
                     .testTag("cbnx01.mods.open-by-id"),
                 shape = RoundedCornerShape(12.dp)) { Text("Open by Nexus ID") }
         }
-        // Always-visible entry point, independent of Nexus listings or category.
         item {
-            OutlinedButton(
-                onClick = onOpenAdvancedMods,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .testTag("cinderbox.mods.advanced"),
-                shape = RoundedCornerShape(12.dp)
-            ) { Text("Manage local mods") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = browse.searchQuery,
+                    onValueChange = { browseViewModel.search(it) },
+                    enabled = browse.hasApiKey,
+                    modifier = Modifier.weight(1f).testTag("cinderbox.mods.search"),
+                    placeholder = { Text("Search mods or authors…") },
+                    singleLine = true,
+                    isError = browse.searchNeedsMoreCharacters,
+                    supportingText = if (browse.searchNeedsMoreCharacters) {
+                        { Text("Enter more characters to search") }
+                    } else null
+                )
+                OutlinedButton(onClick = {
+                    val f = browse.filters
+                    draftCategory = f.categoryName
+                    draftIncludeTag = f.includeTag
+                    draftExcludeTag = f.excludeTag
+                    draftDays = f.updatedWithinDays
+                    draftDownloads = f.minDownloads
+                    draftEndorsements = f.minEndorsements
+                    draftSort = f.sort.name
+                    filterOpen = true
+                },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.mods.filter")) {
+                    Text("Refine")
+                }
+            }
         }
-        if (pane != ModsPane.DISCOVER) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(BrowseCategory.TRENDING to "Trending",
+                    BrowseCategory.LATEST to "New",
+                    BrowseCategory.RECENTLY_UPDATED to "Updated").forEach { (category,label) ->
+                    ModsSmallChip(label, browse.category == category && browse.searchQuery.isBlank()) {
+                        browseViewModel.loadCategory(category)
+                        filter = DiscoverFilter.ALL
+                    }
+                }
+                ModsSmallChip("Saved", filter == DiscoverFilter.SAVED) {
+                    filter = if (filter == DiscoverFilter.SAVED) DiscoverFilter.ALL else DiscoverFilter.SAVED
+                }
+            }
+        }
+        item {
+            ModsPanel("Made for your farm",
+                "Explore visual packs, expansions and utilities. Compatibility requires evidence from the source.") {
+                Text("Expansions  ·  Quality of life  ·  Visuals", color = Dark.Forest,
+                    style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Browse mods", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val resultsLabel = if (filter != DiscoverFilter.ALL) "${visibleBrowse.size} local"
+                        else if (browse.totalResults > 0) "${visibleBrowse.size}/${browse.totalResults} matches"
+                        else if (browse.mods.isNotEmpty()) "${visibleBrowse.size} shown · total unavailable"
+                        else "0 matches"
+                    Text(resultsLabel, color = Dark.Muted,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { gridMode = !gridMode },
+                        modifier = Modifier.testTag("cinderbox.mods.layout")) {
+                        Text(if (gridMode) "List" else "Grid")
+                    }
+                }
+            }
+        }
+        if (browse.filters.hasRefinements && filter != DiscoverFilter.SAVED) {
             item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModsSummary("INSTALLED", state.installedMods.size.toString(), Modifier.weight(1f))
-                    ModsSummary("UPDATES", state.updates.size.toString(), Modifier.weight(1f))
-                    ModsSummary("PROFILES", state.profiles.size.toString(), Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Server filters active", color = Dark.Muted, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        browseViewModel.applyFilters(NexusCatalogFilters())
+                    }, modifier = Modifier.testTag("nex.r1.filters.clear-active")) {
+                        Text("Clear all")
+                    }
                 }
             }
         }
-        when (pane) {
-            ModsPane.DISCOVER -> {
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = browse.searchQuery,
-                            onValueChange = { browseViewModel.search(it) },
-                            enabled = browse.hasApiKey,
-                            modifier = Modifier.weight(1f).testTag("cinderbox.mods.search"),
-                            placeholder = { Text("Search mods or authors…") },
-                            singleLine = true,
-                            isError = browse.searchNeedsMoreCharacters,
-                            supportingText = if (browse.searchNeedsMoreCharacters) {
-                                { Text("Enter more characters to search") }
-                            } else null
-                        )
-                        OutlinedButton(onClick = {
-                            val f = browse.filters
-                            draftCategory = f.categoryName
-                            draftIncludeTag = f.includeTag
-                            draftExcludeTag = f.excludeTag
-                            draftDays = f.updatedWithinDays
-                            draftDownloads = f.minDownloads
-                            draftEndorsements = f.minEndorsements
-                            draftSort = f.sort.name
-                            filterOpen = true
-                        },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.mods.filter")) {
-                            Text("Refine")
-                        }
-                    }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(BrowseCategory.TRENDING to "Trending",
-                            BrowseCategory.LATEST to "New",
-                            BrowseCategory.RECENTLY_UPDATED to "Updated").forEach { (category,label) ->
-                            ModsSmallChip(label, browse.category == category && browse.searchQuery.isBlank()) {
-                                browseViewModel.loadCategory(category)
-                                filter = DiscoverFilter.ALL
-                            }
-                        }
-                        ModsSmallChip("Saved", filter == DiscoverFilter.SAVED) {
-                            filter = if (filter == DiscoverFilter.SAVED) DiscoverFilter.ALL else DiscoverFilter.SAVED
-                        }
-                    }
-                }
-                item {
-                    ModsPanel("Made for your farm",
-                        "Explore visual packs, expansions and utilities. Compatibility requires evidence from the source.") {
-                        Text("Expansions  ·  Quality of life  ·  Visuals", color = Dark.Forest,
-                            style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Browse mods", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val resultsLabel = if (filter != DiscoverFilter.ALL) "${visibleBrowse.size} local"
-                                else if (browse.totalResults > 0) "${visibleBrowse.size}/${browse.totalResults} matches"
-                                else if (browse.mods.isNotEmpty()) "${visibleBrowse.size} shown · total unavailable"
-                                else "0 matches"
-                            Text(resultsLabel, color = Dark.Muted,
-                                style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { gridMode = !gridMode },
-                                modifier = Modifier.testTag("cinderbox.mods.layout")) {
-                                Text(if (gridMode) "List" else "Grid")
-                            }
-                        }
-                    }
-                }
-                if (browse.filters.hasRefinements && filter != DiscoverFilter.SAVED) {
-                    item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Server filters active", color = Dark.Muted, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                browseViewModel.applyFilters(NexusCatalogFilters())
-                            }, modifier = Modifier.testTag("nex.r1.filters.clear-active")) {
-                                Text("Clear all")
-                            }
-                        }
-                    }
-                }
-                if (!browse.hasApiKey && filter != DiscoverFilter.SAVED) {
-                    item {
-                        ModsPanel("Nexus connection required",
-                            "Add a Nexus API key to browse community listings. Steam is not required.") {
-                            Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()) {
-                                Text("Configure Nexus access")
-                            }
-                        }
-                    }
-                } else if (browse.isLoading && filter != DiscoverFilter.SAVED) {
-                    item { ModsPanel("Loading community mods", "Retrieving metadata from Nexus Mods.") }
-                } else if (browse.error != null && filter != DiscoverFilter.SAVED) {
-                    item {
-                        ModsPanel("Mod catalog unavailable",
-                            androidx.compose.ui.res.stringResource(browse.error!!.messageRes)) {
-                            when (browse.error!!.action) {
-                                NexusErrorAction.RETRY -> Button(onClick = browseViewModel::retry) { Text("Retry") }
-                                NexusErrorAction.REPLACE_API_KEY -> Button(onClick = onBrowseMods) { Text("Manage Nexus access") }
-                                NexusErrorAction.NONE -> Unit
-                            }
-                        }
-                    }
-                } else if (browse.searchNeedsMoreCharacters && filter != DiscoverFilter.SAVED) {
-                    item { ModsPanel("Keep typing", "Nexus search needs a longer query.") }
-                } else if (visibleBrowse.isEmpty()) {
-                    item { ModsPanel("No matching mods", "Try another filter, search, or category. No installed mods were changed.") }
-                } else {
-                    val rows = if (gridMode) visibleBrowse.chunked(2) else visibleBrowse.map { listOf(it) }
-                    items(rows.size) { rowIndex ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rows[rowIndex].forEach { mod ->
-                                val id = remoteModSourceIdentifier(mod.sourceId, mod.modId)
-                                RemoteModCard(mod = mod, saved = id in savedIds,
-                                    isInstalled = id in browse.installedSourceIds,
-                                    compact = !gridMode,
-                                    offlineMetadataOnly = filter == DiscoverFilter.SAVED && !browse.hasApiKey,
-                                    modifier = Modifier.weight(1f),
-                                    onBookmark = { bookmarkToggle(mod) },
-                                    onOpen = {
-                                        if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)
-                                            offlineSavedId = id
-                                        else onOpenRemoteMod(mod.modId, mod.sourceId)
-                                    })
-                            }
-                            if (rows[rowIndex].size == 1 && gridMode) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-                if (filter != DiscoverFilter.SAVED &&
-                    (browse.hasMore || browse.isLoadingMore || browse.loadMoreError != null)) {
-                    item {
-                        if (browse.loadMoreError != null) {
-                            ModsPanel("More results unavailable", "Your existing results are preserved.") {
-                                Button(onClick = browseViewModel::loadMore) { Text("Retry more results") }
-                            }
-                        } else {
-                            OutlinedButton(onClick = browseViewModel::loadMore,
-                                enabled = !browse.isLoadingMore,
-                                modifier = Modifier.fillMaxWidth().testTag("cinderbox.mods.load-more")) {
-                                Text(if (browse.isLoadingMore) "Loading…" else "Load more results")
-                            }
-                        }
-                    }
-                }
-                item {
-                    TextButton(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()) {
-                        Text("Browse mod catalog")
+        if (!browse.hasApiKey && filter != DiscoverFilter.SAVED) {
+            item {
+                ModsPanel("Nexus connection required",
+                    "Add a Nexus API key to browse community listings. Steam is not required.") {
+                    Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()) {
+                        Text("Configure Nexus access")
                     }
                 }
             }
-            ModsPane.INSTALLED -> {
-                item {
-                    ModsSectionHeading("Installed mods", "Detected from your local mod library.")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Name", "Author", "Status").forEachIndexed { index, label ->
-                            ModsSmallChip(label, installedOrder == index) { installedOrder = index }
-                        }
+        } else if (browse.isLoading && filter != DiscoverFilter.SAVED) {
+            item { ModsPanel("Loading community mods", "Retrieving metadata from Nexus Mods.") }
+        } else if (browse.error != null && filter != DiscoverFilter.SAVED) {
+            item {
+                ModsPanel("Mod catalog unavailable",
+                    androidx.compose.ui.res.stringResource(browse.error!!.messageRes)) {
+                    when (browse.error!!.action) {
+                        NexusErrorAction.RETRY -> Button(onClick = browseViewModel::retry) { Text("Retry") }
+                        NexusErrorAction.REPLACE_API_KEY -> Button(onClick = onBrowseMods) { Text("Manage Nexus access") }
+                        NexusErrorAction.NONE -> Unit
                     }
-                }
-                if (state.isLoading) {
-                    item { ModsPanel("Loading installed mods", "Checking local inventory; no files are changed.") }
-                } else if (state.error != null) {
-                    item { ModsPanel("Mods could not be loaded", "The local mod inventory is unavailable.") }
-                } else if (state.installedMods.isEmpty()) {
-                    item { ModsPanel("No installed mods found", "Browse without Steam sign-in.") }
-                } else {
-                    items(installedMods, key = { it.folderName }) { mod ->
-                        ModsEntry(title = mod.manifest.name,
-                            detail = "${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
-                            status = if (mod.enabled) "Enabled" else "Disabled",
-                            onClick = { onOpenInstalledMod(mod.manifest.uniqueID) })
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = viewModel::loadInstalledMods,
-                        modifier = Modifier.fillMaxWidth()) { Text("Refresh installed mods") }
                 }
             }
-            ModsPane.UPDATES -> {
-                item { ModsSectionHeading("Mod updates", "Available update information is advisory, not an install command.") }
-                if (state.isCheckingUpdates) {
-                    item { ModsPanel("Checking for updates", "The update metadata check is in progress.") }
-                }
-                if (state.updateError != null) {
-                    item { ModsPanel("Update information unavailable", "Cached results may be stale.") }
-                }
-                if (state.updates.isEmpty()) {
-                    item { ModsPanel("No actionable updates listed", "This does not guarantee every mod is current.") }
-                } else {
-                    items(state.updates.values.sortedBy { it.uniqueID.lowercase(java.util.Locale.ROOT) },
-                        key = { it.uniqueID }) { update ->
-                        ModsEntry(title = update.uniqueID,
-                            detail = "${update.installedVersion} → ${update.latestVersion}",
-                            status = "Review in manager", onClick = onOpenAdvancedMods)
+        } else if (browse.searchNeedsMoreCharacters && filter != DiscoverFilter.SAVED) {
+            item { ModsPanel("Keep typing", "Nexus search needs a longer query.") }
+        } else if (filter == DiscoverFilter.INSTALLED && browse.installedStatusUnavailable) {
+            item { ModsPanel("Installed status unavailable", "Local inventory could not be inspected. Browse all results or retry installed status.") {
+                TextButton(onClick = browseViewModel::refreshInstalledSourceIds) { Text("Retry installed status") }
+            } }
+        } else if (visibleBrowse.isEmpty()) {
+            item { ModsPanel("No matching mods", "Try another filter, search, or category. No installed mods were changed.") }
+        } else {
+            val rows = if (gridMode) visibleBrowse.chunked(2) else visibleBrowse.map { listOf(it) }
+            items(rows.size) { rowIndex ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows[rowIndex].forEach { mod ->
+                        val id = remoteModSourceIdentifier(mod.sourceId, mod.modId)
+                        RemoteModCard(mod = mod, saved = id in savedIds,
+                            isInstalled = id in browse.installedSourceIds,
+                            compact = !gridMode,
+                            offlineMetadataOnly = filter == DiscoverFilter.SAVED && !browse.hasApiKey,
+                            modifier = Modifier.weight(1f),
+                            onBookmark = { bookmarkToggle(mod) },
+                            onOpen = {
+                                if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)
+                                    offlineSavedId = id
+                                else onOpenRemoteMod(mod.modId, mod.sourceId)
+                            })
                     }
-                }
-                item {
-                    OutlinedButton(onClick = viewModel::checkForUpdates,
-                        enabled = !state.isCheckingUpdates && state.installedMods.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()) { Text("Check update metadata") }
+                    if (rows[rowIndex].size == 1 && gridMode) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
-            ModsPane.PROFILES -> {
-                item { ModsSectionHeading("Mod profiles", "Saved loadouts are shown without being applied.") }
-                if (state.profiles.isEmpty()) {
-                    item { ModsPanel("No profiles saved", "Create and review loadouts through advanced management.") }
+        }
+        if (filter != DiscoverFilter.SAVED &&
+            (browse.hasMore || browse.isLoadingMore || browse.loadMoreError != null)) {
+            item {
+                if (browse.loadMoreError != null) {
+                    ModsPanel("More results unavailable", "Your existing results are preserved.") {
+                        Button(onClick = browseViewModel::loadMore) { Text("Retry more results") }
+                    }
                 } else {
-                    items(state.profiles, key = { it.id }) { profile ->
-                        ModsEntry(title = profile.name,
-                            detail = "${profile.enabledModIds.size} selected mods${if (profile.isProtected) " · Protected" else ""}",
-                            status = if (profile.name == state.activeProfileName) "Current" else "Saved",
-                            onClick = { onOpenProfileDetail(profile.id) })
+                    OutlinedButton(onClick = browseViewModel::loadMore,
+                        enabled = !browse.isLoadingMore,
+                        modifier = Modifier.fillMaxWidth().testTag("cinderbox.mods.load-more")) {
+                        Text(if (browse.isLoadingMore) "Loading…" else "Load more results")
                     }
                 }
-                item {
-                    OutlinedButton(onClick = onOpenAdvancedMods,
-                        modifier = Modifier.fillMaxWidth()) { Text("Manage profiles") }
-                }
+            }
+        }
+        item {
+            TextButton(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()) {
+                Text("Browse mod catalog")
             }
         }
     }
 }
 
 @Composable
-private fun ModsPaneSelector(selected: ModsPane, onSelect: (ModsPane) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Dark.Paper, RoundedCornerShape(14.dp))
-        .padding(4.dp).testTag("cinderbox.mods.sections")) {
-        ModsPane.entries.forEach { pane ->
-            val isSelected = pane == selected
-            Surface(color = if (isSelected) Dark.Mint else Dark.Paper,
-                contentColor = if (isSelected) Dark.Forest else Dark.Muted,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    .testTag("cinderbox.mods.section.${pane.name.lowercase(java.util.Locale.ROOT)}")
-                    .selectable(selected = isSelected, role = Role.Tab) { onSelect(pane) }) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp)
-                    .testTag(when (pane) {
-                        ModsPane.DISCOVER -> "cinderbox.mods.discover"
-                        ModsPane.INSTALLED -> "cinderbox.mods.installed"
-                        ModsPane.UPDATES -> "cinderbox.mods.updates"
-                        ModsPane.PROFILES -> "cinderbox.mods.profiles"
-                    }), contentAlignment = Alignment.Center) {
-                    Text(pane.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
-                }
+internal fun ModQueueActivity(onOpenQueue: () -> Unit) {
+    val ctx = LocalContext.current
+    val journalRevision by ModDownloadJournal.revision.collectAsState()
+    val downloadRecords = remember(journalRevision) { ModDownloadJournal(ctx).list() }
+    val reviewCount = remember(journalRevision) { ModReviewQueue(ctx.filesDir).pendingCount() }
+    val activeTransfers = downloadRecords.count { it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING", "INSTALLING") }
+    val attentionTransfers = downloadRecords.count { it.status in setOf("REVIEW_REQUIRED", "BLOCKED", "FAILED") }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onOpenQueue, modifier = Modifier.testTag("cinderbox.mods.download-queue")
+            .semantics { contentDescription = "Open mod download queue" }) { Text("Download queue", color = Dark.Forest) }
+        if (reviewCount > 0 || activeTransfers > 0 || attentionTransfers > 0) {
+            ModsPanel("Download activity", "$activeTransfers active · $reviewCount awaiting review · $attentionTransfers need attention") {
+                Button(onClick = onOpenQueue, modifier = Modifier.fillMaxWidth()
+                    .testTag("cbnx02.mods.download-activity")) { Text("Open downloads") }
             }
         }
     }
 }
 
 @Composable
-private fun ModsSmallChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun ModsSmallChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(color = if (selected) Dark.Mint else Dark.Paper,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, if (selected) Dark.Forest else Dark.Line),
@@ -805,7 +658,7 @@ private fun RemoteModCard(mod: ModCardData, saved: Boolean, isInstalled: Boolean
 }
 
 @Composable
-private fun ModsSummary(label: String, count: String, modifier: Modifier = Modifier) {
+internal fun ModsSummary(label: String, count: String, modifier: Modifier = Modifier) {
     Surface(modifier = modifier, color = Dark.Paper, shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, Dark.Line)) {
         Column(Modifier.padding(10.dp)) {
@@ -817,7 +670,7 @@ private fun ModsSummary(label: String, count: String, modifier: Modifier = Modif
 }
 
 @Composable
-private fun ModsSectionHeading(title: String, subtitle: String) {
+internal fun ModsSectionHeading(title: String, subtitle: String) {
     Column {
         Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
         Text(subtitle, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
@@ -825,7 +678,7 @@ private fun ModsSectionHeading(title: String, subtitle: String) {
 }
 
 @Composable
-private fun ModsPanel(title: String, subtitle: String, content: @Composable () -> Unit = {}) {
+internal fun ModsPanel(title: String, subtitle: String, content: @Composable () -> Unit = {}) {
     Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Dark.Line)) {
         Column(Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -837,7 +690,7 @@ private fun ModsPanel(title: String, subtitle: String, content: @Composable () -
 }
 
 @Composable
-private fun ModsEntry(title: String, detail: String, status: String, onClick: () -> Unit) {
+internal fun ModsEntry(title: String, detail: String, status: String, onClick: () -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
         color = Dark.Paper, shape = RoundedCornerShape(17.dp), border = BorderStroke(1.dp, Dark.Line)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

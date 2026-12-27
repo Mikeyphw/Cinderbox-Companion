@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
@@ -90,7 +91,7 @@ class R48RealActivityDeviceTest {
         val areas = listOf(
             Triple(BottomTab.DOWNLOAD, "Stardew Valley", "game"),
             Triple(BottomTab.SAVES, "My saves", "saves"),
-            Triple(BottomTab.MODS, "Discover, organize and customize.", "mods"),
+            Triple(BottomTab.MODS, "My Mods", "mods"),
             Triple(BottomTab.SETTINGS, "Connections, preferences and support.", "more")
         )
         for ((dest, heading, imageName) in areas) {
@@ -110,7 +111,7 @@ class R48RealActivityDeviceTest {
                     )
                 }
                 BottomTab.MODS -> {
-                    rule.onNodeWithText("Discover, organize and customize.").assertExists()
+                    rule.onNodeWithTag("cbmod11.local.title").assertExists()
                     // As with Saves, the Mods guide exists only for a nonempty
                     // inventory. Test the real page's safe no-data states.
                     assertAnyScreenState(
@@ -127,6 +128,16 @@ class R48RealActivityDeviceTest {
             }
             screenshot(imageName)
         }
+        checkpoint("tabs", "independent_discover")
+        tab(BottomTab.MODS).performClick()
+        rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
+        rule.onNodeWithText("Nexus connection required").assertDoesNotExist()
+        rule.onNodeWithTag("cinderbox.mods.search").assertDoesNotExist()
+        rule.onNodeWithTag("cinderbox.mods.section.discover").performClick()
+        rule.onNodeWithTag("cinderbox.screen.discover").assertExists()
+        rule.onNodeWithTag("cinderbox.screen.mods").assertDoesNotExist()
+        Espresso.pressBack()
+        rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
         checkpoint("tabs", "return_home")
         tab(BottomTab.HOME).performClick().assertIsSelected().assertIsDisplayed()
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()

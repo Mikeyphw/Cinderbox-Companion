@@ -39,6 +39,11 @@ fun ModBrowseScreen(
     onModClick: (modId: String, source: String) -> Unit
 ) {
     val state by viewModel.state.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
+        viewModel.refreshCatalogAccess()
+        viewModel.refreshInstalledSourceIds()
+        onPauseOrDispose {}
+    }
     val uriHandler = LocalUriHandler.current
     val browseError = state.error
     val loadMoreError = state.loadMoreError

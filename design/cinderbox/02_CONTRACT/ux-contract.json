@@ -67,8 +67,9 @@
       "mods",
       "settings"
     ],
+    "mods_display_label": "My Mods",
+    "discover_route": "discover",
     "mods_order": [
-      "Discover",
       "Installed",
       "Updates",
       "Profiles"
@@ -84,13 +85,13 @@
       "Home",
       "Game",
       "Saves",
-      "Mods/Discover",
-      "Mods/Installed",
-      "Mods/Updates",
-      "Mods/Profiles",
+      "My Mods/Installed",
+      "My Mods/Updates",
+      "My Mods/Profiles",
       "More"
     ],
     "secondary": [
+      "Discover (independent route from Home and My Mods)",
       "Mod detail",
       "Installed mod detail",
       "Save detail",
