@@ -61,6 +61,8 @@ fun ApprovedModsScreen(
         viewModel.loadInstalledMods()
         onPauseOrDispose {}
     }
+    var advancedUpdates by rememberSaveable { mutableStateOf(false) }
+    if (advancedUpdates) AdvancedUpdatesDialog(viewModel, { advancedUpdates = false }, onOpenAdvancedMods)
     var pane by rememberSaveable { mutableStateOf(ModsPane.INSTALLED) }
     var installedOrder by rememberSaveable { mutableStateOf(0) }
     var installedQuery by rememberSaveable { mutableStateOf("") }
@@ -143,6 +145,10 @@ fun ApprovedModsScreen(
             }
             ModsPane.UPDATES -> {
                 item { ModsSectionHeading("Mod updates", "Cached update information is advisory. An online check runs only when requested.") }
+                item {
+                    Button(onClick = { advancedUpdates = true }, modifier = Modifier.fillMaxWidth()
+                        .testTag("cbmod12.open-planner")) { Text("Plan updates and versions") }
+                }
                 if (state.isCheckingUpdates) {
                     item { ModsPanel("Checking for updates", "The update metadata check is in progress.") }
                 }

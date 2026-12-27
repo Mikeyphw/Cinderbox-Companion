@@ -12,6 +12,7 @@ import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.AdvancedUpdateStore
 import com.sdvsync.mods.DependencyQueue
 import com.sdvsync.mods.DependencyFile
 import com.sdvsync.mods.ModDependencyPlanner
@@ -475,7 +476,15 @@ class ModManagerViewModel(
         }
     }
 
+    suspend fun freshUpdateInventory() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeInstalledModsForCatalog()
+    }
+
     private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview) {
+        val updateStore = AdvancedUpdateStore(context)
+        if (updateStore.requiresReview(receipt.source, receipt.modId, receipt.fileId)) {
+            updateStore.verify(fileManager.observeInstalledModsForCatalog(), receipt.source, receipt.modId, receipt.fileId, preview)
+        }
         val expected = dependencyQueue.expected(receipt.source, receipt.modId, receipt.fileId) ?: return
         check(expected.matches(preview.manifests)) {
             val found = preview.manifests.take(4).joinToString { "${it.uniqueID} v${it.version}" }.take(120)
@@ -687,9 +696,18 @@ class ModManagerViewModel(
                             "Archive review does not match the batch policy"
                         }
                     } else check(approvedPolicy == null && prior.replacementOverrides.isEmpty()) { "Batch membership changed" }
-                    val result = if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
-                        prior.replacementMode, prior.category, prior.replacementOverrides)
-                    else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                    val result = synchronized(fileManager) {
+                        val updateStore = AdvancedUpdateStore(context)
+                        updateStore.withVerified(
+                            if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
+                                fileManager.observeInstalledModsForCatalog() else emptyList(),
+                            reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
+                        ) {
+                            if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
+                                prior.replacementMode, prior.category, prior.replacementOverrides)
+                            else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                        }
+                    }
                     if (result is InstallResult.Success) {
                         if (reviewReceipt.jobId.isNotBlank()) {
                             check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",
