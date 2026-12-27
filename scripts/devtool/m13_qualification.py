@@ -78,6 +78,21 @@ def sha256(file: Path) -> str:
     return h.hexdigest()
 
 
+def audit_ci_routing(legacy: str, router: str, policy: str, targeted: str):
+    """Certify the actual routed CI topology, not retired direct push/PR triggers."""
+    insist('  workflow_call:' in legacy and '  workflow_dispatch:' in legacy,
+           'Canonical CI fallback is not callable/manual')
+    insist('  push:' not in legacy and '  pull_request:' not in legacy,
+           'Heavy canonical CI unexpectedly has direct push/PR triggers')
+    insist('  push:' in router and 'branches: [master]' in router and
+           '  workflow_dispatch:' in router and 'gate-dispatch' in router,
+           'Periodic master/manual full-gate router is missing')
+    insist("'build.yml': {'build'}" in policy and
+           "api('POST', f'actions/workflows/{file}/dispatches', {'ref': 'master'})" in policy,
+           'Full-gate policy does not dispatch canonical debug build')
+    insist('  pull_request:' in targeted, 'Targeted pull-request CI is missing')
+
+
 def source_audit(root: Path) -> dict:
     policy = load_json(root / 'docs/security/M3_RELEASE_POLICY.json')
     required = {'schema_version': 1, 'repository': REPO, 'package_name': 'com.sdvsync',
@@ -123,13 +138,15 @@ def source_audit(root: Path) -> dict:
            'M3 debug evidence release restrictions were removed')
     # A10 removes the duplicated full legacy workflow body from the manual
     # dispatch. Follow its exact, repository-local, guarded reusable job into
-    # the *same* canonical push/PR build file for historical milestone tests.
+    # the canonical periodic/manual build file for historical milestone tests.
     legacy=read_source(root,WORKFLOWS[0])
     manual=read_source(root,WORKFLOWS[1])
     for suite in LEGACY_SUITES:
         insist('test_' + suite + '_*.py' in legacy, 'Missing milestone test lane: ' + suite)
-    insist(('  workflow_call:' in legacy and '  push:' in legacy and
-            '  pull_request:' in legacy), 'Canonical CI fallback is not callable/push/PR')
+    audit_ci_routing(legacy,
+                     read_source(root, '.github/workflows/cinderbox-full-gate.yml'),
+                     read_source(root, 'scripts/ci/cinderbox_ci_policy.py'),
+                     read_source(root, '.github/workflows/cinderbox-targeted.yml'))
     reuse=("  build-debug-apk:\n"
            "    if: ${{ inputs.a05_mode != 'native-only' }}\n"
            '    uses: ./.github/workflows/build.yml\n'
@@ -250,7 +267,7 @@ def assess_ci(run: dict, jobs: dict, expected_sha: str, local_evidence: dict | N
     insist(run.get('status') == 'completed' and run.get('conclusion') == 'success',
            'GitHub workflow did not complete successfully')
     insist(run.get('name') == 'Build Debug APK' and
-           run.get('event') in ('push', 'pull_request'), 'Unrecognized CI workflow or trigger')
+           run.get('event') in ('push', 'pull_request', 'workflow_dispatch'), 'Unrecognized CI workflow or trigger')
     insist(isinstance(run.get('id'), int) and run['id'] > 0,
            'Invalid CI run ID')
     work = jobs.get('jobs')
