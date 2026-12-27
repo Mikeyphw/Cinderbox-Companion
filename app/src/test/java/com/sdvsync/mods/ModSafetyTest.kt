@@ -108,4 +108,19 @@ class ModSafetyTest {
         assertEquals("category notes", File(category, "notes.txt").readText())
     }
 
+    @Test fun invalidArchiveReceiptCanBeDiscardedWithoutChangingNextHead() = withDirectories { state, _, _ ->
+        val input = File(state, "archive.zip").apply { writeText("test bytes") }
+        val queue = ModReviewQueue(state)
+        queue.enqueue(input, "Ordinary", "nexus", "12", "34", "one", batchManaged = false)
+        queue.enqueue(input, "Next", "nexus", "12", "35", "two", batchManaged = true)
+        val first = requireNotNull(queue.headReceipt())
+        assertEquals(false, first.batchManaged)
+        File(state, "mod-review-pending.zip").appendText("tampered")
+        assertNull(queue.archive())
+        assertEquals(first, queue.headReceipt())
+        queue.withReceipt(first) { queue.clear() }
+        assertEquals(true, queue.headReceipt()?.batchManaged)
+        assertThrows(IllegalStateException::class.java) { queue.withReceipt(first) { queue.clear() } }
+        assertEquals("two", queue.headReceipt()?.jobId)
+    }
 }

@@ -313,7 +313,7 @@ class ModDownloadService : Service() {
             // Even with general approval off, existing mods require an explicit strategy.
             if (requireApproval || autoPreview?.requiresReplacement != false) {
                 ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
-                    item.fileId, item.id)
+                    item.fileId, item.id, batchManaged = item.forceReview)
                 retainedForReview = true
                 check(journal.update(item.id, "REVIEW_REQUIRED",
                     detail = "Open Downloads to inspect and approve")) { "Review state changed" }
@@ -399,7 +399,7 @@ class ModDownloadService : Service() {
             if (downloaded && !retainedForReview) {
                 retainedForReview = runCatching {
                     ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
-                        item.fileId, item.id)
+                        item.fileId, item.id, batchManaged = item.forceReview)
                     true
                 }.getOrDefault(false)
             }

@@ -81,7 +81,7 @@ class ModFileManager(
             require(manifests.all { it.name == "manifest.json" }) { "Archive manifests must be named manifest.json" }
             require(manifests.all { it.length() in 1..262144L }) { "Manifest exceeds size limit" }
             // A preview must never rename legacy disabled folders.
-            val currentMods = scanInventory()
+            val currentMods = scanInventory(withSize = false)
             val destinationCategory = ModTreePaths.category(modsDir, category)
             val ids = mutableSetOf<String>()
             val targets = mutableSetOf<String>()
@@ -159,7 +159,7 @@ class ModFileManager(
 
     private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
         ModTreePaths.manifests(modsDir).map { folder ->
-            requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest" }
+            requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest: ${ModTreePaths.relative(modsDir, folder)}/manifest.json" }
         }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
 
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {

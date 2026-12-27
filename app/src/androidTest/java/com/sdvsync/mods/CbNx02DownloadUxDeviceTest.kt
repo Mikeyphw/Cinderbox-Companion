@@ -1,6 +1,17 @@
 package com.sdvsync.mods
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.sdvsync.mods.api.SmapiUpdateChecker
+import com.sdvsync.ui.viewmodels.ModManagerViewModel
+import com.sdvsync.ui.viewmodels.ModManagerState
+import okhttp3.OkHttpClient
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -90,6 +101,80 @@ class CbNx02DownloadUxDeviceTest {
             assertEquals("DOWNLOADING", job.status)
         } finally {
             journal.update(id, "DISCARDED", detail = "Synthetic test finished")
+        }
+    }
+    @Test fun ordinaryReviewSurvivesPreviewFailureAndDiscardsOnlyExactHead() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val base = instrumentation.targetContext
+        val suffix = "review-hf-${System.nanoTime()}"
+        val root = File(base.cacheDir, suffix).apply { mkdirs() }
+        val privateDir = File(root, "private").apply { mkdirs() }
+        val cache = File(root, "cache").apply { mkdirs() }
+        val context = object : ContextWrapper(base) {
+            override fun getFilesDir(): File = privateDir
+            override fun getCacheDir(): File = cache
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                base.getSharedPreferences("${suffix}_$name", mode)
+        }
+        val journal = ModDownloadJournal(context)
+        val queue = ModReviewQueue(privateDir)
+        val store = ViewModelStore()
+        lateinit var vm: ModManagerViewModel
+        fun await(predicate: (ModManagerState) -> Boolean): ModManagerState {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 15000L
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                val state = vm.state.value
+                if (predicate(state)) return state
+                Thread.sleep(25)
+            }
+            val state = vm.state.value
+            throw AssertionError("Review did not settle: ${state.pendingReviewError} / ${state.importMessage}")
+        }
+        fun stage(file: File, name: String, fileId: String): String {
+            val id = journal.create(name, "nexus", "50535", fileId)
+            assertTrue(journal.update(id, "DOWNLOADING"))
+            assertTrue(journal.update(id, "VALIDATING"))
+            queue.enqueue(file, name, "nexus", "50535", fileId, id, batchManaged = false)
+            assertTrue(journal.update(id, "REVIEW_REQUIRED"))
+            return id
+        }
+        try {
+            // A broken unrelated userscript store must not affect ordinary downloads.
+            File(privateDir, "userscript-batch-runs-v1").mkdirs()
+            File(privateDir, "userscript-batch-runs-v1/unrelated.run").writeText("invalid")
+            val invalid = File(root, "invalid.zip").apply { writeText("not a ZIP") }
+            val valid = File(root, "valid.zip")
+            ZipOutputStream(valid.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("Fixture/manifest.json"))
+                zip.write("""{"Name":"Fixture","Author":"Test","Version":"1.0.0","UniqueID":"Test.ReviewHotfix"}""".toByteArray())
+                zip.closeEntry()
+            }
+            val first = stage(invalid, "Invalid", "178239")
+            val second = stage(valid, "Valid", "178240")
+            val manager = ModFileManager(context, ModManifestParser(), File(root, "Mods").apply { mkdirs() })
+            instrumentation.runOnMainSync {
+                val factory = object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        ModManagerViewModel(context, manager, ModDataStore(context), SmapiUpdateChecker(OkHttpClient())) as T
+                }
+                vm = ViewModelProvider(store, factory)[ModManagerViewModel::class.java]
+            }
+            val broken = await { it.pendingJobId == first && it.canDiscardReviewed && it.pendingReviewError != null }
+            assertFalse(broken.canInstallReviewed)
+            instrumentation.runOnMainSync { vm.discardPendingReview(broken) }
+            val ready = await { it.pendingJobId == second && it.canInstallReviewed }
+            assertEquals("DISCARDED", journal.list().single { it.id == first }.status)
+            assertEquals("REVIEW_REQUIRED", journal.list().single { it.id == second }.status)
+            assertEquals("Test.ReviewHotfix", ready.pendingPreview?.changes?.single()?.uniqueId)
+            instrumentation.runOnMainSync { vm.discardPendingReview(broken) }
+            await { !it.isPreparingReview && !it.isApplyingReview && it.importMessage?.startsWith("Cannot discard:") == true }
+            assertEquals(second, queue.headReceipt()?.jobId)
+            assertEquals("REVIEW_REQUIRED", journal.list().single { it.id == second }.status)
+        } finally {
+            instrumentation.runOnMainSync { store.clear() }
+            base.deleteSharedPreferences("${suffix}_cinderbox_mod_download_journal_v1")
+            root.deleteRecursively()
         }
     }
 }

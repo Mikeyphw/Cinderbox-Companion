@@ -91,17 +91,17 @@ internal object ModTreePaths {
         var entries = 0
         fun walk(dir: File, depth: Int, containingMod: Boolean) {
             require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath())) { "Unsafe Mods inventory" }
-            val children = requireNotNull(dir.listFiles()) { "Unreadable Mods directory" }
+            val children = requireNotNull(dir.listFiles()) { "Unreadable Mods directory: ${dir.relativeTo(root).invariantSeparatorsPath.ifBlank { "Mods root" }}" }
             entries += children.size
             require(entries <= MAX_ENTRIES) { "Mods inventory exceeds scan limit" }
             require(children.map { it.name.lowercase(Locale.ROOT) }.distinct().size == children.size) {
-                "Case-ambiguous Mods inventory"
+                "Case-ambiguous Mods inventory: ${dir.relativeTo(root).invariantSeparatorsPath.ifBlank { "Mods root" }}"
             }
             val manifest = children.singleOrNull { it.name.equals("manifest.json", true) }
             if (manifest != null) {
                 require(manifest.name == "manifest.json" && depth > 0 && !containingMod && manifest.isFile &&
                     !Files.isSymbolicLink(manifest.toPath()) &&
-                    manifest.length() in 1..262144L) { "Ambiguous or unsafe mod manifest" }
+                    manifest.length() in 1..262144L) { "Ambiguous or unsafe mod manifest: ${manifest.relativeTo(root).invariantSeparatorsPath}" }
                 found += dir
             }
             for (file in children) {

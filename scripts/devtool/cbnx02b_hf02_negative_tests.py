@@ -78,24 +78,24 @@ def mutate_negative_tests(manager, ledger, service, runner):
 def receipt_tests():
     mod=load_receipt()
     items=sorted(mod.EXPECTED)
-    assert len(items)==18, len(items)
+    assert len(items)==21, len(items)
     assert ('com.sdvsync.ui.screens.CbNx02DownloadsUiDeviceTest',
             'exactJobEvidenceButtonCannotStartInstallOrOpenWrongMod') in items
-    raw=''.join(f'INSTRUMENTATION_STATUS: class={c}\nINSTRUMENTATION_STATUS: test={t}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 1\nINSTRUMENTATION_STATUS: class={c}\nINSTRUMENTATION_STATUS: test={t}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 0\n' for c,t in items)
-    raw+='OK (18 tests)\nINSTRUMENTATION_CODE: -1\n'
+    raw=''.join(f'INSTRUMENTATION_STATUS: class={c}\nINSTRUMENTATION_STATUS: test={t}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 1\nINSTRUMENTATION_STATUS: class={c}\nINSTRUMENTATION_STATUS: test={t}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 0\n' for c,t in items)
+    raw+='OK (21 tests)\nINSTRUMENTATION_CODE: -1\n'
     src='a'*40; app='b'*64; apk='c'*64
     assert mod.validate(raw,0,src,app,app,apk)
     bad={
-      'missing_class_or_test':raw.replace(f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 0\n','',1),
-      'bad_legacy_count':raw.replace('OK (18 tests)','OK (8 tests)'),
+      'missing_class_or_test':raw.replace(f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 0\n','',1),
+      'bad_legacy_count':raw.replace('OK (21 tests)','OK (8 tests)'),
       'bad_status':raw+'INSTRUMENTATION_FAILED\n',
-      'duplicate_test':raw.replace('OK (18 tests)',f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 0\nOK (18 tests)'),
+      'duplicate_test':raw.replace('OK (21 tests)',f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 0\nOK (21 tests)'),
       'incorrect_roster':raw.replace(f'INSTRUMENTATION_STATUS: test={items[0][1]}', 'INSTRUMENTATION_STATUS: test=unrelated',2),
     }
     bad.update({
-      'missing_start':raw.replace(f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 1\n','',1),
-      'duplicate_start':raw.replace('OK (18 tests)',f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=18\nINSTRUMENTATION_STATUS_CODE: 1\nOK (18 tests)'),
-      'incorrect_numtests':raw.replace('numtests=18', 'numtests=17',1),
+      'missing_start':raw.replace(f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 1\n','',1),
+      'duplicate_start':raw.replace('OK (21 tests)',f'INSTRUMENTATION_STATUS: class={items[0][0]}\nINSTRUMENTATION_STATUS: test={items[0][1]}\nINSTRUMENTATION_STATUS: numtests=21\nINSTRUMENTATION_STATUS_CODE: 1\nOK (21 tests)'),
+      'incorrect_numtests':raw.replace('numtests=21', 'numtests=17',1),
       'forged_status':raw.replace('INSTRUMENTATION_STATUS_CODE: 0', 'INSTRUMENTATION_STATUS_CODE: -2',1),
       'missing_final_success':raw.replace('INSTRUMENTATION_CODE: -1','INSTRUMENTATION_CODE: 0'),
     })
@@ -112,6 +112,6 @@ def main():
     mgr, journal, svc, runner=verify_source()
     mutate_negative_tests(mgr,journal,svc,runner)
     n=receipt_tests()
-    print(f'CBNX02B_HF02_OFFLINE_NEGATIVE_PASS roster=18 receipt_mutations={n} source_mutations=8')
+    print(f'CBNX02B_HF02_OFFLINE_NEGATIVE_PASS roster=21 receipt_mutations={n} source_mutations=8')
 
 if __name__=='__main__': main()
