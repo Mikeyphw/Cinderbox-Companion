@@ -105,20 +105,30 @@ object ModCompatibility {
         val errors = (target - currentById.keys).sorted().map { missing ->
             ModCompatibilityIssue(profile.name, "Profile references missing mod: $missing", true)
         }
-        val pathIssues = mutableListOf<ModCompatibilityIssue>()
+        val pathIssues = mods.filterNot { ModTreePaths.valid(it.folderName) }.map {
+            ModCompatibilityIssue(it.manifest.name, "Unsafe folder path: expected a valid Mods-relative path", true)
+        }.toMutableList()
         val steps = mods.filter { it.enabled != (id(it.manifest.uniqueID) in target) }
             .mapNotNull { mod ->
                 val enable = id(mod.manifest.uniqueID) in target
                 val name = mod.folderName
+                // Invalid inventory paths are reported even when no rename can be constructed.
+                if (!ModTreePaths.valid(name)) return@mapNotNull null
+                if (ModTreePaths.hiddenParent(name)) {
+                    pathIssues += ModCompatibilityIssue(mod.manifest.name, "Hidden category; enable the category manually first", true)
+                    return@mapNotNull null
+                }
                 val destination = runCatching { ModTreePaths.toggle(name, enable) }.getOrNull()
                 if (destination == null || destination == name) {
-                    pathIssues += ModCompatibilityIssue(mod.manifest.name, "Hidden or unsafe category; cannot toggle mod", true)
+                    pathIssues += ModCompatibilityIssue(mod.manifest.name, "Unsafe folder rename", true)
                     null
                 } else ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, name, destination, enable)
             }.sortedWith(compareBy<ModProfileStep> { it.enable }.thenBy { it.uniqueId })
-        val destinationNames = steps.map { it.toFolder }
-        val nameIssues = if (destinationNames.size != destinationNames.toSet().size) {
-            listOf(ModCompatibilityIssue(profile.name, "Conflicting profile destination folders", true))
+        // Use the same case-folded, ancestor-aware collision rules as the transaction.
+        // A destination occupied by another source is not a valid rename either.
+        val occupiedAndDestinations = mods.map { it.folderName } + steps.map { it.toFolder }
+        val nameIssues = if (!ModTreePaths.disjoint(occupiedAndDestinations)) {
+            listOf(ModCompatibilityIssue(profile.name, "Destination folder collision or overlapping mod paths", true))
         } else emptyList()
         return ModProfilePreview(fingerprint(mods), steps,
             (errors + nameIssues + pathIssues + audit(mods, target)).distinct())
