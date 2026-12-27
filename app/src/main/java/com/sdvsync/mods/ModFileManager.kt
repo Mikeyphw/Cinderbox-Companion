@@ -45,6 +45,10 @@ class ModFileManager(
     /** Independent observation, even when strict inventory or recovery fails. */
     @Synchronized fun scanHealth(): ModHealthReport = ModHealth.scan(modsDir, parser::parse)
 
+    /** Fresh, bounded observation; not a recovery or install-approval pathway. */
+    @Synchronized fun scanConflicts(): ConflictScan =
+        ModConflictScanner.scan(modsDir, ModHealth.scan(modsDir, parser::parse))
+
     fun listRetainedSnapshots(): List<ModSnapshot> = safety.list()
 
     @Synchronized fun restoreSnapshot(id: String): Boolean {

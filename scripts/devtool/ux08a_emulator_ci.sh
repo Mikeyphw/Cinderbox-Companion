@@ -19,6 +19,15 @@ adb -s "$serial" shell svc wifi disable >/dev/null
 adb -s "$serial" shell svc data disable >/dev/null
 adb -s "$serial" install -t "${app[0]}" >/dev/null
 adb -s "$serial" install -t "${test_apk[0]}" >/dev/null
+# Run the read-only conflict scanner against private synthetic packs on the same disposable emulator.
+conflict_log="$(adb -s "$serial" shell am instrument -w -r -e class \
+    com.sdvsync.mods.ModConflictScannerDeviceTest \
+    com.sdvsync.test/androidx.test.runner.AndroidJUnitRunner)"
+[[ "$conflict_log" == *'OK (2 tests)'* && "$conflict_log" == *'INSTRUMENTATION_CODE: -1'* ]] || {
+    printf '%s\n' "$conflict_log" >&2
+    echo CBMOD13_SYNTHETIC_CONFLICT_TEST_FAILED >&2
+    exit 1
+}
 for width in 393 360; do
     if [[ "$width" == 393 ]]; then size='786x1704';else size='720x1600';fi
     adb -s "$serial" shell wm size "$size" >/dev/null

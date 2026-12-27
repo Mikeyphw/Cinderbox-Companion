@@ -12,6 +12,7 @@ import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
+import com.sdvsync.mods.ConflictScan
 import com.sdvsync.mods.AdvancedUpdateStore
 import com.sdvsync.mods.DependencyQueue
 import com.sdvsync.mods.DependencyFile
@@ -75,7 +76,10 @@ data class ModHealthState(
     val logError: String? = null,
     val dependencyFiles: List<DependencyFile> = emptyList(),
     val queueBusy: Boolean = false,
-    val queueError: String? = null
+    val queueError: String? = null,
+    val conflicts: ConflictScan? = null,
+    val scanningConflicts: Boolean = false,
+    val conflictError: String? = null
 )
 
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
@@ -198,6 +202,23 @@ class ModManagerViewModel(
                 _health.update { it.copy(scanError = "Mod health scan unavailable. Check storage access and retry.") }
             } finally {
                 _health.update { it.copy(scanning = false) }
+            }
+        }
+    }
+
+    fun scanModConflicts() {
+        if (_health.value.scanningConflicts) return
+        _health.update { it.copy(scanningConflicts = true, conflicts = null, conflictError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = fileManager.scanConflicts()
+                _health.update { it.copy(conflicts = result) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _health.update { it.copy(conflictError = "Conflict inspection unavailable. Check storage and retry.") }
+            } finally {
+                _health.update { it.copy(scanningConflicts = false) }
             }
         }
     }
