@@ -141,8 +141,8 @@ object M23InstallationDiscovery {
         val legacy = game(File(installationRoot, "GameFiles"), Layout.LEGACY_PRE08)
         // A single known Steam archive wrapper is safe to recognize; never recursively hunt.
         val wrapped = File(selected, "Stardew Valley")
-        val selectedFinding = if (selected.isDirectory && !linked(selected) &&
-            !File(selected, "Stardew Valley.dll").exists() && wrapped.isDirectory)
+        val selectedFinding = if (selected.isAbsolute && !linked(selected) && selected.isDirectory &&
+            !File(selected, "Stardew Valley.dll").exists() && !linked(wrapped) && wrapped.isDirectory)
             game(wrapped) else game(selected)
         val smapiFinding = smapi(File(installationRoot, "smapi-internal"))
         val conflict = modern.status !in setOf(Status.MISSING, Status.INACCESSIBLE) &&

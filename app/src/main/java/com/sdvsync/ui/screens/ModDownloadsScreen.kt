@@ -28,7 +28,9 @@ import com.sdvsync.mods.ModDownloadEvidencePolicy
 import com.sdvsync.mods.NexusPairingAuthority
 import com.sdvsync.mods.NexusPairingBridge
 import com.sdvsync.mods.NexusArchiveProvenance
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -66,6 +68,7 @@ fun ModDownloadsScreen(
     }
     val journal = remember(context) { ModDownloadJournal(context) }
     val manager: ModDownloadManager = koinInject()
+    val installation: GameInstallationAdapter = koinInject()
     val reviewModel: ModManagerViewModel = koinViewModel()
     val reviewState by reviewModel.state.collectAsState()
     val progress by manager.progress.collectAsState()
@@ -98,7 +101,8 @@ fun ModDownloadsScreen(
                         val recordsAtScan = journal.list()
                         val archive = NexusArchiveProvenance.inspect(recordsAtScan, context.filesDir)
                         val report = NexusPairingAuthority.snapshot(recordsAtScan,
-                            File(CinderboxPaths.MODS_DIR), System.currentTimeMillis())
+                            installation.requireLocation(InstallationLocation.MODS, InstallationCapability.MANAGE_MODS),
+                            System.currentTimeMillis())
                         val rows = report.optJSONArray("items")
                         val matches = (0 until (rows?.length() ?: 0)).mapNotNull { index ->
                             rows?.optJSONObject(index)

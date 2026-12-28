@@ -37,8 +37,8 @@ GROUP_SCRIPTS = {
 GROUP_TESTS = {
     'downloads': ['test_cbnx01_nxm_ingress.py', 'test_ux08a_gate.py'],
     'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py'],
-    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py'],
-    'mods': ['test_m25_profile_gate.py'],
+    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py'],
+    'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_m9_kotlin_preview_scope.py'],
     'storage': ['test_r43c_gate.py'],
 }
 SENSITIVE_PATHS = ('.github/workflows/', 'scripts/ci/', 'scripts/devtool/ci_workflow_contract.py',
@@ -84,7 +84,9 @@ def classify(paths: list[str]) -> dict:
             groups.add('nexus')
         if p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/')) or 'ux0' in low:
             groups.add('ui')
-        if p.startswith(('app/src/main/java/com/sdvsync/mods/', 'app/src/test/java/com/sdvsync/mods/')) or 'm25_' in low:
+        if (p.startswith(('app/src/main/java/com/sdvsync/mods/', 'app/src/test/java/com/sdvsync/mods/',
+                          'app/src/main/java/com/sdvsync/installation/', 'app/src/test/java/com/sdvsync/installation/',
+                          'app/src/main/java/com/sdvsync/cinderbox/')) or 'm25_' in low or 'cbwork' in low):
             groups.add('mods')
         if p.startswith(('app/src/main/java/com/sdvsync/local/', 'app/src/main/java/com/sdvsync/download/')) or 'r43' in low:
             groups.add('storage')

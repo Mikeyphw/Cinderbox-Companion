@@ -1,7 +1,10 @@
 package com.sdvsync.mods
 
 import android.content.Context
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.cinderbox.CinderboxLabBoundary
 import com.sdvsync.BuildConfig
 import com.sdvsync.logging.AppLogger
@@ -27,14 +30,31 @@ import java.util.zip.ZipInputStream
 class ModFileManager(
     private val context: Context,
     private val parser: ModManifestParser,
-    private val modsDir: File = File(CinderboxPaths.MODS_DIR)
+    private val modsDir: File,
+    internal val installation: GameInstallationAdapter = CinderboxInstallationAdapter
 ) {
+    constructor(context: Context, parser: ModManifestParser) :
+        this(context, parser, CinderboxInstallationAdapter)
+
+    constructor(context: Context, parser: ModManifestParser, installation: GameInstallationAdapter) :
+        this(context, parser, installation.requireLocation(InstallationLocation.MODS,
+            InstallationCapability.MANAGE_MODS), installation)
+
     companion object {
         private const val TAG = "ModFileManager"
         private const val DISABLED_SUFFIX = ".disabled"
     }
 
     init {
+        check(installation.supports(InstallationCapability.MANAGE_MODS)) {
+            "This installation is not a writable mod backend"
+        }
+        // The existing direct-directory constructor is for isolated fixtures.
+        // Non-default adapters must use their own registered location.
+        check(installation === CinderboxInstallationAdapter ||
+            installation.ownsLocation(InstallationLocation.MODS, modsDir)) {
+            "Mod directory does not belong to the selected installation backend"
+        }
         if (BuildConfig.CBNX_LAB) CinderboxLabBoundary.requireModsRoot(modsDir)
     }
 
@@ -441,7 +461,7 @@ class ModFileManager(
     }
 
     private fun requireProductionOrganization(stopped: Boolean, observation: GameSessionObservation) {
-        check(!BuildConfig.CBNX_LAB && modsDir.canonicalFile == File(CinderboxPaths.MODS_DIR).canonicalFile) {
+        check(!BuildConfig.CBNX_LAB && installation.ownsLocation(InstallationLocation.MODS, modsDir)) {
             "Production organization is unavailable in the isolated lab"
         }
         check(ModOrganization.permitsReviewedWrite(stopped, observation)) {

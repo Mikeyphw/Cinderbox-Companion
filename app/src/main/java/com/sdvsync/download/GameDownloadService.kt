@@ -1,7 +1,8 @@
 package com.sdvsync.download
 
 import android.app.ActivityManager
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.M23CinderboxFirstPolicy
 import com.sdvsync.local.CinderboxDownloadDestination
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
@@ -189,12 +190,12 @@ class GameDownloadService : Service() {
             val recovery = GameDownloadRecovery(filesDir)
             val debugAlternative = DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(this) &&
                 !CinderboxDownloadDestination.isExactDestination(installRoot.path)
-            val scope = M23CinderboxFirstPolicy.assess(installRoot, File(CinderboxPaths.ROOT_DIR))
+            val scope = M23CinderboxFirstPolicy.assess(installRoot, CinderboxInstallationAdapter.location(InstallationLocation.ROOT))
             val ownedUpdate = recovery.pending()?.takeIf { it.updateMode }
             if (ownedUpdate != null) {
                 check(R43BLiveUpdatePolicy.LIVE_UPDATES_ENABLED &&
                     R43BLiveUpdatePolicy.DEVICE_ACCEPTED && !debugAlternative &&
-                    installRoot.path == CinderboxPaths.GAME_FILES_DIR) {
+                    CinderboxDownloadDestination.isExactDestination(installRoot.path)) {
                     "Unqualified or redirected update service intent"
                 }
                 // Service intents do not bypass the R43-C game-launch interlock.

@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.sdvsync.cinderbox.CinderboxLayoutEvents
+import com.sdvsync.installation.InstallationLayoutEvents
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.ModUpdatePolicy
@@ -19,7 +19,8 @@ import com.sdvsync.mods.LoadoutPlan
 import com.sdvsync.mods.ProfileSwitchReceipt
 import com.sdvsync.mods.ProfileConfigBackup
 import com.sdvsync.mods.ProfileConfigReview
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.PlatformStoragePaths
 import com.sdvsync.mods.models.SaveModAssociation
 import com.sdvsync.mods.DependencyQueue
@@ -31,7 +32,6 @@ import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.OrganizationInventory
 import com.sdvsync.mods.OrganizationRequest
 import com.sdvsync.mods.OrganizationPreview
-import com.sdvsync.mods.OrganizationGameProbe
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.GameSessionObservation
 import com.sdvsync.mods.GameSessionSafety
@@ -203,7 +203,8 @@ class ModManagerViewModel(
 
     init {
         viewModelScope.launch {
-            CinderboxLayoutEvents.changed.collect {
+            InstallationLayoutEvents.changed.collect { installationId ->
+                if (installationId != fileManager.installation.id) return@collect
                 synchronized(inventoryLock) {
                     inventoryEpoch++
                     inventoryRevision = -1L
@@ -1040,7 +1041,7 @@ class ModManagerViewModel(
         if (opened.filesystemWitness == null || _state.value.isCheckingGameStatus) return
         _state.update { it.copy(isCheckingGameStatus = true, gameStatusForBulk = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val observation = OrganizationGameProbe.observe(context)
+            val observation = fileManager.installation.observeGameSession(context)
             _state.update { state ->
                 if (state.bulkPreview !== opened) state.copy(isCheckingGameStatus = false)
                 else state.copy(isCheckingGameStatus = false, gameStatusForBulk = observation)
@@ -1100,7 +1101,7 @@ class ModManagerViewModel(
             var error: String? = null
             var observation: GameSessionObservation? = null
             try {
-                val observed = OrganizationGameProbe.observe(context)
+                val observed = fileManager.installation.observeGameSession(context)
                 observation = observed
                 count = apply(observed)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -1140,7 +1141,7 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             var committed = false
             try {
-                val observation = OrganizationGameProbe.observe(context)
+                val observation = fileManager.installation.observeGameSession(context)
                 check(_state.value.bulkPreview === approved) { "Bulk review changed" }
                 val count = fileManager.commitReviewedSelection(approved, stopped, observation)
                 committed = true
@@ -1158,13 +1159,14 @@ class ModManagerViewModel(
 
     // ── Profiles ─────────────────────────────────────────────────────────
 
-    /** Observe only the canonical local Cinderbox Saves directory, not arbitrary imported paths. */
+    /** Observe only the adapter-owned local Saves directory, not arbitrary imported paths. */
     private fun localLoadoutSaves(): List<String> {
         check(!com.sdvsync.BuildConfig.CBNX_LAB) { "Production saves unavailable in isolated lab" }
-        val root = File(CinderboxPaths.SAVES_DIR)
+        val root = fileManager.installation.requireLocation(InstallationLocation.SAVES,
+            InstallationCapability.SAVE_PROFILE_BINDINGS)
         check(PlatformStoragePaths.inspect(root).safe &&
             java.nio.file.Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            "Local Cinderbox Saves folder unavailable"
+            "Local Saves folder unavailable"
         }
         val names = mutableListOf<String>()
         var visited = 0
@@ -1260,7 +1262,7 @@ class ModManagerViewModel(
                 "Saved profile changed; review again"
             }
             val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
-                else OrganizationGameProbe.observe(context)
+                else fileManager.installation.observeGameSession(context)
             val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
             else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
             loadInstalledMods()
@@ -1278,7 +1280,7 @@ class ModManagerViewModel(
     suspend fun restoreAdvancedConfig(review: ProfileConfigReview, stopped: Boolean) =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             fileManager.restoreProfileConfig(review, stopped, if (com.sdvsync.BuildConfig.CBNX_LAB)
-                GameSessionObservation.UNKNOWN else OrganizationGameProbe.observe(context))
+                GameSessionObservation.UNKNOWN else fileManager.installation.observeGameSession(context))
         }
 
     suspend fun removeAdvancedConfigBackup(id: String) =

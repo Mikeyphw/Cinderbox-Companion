@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,7 +15,13 @@ import com.sdvsync.local.InstallationSnapshot
 import com.sdvsync.local.M23InstallationDiscovery
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.BuildConfig
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.cinderbox.CinderboxLabBoundary
+import com.sdvsync.installation.ExternalGameInstallationAdapter
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationLocation
+import org.koin.compose.koinInject
 import com.sdvsync.download.GameRepairPreview
 import com.sdvsync.download.VerifiedGameRepair
 import kotlinx.coroutines.launch
@@ -33,26 +38,35 @@ import java.io.File
 fun InstallationHealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("m4_local_install", android.content.Context.MODE_PRIVATE) }
-    var selectedPath by remember { mutableStateOf(prefs.getString("game_dir", null) ?: "/storage/emulated/0/Download/StardewValley") }
+    val managed: GameInstallationAdapter = koinInject()
+    val managedGame = checkNotNull(managed.location(InstallationLocation.GAME)).path
+    var selectedPath by remember { mutableStateOf(
+        if (BuildConfig.CBNX_LAB) managedGame else
+            prefs.getString("inspection_game_dir", null) ?: prefs.getString("game_dir", null) ?:
+            File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                "StardewValley").path
+    ) }
+    var observedPath by remember { mutableStateOf(selectedPath) }
     var refresh by remember { mutableIntStateOf(0) }
     var report by remember { mutableStateOf<InstallationSnapshot?>(null) }
     val repairEngine = remember(context) { VerifiedGameRepair(context.filesDir) }
     val repairScope = rememberCoroutineScope()
     var repairTarget by remember { mutableStateOf(
-        prefs.getString("m10_repair_target", CinderboxPaths.GAME_FILES_DIR) ?: CinderboxPaths.GAME_FILES_DIR
+        if (BuildConfig.CBNX_LAB) managedGame else
+            prefs.getString("m10_repair_target", managedGame) ?: managedGame
     ) }
     var repairPreview by remember { mutableStateOf<GameRepairPreview?>(null) }
     var repairBusy by remember { mutableStateOf(false) }
     var repairMessage by remember { mutableStateOf("") }
     LaunchedEffect(selectedPath, repairTarget) { repairPreview = null }
-    LaunchedEffect(selectedPath, refresh) {
+    LaunchedEffect(observedPath, refresh) {
+        report = null
         report = withContext(Dispatchers.IO) {
-            @Suppress("DEPRECATION")
-            val installed = try { context.packageManager.getPackageInfo("com.game.cinderbox", 0); true to true }
-            catch (_: PackageManager.NameNotFoundException) { false to true }
-            catch (_: SecurityException) { false to false } // Visibility failure does not prove absence.
-            InstallationScanner.scan(File(selectedPath), installed.first,
-                File(CinderboxPaths.ROOT_DIR), installed.second)
+            val packageState = CinderboxInstallationAdapter.observePackage(context)
+            val inspected = ExternalGameInstallationAdapter(File(observedPath))
+            // Lab never probes a user-supplied real game path.
+            CinderboxLabBoundary.requirePrivate(File(observedPath))
+            InstallationScanner.scan(inspected, packageState.installed, packageState.visibilityKnown)
         }
     }
     Scaffold(topBar = { StardewTopAppBar("Installation health", navigationIcon = {
@@ -61,12 +75,21 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
         R44BResponsiveColumn(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             Text("Read-only checks. Detection is not cryptographic integrity verification.", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(value = selectedPath, onValueChange = {
-                selectedPath = it
-                prefs.edit().putString("game_dir", it).apply()
-            }, label = { Text("Selected game folder") }, modifier = Modifier.fillMaxWidth())
+            Text("Managed installation: ${managed.displayName}", style = MaterialTheme.typography.titleMedium)
+            Text("Mods: ${managed.location(InstallationLocation.MODS)?.path.orEmpty()}",
+                style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { refresh++ }) { Text("Rescan installations") }
+            OutlinedTextField(value = selectedPath, onValueChange = { selectedPath = it },
+                enabled = !BuildConfig.CBNX_LAB, label = { Text("Game folder to inspect") },
+                modifier = Modifier.fillMaxWidth())
+            Text("Inspection only. This does not change where mods, saves or game downloads are managed.",
+                style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                observedPath = selectedPath
+                prefs.edit().putString("inspection_game_dir", selectedPath).apply()
+                refresh++
+            }) { Text("Rescan installations") }
             Spacer(Modifier.height(16.dp))
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
@@ -79,7 +102,8 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             OutlinedTextField(value = repairTarget, onValueChange = {
                 repairTarget = it
                 prefs.edit().putString("m10_repair_target", it).apply()
-            }, label = { Text("Existing installation to repair") }, modifier = Modifier.fillMaxWidth())
+            }, enabled = !BuildConfig.CBNX_LAB,
+                label = { Text("Existing installation to repair") }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Button(enabled = !repairBusy, onClick = {
                 repairScope.launch {
@@ -87,6 +111,8 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
                     repairMessage = ""
                     val outcome = withContext(Dispatchers.IO) {
                         runCatching {
+                            CinderboxLabBoundary.requirePrivate(File(selectedPath))
+                            CinderboxLabBoundary.requirePrivate(File(repairTarget))
                             check(repairEngine.recover()) {
                                 "Interrupted repair cannot be safely recovered; inspect files manually"
                             }

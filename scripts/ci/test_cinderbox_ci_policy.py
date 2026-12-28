@@ -28,6 +28,19 @@ class ClassificationTests(TestCase):
         self.assertIn('nex_r5_gate.py', x['source_gates'])
         self.assertIn('cbnx01_gate.py', x['source_gates'])
 
+    def test_installation_adapter_changes_run_workspace_contracts(self):
+        for path in (
+            'app/src/main/java/com/sdvsync/installation/GameInstallationAdapter.kt',
+            'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt',
+            'scripts/devtool/test_cbwork03_adapters.py',
+        ):
+            result = policy.classify([path])
+            self.assertIn('test_cbwork02_lifecycle.py', result['source_tests'])
+            self.assertIn('test_cbwork03_adapters.py', result['source_tests'])
+            self.assertIn('test_m9_kotlin_preview_scope.py', result['source_tests'])
+            if path.startswith('app/'):
+                self.assertTrue(result['needs_android'])
+
     def test_unknown_android_fails_closed_to_broad_contracts(self):
         x = policy.classify(['app/src/main/java/com/sdvsync/unknown/BrandNew.kt'])
         self.assertTrue(x['needs_android'])

@@ -1,6 +1,9 @@
 package com.sdvsync.mods
 
 import android.content.ContextWrapper
+import com.sdvsync.installation.ExternalGameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -12,6 +15,23 @@ import org.junit.runner.RunWith
 /** Catalog installed badges never migrate legacy paths or recover local transactions. */
 @RunWith(AndroidJUnit4::class)
 class ModCatalogIsolationDeviceTest {
+    @Test fun inspectionAdapterCannotEnterWritableModService() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(base.cacheDir.toPath(), "work03-inspection-").toFile()
+        try {
+            val adapter = ExternalGameInstallationAdapter(root)
+            assertTrue(adapter.supports(InstallationCapability.INSPECT_GAME))
+            assertFalse(adapter.supports(InstallationCapability.MANAGE_MODS))
+            assertNull(adapter.location(InstallationLocation.MODS))
+            assertTrue(runCatching { ModFileManager(base, ModManifestParser(), adapter) }.isFailure)
+            val admission = ModDownloadManager(base, adapter).startDownload(
+                "https://example.invalid/fixture.zip", "Fixture", "1", "nexus", "2")
+            assertFalse(admission.accepted)
+            assertEquals("STORAGE_UNAVAILABLE", admission.reason)
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun catalogObservationPreservesLegacyFolderAndBytes() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val root = Files.createTempDirectory(base.cacheDir.toPath(), "mod11-catalog-").toFile()

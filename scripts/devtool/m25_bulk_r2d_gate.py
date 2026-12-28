@@ -27,7 +27,8 @@ assert 'ps -A -o NAME' in probe
 assert 'probe_code' in probe and 'exit 41' in probe
 assert 'runCatching { exitCode() }.getOrNull()' in probe
 assert 'fun checkGameStatusForBulk()' in vm
-assert 'OrganizationGameProbe.observe(context)' in vm
+assert 'fileManager.installation.observeGameSession(context)' in vm
+assert 'OrganizationGameProbe.observe(context)' in (ROOT/'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt').read_text()
 assert 'bulkPreview !== opened' in vm
 assert 'Text("Check game status")' in ui
 assert 'No folders were changed during preview.' in ui

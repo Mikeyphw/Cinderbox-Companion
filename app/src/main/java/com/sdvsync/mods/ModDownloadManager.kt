@@ -1,9 +1,11 @@
 package com.sdvsync.mods
 
 import android.content.Context
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.StoragePreflight
-import java.io.File
 import com.sdvsync.mods.models.ModDownloadProgress
 import com.sdvsync.mods.models.ModDownloadState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,7 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Admission is journal-atomic; @Synchronized on this manager is NOT the concurrency boundary. */
-class ModDownloadManager(private val context: Context) {
+class ModDownloadManager(private val context: Context,
+                         private val installation: GameInstallationAdapter = CinderboxInstallationAdapter) {
     companion object { internal val _progress = MutableStateFlow(ModDownloadProgress()) }
     val progress: StateFlow<ModDownloadProgress> = _progress.asStateFlow()
 
@@ -19,7 +22,8 @@ class ModDownloadManager(private val context: Context) {
                       fileId: String = "", requestedJobId: String? = null, forceReview: Boolean = false): ModDownloadAdmission {
         // Storage preflight precedes journal allocation. A failed preflight leaves no ghost QUEUED row.
         val storageReady = runCatching {
-            StoragePreflight.requireWritable(File(CinderboxPaths.MODS_DIR))
+            StoragePreflight.requireWritable(installation.requireLocation(
+                InstallationLocation.MODS, InstallationCapability.MANAGE_MODS))
             StoragePreflight.requireWritable(context.cacheDir)
         }.isSuccess
         if (!storageReady) return refused("STORAGE_UNAVAILABLE", modName)

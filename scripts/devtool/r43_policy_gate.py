@@ -10,6 +10,8 @@ REPO = Path(__file__).resolve().parents[2]
 FILES = {
     "policy": "app/src/main/java/com/sdvsync/local/CinderboxDownloadDestination.kt",
     "path": "app/src/main/java/com/sdvsync/cinderbox/CinderboxPaths.kt",
+    "boundary": "app/src/main/java/com/sdvsync/cinderbox/CinderboxLabBoundary.kt",
+    "adapter": "app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt",
     "viewmodel": "app/src/main/java/com/sdvsync/ui/viewmodels/GameDownloadViewModel.kt",
     "manager": "app/src/main/java/com/sdvsync/download/GameDownloadManager.kt",
     "service": "app/src/main/java/com/sdvsync/download/GameDownloadService.kt",
@@ -42,8 +44,10 @@ def check(repo: Path = REPO) -> dict:
     cfg = source["devtool"]
     workflow = source["workflow"]
     test = source["kotlin_test"]
-    assert 'const val GAME_FILES_DIR = "$DESKTOP_DIR/GameFiles"' in paths
-    assert 'const val ROOT_DIR = "/storage/emulated/0/StardewValley"' in paths
+    assert 'val GAME_FILES_DIR: String get() = "$DESKTOP_DIR/GameFiles"' in paths
+    assert 'val ROOT_DIR: String get() = CinderboxLabBoundary.root()' in paths
+    assert '"/storage/emulated/0/StardewValley"' in source["boundary"]
+    assert 'InstallationLocation.GAME -> CinderboxPaths.GAME_FILES_DIR' in source["adapter"]
     for piece in (
         'selected.path != gameFiles.absolutePath', 'PlatformStoragePaths.inspect(selected)',
         'if (!root.isDirectory)', 'if (!desktop.isDirectory)',
@@ -51,7 +55,7 @@ def check(repo: Path = REPO) -> dict:
         'StoragePreflight.requireWritable(selected)', 'Code.READY_NEW_INSTALL',
     ):
         assert piece in guard, f"R43_GUARD_MISSING:{piece}"
-    assert "CinderboxPaths.GAME_FILES_DIR\n        }" in vm, "R43_PRODUCTION_DEFAULT_MISSING"
+    assert "installation.location(InstallationLocation.GAME).path\n        }" in vm, "R43_PRODUCTION_DEFAULT_MISSING"
     assert "val debugAlternative = isDebugAlternative(current.installDirectory)" in vm
     assert "if (debugAlternative && (" in vm, "R43_LEGACY_M23_NOT_ISOLATED"
     assert "if (!debugAlternative) {" in vm
@@ -69,7 +73,7 @@ def check(repo: Path = REPO) -> dict:
     assert 'DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(this)' in service
     assert "if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current)) {" in wizard
     assert "Game destination · Cinderbox" in screen
-    assert "state.installDirectory != CinderboxPaths.GAME_FILES_DIR" in screen
+    assert "!CinderboxDownloadDestination.isExactDestination(state.installDirectory)" in screen
     assert "val showCopyButton = state.isCinderboxSetup && !copySucceeded &&" in screen
     assert "fun promoteStaged(destination: File)" in recovery
     assert 'check(!safe.exists()) { "Target appeared during staged transfer; no overwrite" }' in recovery

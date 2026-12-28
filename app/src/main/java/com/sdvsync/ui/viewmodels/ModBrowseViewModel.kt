@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.R
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.installation.InstallationLayoutEvents
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModMetadata
@@ -131,12 +132,16 @@ class ModBrowseViewModel(
             checkApiKey()
         }
         viewModelScope.launch {
+            InstallationLayoutEvents.changed.collect { installationId ->
+                if (installationId == fileManager.installation.id) invalidateInstalledBadges()
+            }
+        }
+        viewModelScope.launch {
             var revision = fileManager.inventoryChanges.value.revision
             fileManager.inventoryChanges.collect { change ->
                 if (change.revision != revision) {
                     revision = change.revision
-                    installedBadgeJob?.cancel()
-                    _state.update { it.copy(installedSourceIds = emptySet(), installedStatusUnavailable = true) }
+                    invalidateInstalledBadges()
                 }
             }
         }
@@ -175,6 +180,11 @@ class ModBrowseViewModel(
         }
     }
 
+
+    private fun invalidateInstalledBadges() {
+        installedBadgeJob?.cancel()
+        _state.update { it.copy(installedSourceIds = emptySet(), installedStatusUnavailable = true) }
+    }
 
     /** Optional local enrichment. Broken or inaccessible Mods cannot stop browsing. */
     fun refreshInstalledSourceIds() {
