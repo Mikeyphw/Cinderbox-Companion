@@ -26,17 +26,17 @@ internal class RootLocalReader(private val destination: LocalFolderReadPolicy.De
         val script = """
             ${guard(path)}
             dir=${RootShell.quote(path.path)}
-            [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || exit 72
+            [ -d "${'$'}dir" ] && [ -r "${'$'}dir" ] && [ -x "${'$'}dir" ] || exit 72
             count=0
-            for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-                [ -e "$entry" ] || [ -L "$entry" ] || continue
-                count=$((count + 1))
-                [ "$count" -le ${LocalFolderPreview.MAX_CHILDREN} ] || exit 73
-                if [ -L "$entry" ]; then kind=X
-                elif [ -d "$entry" ]; then kind=D
-                elif [ -f "$entry" ]; then kind=F
+            for entry in "${'$'}dir"/* "${'$'}dir"/.[!.]* "${'$'}dir"/..?*; do
+                [ -e "${'$'}entry" ] || [ -L "${'$'}entry" ] || continue
+                count=${'$'}((count + 1))
+                [ "${'$'}count" -le ${LocalFolderPreview.MAX_CHILDREN} ] || exit 73
+                if [ -L "${'$'}entry" ]; then kind=X
+                elif [ -d "${'$'}entry" ]; then kind=D
+                elif [ -f "${'$'}entry" ]; then kind=F
                 else kind=X; fi
-                printf '%s|%s\000' "$kind" "${entry##*/}" || exit 74
+                printf '%s|%s\000' "${'$'}kind" "${'$'}{entry##*/}" || exit 74
             done
         """.trimIndent()
         val data = run(script, PrivilegedLocalRead.MAX_LIST_BYTES) ?: return null
