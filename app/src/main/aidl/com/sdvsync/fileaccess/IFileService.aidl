@@ -1,5 +1,7 @@
 package com.sdvsync.fileaccess;
 
+import android.os.ParcelFileDescriptor;
+
 interface IFileService {
     void destroy() = 16777114;
     boolean fileExists(String path) = 1;
@@ -16,4 +18,5 @@ interface IFileService {
     String[] listLocalReadFolder(String destination, String relative) = 10;
     byte[] readLocalModManifest(String destination, String relative) = 11;
     byte[] transactModFolders(in byte[] request) = 12;
+    void transactModArchive(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 13;
 }

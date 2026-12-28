@@ -63,7 +63,7 @@ assert 'downloadLinkRequest.compareAndSet(false, true)' in vm, 'CBNX02_LINK_SING
 require(SCREENS+'ModDownloadsScreen.kt', [
     'cbnx02.downloads.review', 'cbnx02.downloads.job',
     'cbnx02.downloads.approval-toggle', 'onOpenMod', 'journal.clearHistory()',
-    'reviewModel.confirmPendingReview(reviewState)', 'isReviewHead = record.id == reviewHead.jobId',
+    'reviewModel.confirmPendingReview(reviewState, it)', 'isReviewHead = record.id == reviewHead.jobId',
     'record.id == selectedJobId', 'statusBarsPadding().navigationBarsPadding()',
     'previewMatchesCurrentArchive && reviewCount > 0'])
 require(SCREENS+'ApprovedModsScreen.kt', ['cbnx02.mods.download-activity'])

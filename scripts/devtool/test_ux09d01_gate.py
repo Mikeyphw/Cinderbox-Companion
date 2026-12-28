@@ -67,8 +67,8 @@ class SourceContracts(unittest.TestCase):
   with self.assertRaisesRegex(AssertionError,'HOSTED_FUNCTIONAL_TEST_MISSING'):check(self.root)
  def test_missing_workflow_trigger_refused(self):
   rel='.github/workflows/cinderbox-ux09d01-normal-visual.yml'
-  self.modify(rel,"      - 'app/src/main/java/com/sdvsync/MainActivity.kt'", "      - 'not/main.kt'")
-  with self.assertRaisesRegex(AssertionError,'MISSING_MAIN_TRIGGER'):check(self.root)
+  self.modify(rel,"workflow_dispatch:", "unused_trigger:")
+  with self.assertRaisesRegex(AssertionError,'MISSING_MANUAL_TRIGGER'):check(self.root)
  def test_missing_status_bar_contrast_refused(self):
   p='app/src/main/java/com/sdvsync/MainActivity.kt'
   self.modify(p,'SystemBarStyle.dark','SystemBarStyle.auto')

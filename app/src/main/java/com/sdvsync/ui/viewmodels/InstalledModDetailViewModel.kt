@@ -25,6 +25,10 @@ data class InstalledModDetailState(
     val isLoading: Boolean = true,
     val showRemoveDialog: Boolean = false,
     val removed: Boolean = false,
+    val removalReview: ModFileManager.RemovalReview? = null,
+    val removalBusy: Boolean = false,
+    val removalError: String? = null,
+    val loadError: String? = null,
     val updateInfo: ModUpdateInfo? = null,
     val metadata: ModMetadata? = null,
     val isCheckingUpdate: Boolean = false,
@@ -54,7 +58,10 @@ class InstalledModDetailViewModel(
 
     private fun loadMod() {
         viewModelScope.launch(Dispatchers.IO) {
-            val mods = fileManager.listInstalledMods()
+            val mods = try { fileManager.listInstalledModsForDisplay() } catch (e: Exception) {
+                _state.update { it.copy(isLoading = false, loadError = e.message ?: "Storage unavailable") }
+                return@launch
+            }
             val mod = mods.find { it.manifest.uniqueID.equals(uniqueId, ignoreCase = true) }
             val metadata = dataStore.getModMetadata(uniqueId)
             val updateCache = dataStore.getUpdateCache()
@@ -77,29 +84,44 @@ class InstalledModDetailViewModel(
     fun toggleMod(enable: Boolean) {
         val mod = _state.value.mod ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val success = if (enable) {
-                fileManager.enableMod(mod.folderName)
-            } else {
-                fileManager.disableMod(mod.folderName)
+            runCatching {
+                check(if (enable) fileManager.enableMod(mod.folderName) else fileManager.disableMod(mod.folderName))
+            }.onSuccess { loadMod() }.onFailure {
+                _state.update { state -> state.copy(loadError = it.message ?: "Cannot change mod") }
             }
-            if (success) loadMod()
         }
     }
 
     fun showRemoveDialog() {
-        _state.update { it.copy(showRemoveDialog = true) }
+        val mod = _state.value.mod ?: return
+        if (_state.value.removalBusy) return
+        _state.update { it.copy(showRemoveDialog = true, removalReview = null, removalBusy = true, removalError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
+                _state.update { it.copy(removalReview = review, removalBusy = false) }
+            } catch (e: Exception) {
+                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Removal review failed") }
+            }
+        }
     }
 
     fun dismissRemoveDialog() {
-        _state.update { it.copy(showRemoveDialog = false) }
+        if (!_state.value.removalBusy) _state.update { it.copy(showRemoveDialog = false, removalReview = null) }
     }
 
-    fun confirmRemove() {
-        val mod = _state.value.mod ?: return
+    fun confirmRemove(stopped: Boolean) {
+        val review = _state.value.removalReview ?: return
+        if (!stopped || _state.value.removalBusy) return
+        _state.update { it.copy(removalBusy = true, removalReview = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            if (fileManager.removeMod(mod.folderName)) {
-                dataStore.removeModMetadata(mod.manifest.uniqueID)
-                _state.update { it.copy(removed = true, showRemoveDialog = false) }
+            try {
+                check(fileManager.removeReviewed(review, stopped))
+                // Metadata cleanup is secondary to the already committed filesystem operation.
+                runCatching { dataStore.removeModMetadata(review.uniqueId) }
+                _state.update { it.copy(removed = true, showRemoveDialog = false, removalBusy = false) }
+            } catch (e: Exception) {
+                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Removal failed; review again") }
             }
         }
     }

@@ -11,7 +11,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
             'val preview = ModArchivePreview(digest, changes,', 1)[0]
         self.assertIn('val matches = currentMods.filter', preview)
         self.assertIn('require(matches.size <= 1)', preview)
-        self.assertIn('check(!target.exists() || matches.isNotEmpty())', preview)
+        self.assertIn('check(!exists || matches.isNotEmpty())', preview)
         self.assertNotIn('check(!target.exists() || existing != null)', preview)
 
     def test_review_and_commit_are_destination_scoped(self):
@@ -31,7 +31,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertNotIn('extractZip(', commit)
         self.assertNotIn('scanInventory', commit)
         self.assertIn('val entries = plan.entries', commit)
-        self.assertLess(commit.index('currentReview.approvalKey == approvedReviewKey'), commit.index('batchTransactions.install('))
+        self.assertLess(commit.index('currentReview.approvalKey == approvedReviewKey'), commit.index('plan.transaction.install('))
         vm = (base / 'ui/viewmodels/ModManagerViewModel.kt').read_text()
         init = vm.split('    init {', 1)[1].split('private val _health', 1)[0]
         self.assertIn('fileManager.inventoryChanges.collect', init)
@@ -54,7 +54,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         for guard in ('NOFOLLOW_LINKS', 'MAX_ENTRIES', 'MAX_MANIFEST_BYTES', 'MAX_ISSUES', 'SCAN_LIMIT'):
             self.assertIn(guard, health)
         self.assertLess(source.index('val incomingManifests = manifests.map'),
-                        source.index('val inventory = try { scanInventoryForReview(ids) }'))
+                        source.index('val inventory = try { scanInventoryForReview(ids, remote) }'))
         self.assertIn('currentReview.approvalKey == approvedReviewKey', source)
 
     def test_diagnostic_entry_points_are_available_without_inventory(self):

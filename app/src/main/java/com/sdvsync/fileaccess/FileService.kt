@@ -71,6 +71,16 @@ class FileService : IFileService.Stub() {
         try { PrivilegedModFolderWorker.execute(request) }
         catch (_: Exception) { throw RemoteException("Folder transaction refused or unresolved") }
 
+    override fun transactModArchive(request: android.os.ParcelFileDescriptor, response: android.os.ParcelFileDescriptor) {
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(request).use { input ->
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(response).use { output ->
+                    PrivilegedArchiveWorker.execute(input, output)
+                }
+            }
+        } catch (_: Exception) { throw RemoteException("Archive transaction refused or unresolved") }
+    }
+
     override fun destroy() = exitProcess(0)
 
     override fun fileExists(path: String): Boolean = try {

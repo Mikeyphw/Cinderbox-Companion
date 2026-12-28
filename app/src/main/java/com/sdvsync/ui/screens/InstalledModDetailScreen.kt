@@ -72,7 +72,7 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
                 if (state.isLoading) {
                     CircularProgressIndicator()
                 } else {
-                    Text("Mod not found")
+                    Text(state.loadError ?: "Mod not found")
                 }
             }
             return@Scaffold
@@ -85,6 +85,7 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            state.loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             // Info card
             SectionHeader(stringResource(R.string.mods_info))
             Spacer(Modifier.height(8.dp))
@@ -385,22 +386,32 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
 
         // Remove confirmation dialog
         if (state.showRemoveDialog) {
-            StardewDialog(
+            val review = state.removalReview
+            var stopped by remember(review) { mutableStateOf(false) }
+            AlertDialog(
                 onDismissRequest = { viewModel.dismissRemoveDialog() },
-                title = stringResource(R.string.mods_remove_confirm_title, mod.manifest.name),
-                text = stringResource(R.string.mods_remove_confirm_message),
-                confirmButton = {
-                    StardewButton(
-                        onClick = { viewModel.confirmRemove() },
-                        variant = StardewButtonVariant.Danger
-                    ) {
-                        Text(stringResource(R.string.mods_remove_confirm))
+                title = { Text("Remove ${mod.manifest.name}?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.removalBusy) CircularProgressIndicator()
+                        state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (review != null) {
+                            Text("${review.folder} · ${review.version}")
+                            Text("Access: ${review.provider}. A verified snapshot will be retained before removal.")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = stopped, onCheckedChange = { stopped = it })
+                                Text("Cinderbox and Stardew Valley are fully closed")
+                            }
+                        }
                     }
                 },
+                confirmButton = {
+                    if (review != null) Button(enabled = stopped && !state.removalBusy,
+                        onClick = { viewModel.confirmRemove(stopped) }) { Text("Remove") }
+                    else if (!state.removalBusy) TextButton(onClick = viewModel::showRemoveDialog) { Text("Review again") }
+                },
                 dismissButton = {
-                    StardewButton(onClick = { viewModel.dismissRemoveDialog() }) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
+                    TextButton(enabled = !state.removalBusy, onClick = viewModel::dismissRemoveDialog) { Text("Cancel") }
                 }
             )
         }

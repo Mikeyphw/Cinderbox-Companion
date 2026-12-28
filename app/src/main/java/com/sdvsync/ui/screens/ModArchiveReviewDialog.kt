@@ -25,7 +25,7 @@ internal fun ModArchiveReviewDialog(
     matchesHead: Boolean,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
-    onInstall: () -> Unit,
+    onInstall: (Boolean) -> Unit,
     onDiscard: () -> Unit,
     onMode: (ModReplacementMode, Boolean) -> Unit,
     onCategory: (String) -> Unit,
@@ -36,6 +36,8 @@ internal fun ModArchiveReviewDialog(
 ) {
     val busy = state.isPreparingReview || state.isApplyingReview
     val preview = state.pendingPreview.takeIf { matchesHead }
+    var stopped by remember(preview?.approvalKey) { mutableStateOf(false) }
+    val privileged = preview?.storageProvider?.let { it != "DIRECT" } == true
     var details by remember(state.pendingJobId, state.pendingDigest) { mutableStateOf(false) }
     var discardConfirm by remember(state.pendingJobId, state.pendingDigest, state.pendingModId,
         state.pendingFileId, state.pendingSource, state.pendingLabel, state.pendingBatchManaged) { mutableStateOf(false) }
@@ -126,8 +128,14 @@ internal fun ModArchiveReviewDialog(
                                     modifier = Modifier.weight(1f).testTag("cbreview.discard")) { Text("Discard") }
                             }
                         }
+                        if (privileged) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = stopped, onCheckedChange = { stopped = it }, enabled = !busy,
+                                modifier = Modifier.testTag("cbreview.stopped"))
+                            Text("I fully closed Cinderbox and Stardew Valley (${preview?.storageProvider})",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         val install: @Composable (Modifier) -> Unit = { modifier ->
-                            Button(onClick = onInstall, enabled = matchesHead && state.canInstallReviewed,
+                            Button(onClick = { onInstall(stopped) }, enabled = matchesHead && state.canInstallReviewed && (!privileged || stopped),
                                 modifier = modifier.testTag("cbreview.install")) { Text("Install") }
                         }
                         if (compactActions) Column(Modifier.fillMaxWidth().testTag("cbwork08.review.stacked")) {

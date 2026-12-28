@@ -25,7 +25,9 @@ data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChan
                              val category: String = "",
                              val replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
                              val manifests: List<com.sdvsync.mods.models.ModManifest> = emptyList(),
-                             val inventoryWarning: String? = null) {
+                             val inventoryWarning: String? = null,
+                             val storageBinding: String = "",
+                             val storageProvider: String = "DIRECT") {
     val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
     fun replacementChoicesComplete(selected: ModReplacementMode?): Boolean =
         !requiresReplacement || selected == replacementMode || changes.filter { it.action != "ADD" }.all {
@@ -34,9 +36,9 @@ data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChan
     val approvalKey: String get() = sha256 + ":" + existingDigest + ":" + replacementMode.name + ":" + category + ":" + changes.joinToString("|") {
         "${it.uniqueId}:${it.folder}:${it.action}:${it.added}:${it.replaced}:${it.removed}"
     } + (inventoryWarning?.let { ":inventory-warning:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) } ?: "") +
-        if (replacementOverrides.isEmpty()) "" else replacementOverrides.toSortedMap().entries.joinToString("|", prefix = ":overrides:") {
-        java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.key.toByteArray(Charsets.UTF_8)) + "=" + it.value.name
-    }
+        (if (replacementOverrides.isEmpty()) "" else replacementOverrides.toSortedMap().entries.joinToString("|", prefix = ":overrides:") {
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.key.toByteArray(Charsets.UTF_8)) + "=" + it.value.name
+        }) + (if (storageBinding.isEmpty()) "" else ":storage:$storageBinding")
 }
 
 data class ModSnapshot(val id: String, val folder: String, val createdAt: Long)
@@ -76,6 +78,19 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
         val relative = ModTreePaths.relative(modsDir, folder)
         ModTreePaths.resolve(modsDir, relative)
         if (!folder.exists()) return null
+        return retainSnapshot(relative, folder, null)
+    }
+
+    /** The provider exports readable bytes; the journal keeps the original relative identity. */
+    fun snapshot(source: BatchSnapshotSource): ModSnapshot {
+        validateName(source.name)
+        ensureNoLinks(source.files)
+        val hasher = DirectBatchPhysicalBackend(modsDir)
+        check(hasher.treeHash(source.files) == source.expectedHash) { "Snapshot source changed" }
+        return retainSnapshot(source.name, source.files, source.expectedHash)
+    }
+
+    private fun retainSnapshot(relative: String, folder: File, expectedHash: String?): ModSnapshot {
         check(folder.isDirectory) { "Mod replacement target is not a directory" }
         ensureNoLinks(folder)
         check(backupRoot.mkdirs() || backupRoot.isDirectory) { "Cannot create retained mod backup directory" }
@@ -86,6 +101,9 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
         try {
             val data = File(staging, "files")
             check(folder.copyRecursively(data, overwrite = false)) { "Mod snapshot copy failed" }
+            if (expectedHash != null) check(DirectBatchPhysicalBackend(modsDir).treeHash(data) == expectedHash) {
+                "Retained mod snapshot differs from the approved original"
+            }
             val metadata = Properties().apply {
                 setProperty("folder", relative)
                 setProperty("created_at", System.currentTimeMillis().toString())

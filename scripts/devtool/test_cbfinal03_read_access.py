@@ -44,7 +44,7 @@ class LocalReadBoundary(unittest.TestCase):
         self.assertNotIn("ModManagerViewModel", view)
         manager = source("ui/viewmodels/ModManagerViewModel.kt")
         self.assertNotIn("CinderboxReadAccess", manager)
-        self.assertIn("fileManager.listInstalledMods()", manager)
+        self.assertIn("fileManager.listInstalledModsForDisplay()", manager)
         self.assertIn("installedMods = emptyList()", manager)
         dst = source("local/CinderboxDownloadDestination.kt")
         self.assertIn("when (LocalFolderReadPolicy.state(selected))", dst)

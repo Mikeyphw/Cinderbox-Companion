@@ -1,0 +1,160 @@
+package com.sdvsync.fileaccess
+
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import com.sdvsync.mods.*
+import kotlinx.coroutines.runBlocking
+import java.io.*
+import java.nio.file.Files
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+
+/** Provider-pinned archive transport using file descriptors, never arbitrary paths
+ * to a privileged service. Large payloads are streamed, not placed in Binder parcels. */
+internal class PrivilegedArchiveBackend(private val context: Context, override val id: String) : BatchPhysicalBackend {
+    init { require(id in PrivilegedFolderBackend.candidates(context)) }
+
+    private fun <T> request(op: String, write: (DataOutputStream) -> Unit = {},
+                            read: (DataInputStream, File) -> T): T {
+        check(id in PrivilegedFolderBackend.candidates(context)) { "Reviewed archive provider is unavailable" }
+        val session = Files.createTempDirectory(context.cacheDir.toPath(), "archive-ipc-").toFile()
+        val request = File(session, "request"); val response = File(session, "response")
+        try {
+            DataOutputStream(request.outputStream().buffered()).use {
+                it.writeInt(ArchiveWire.MAGIC); it.writeUTF(op); write(it)
+            }
+            require(request.length() in 1..ArchiveWire.MAX_WIRE)
+            if (id == "SHIZUKU") {
+                val service = runBlocking { ShizukuFileAccess.localReadService() } ?: error("Shizuku archive service unavailable")
+                val task = FutureTask<Unit> {
+                    ParcelFileDescriptor.open(request, ParcelFileDescriptor.MODE_READ_ONLY).use { incoming ->
+                        ParcelFileDescriptor.open(response, ParcelFileDescriptor.MODE_CREATE or
+                            ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY).use { outgoing ->
+                            service.transactModArchive(incoming, outgoing)
+                        }
+                    }
+                }
+                Thread(task, "cinderbox-shizuku-archive").apply { isDaemon = true; start() }
+                try { task.get(300, TimeUnit.SECONDS) } finally { task.cancel(true) }
+            } else {
+                val apk = context.applicationInfo.sourceDir
+                require(apk.startsWith("/data/app/") && File(apk).isFile)
+                val command = "CLASSPATH=" + RootShell.quote(apk) +
+                    " exec /system/bin/app_process /system/bin com.sdvsync.fileaccess.RootModArchiveProcess"
+                // ProcessBuilder opens these files as the app before exec; su only receives descriptors.
+                val process = ProcessBuilder("su", "-c", command).redirectInput(request)
+                    .redirectOutput(response).redirectError(File("/dev/null")).start()
+                try {
+                    check(process.waitFor(300, TimeUnit.SECONDS) && process.exitValue() == 0) { "Root archive operation refused or timed out" }
+                } finally { process.destroyForcibly() }
+            }
+            require(response.length() in 4..ArchiveWire.MAX_WIRE)
+            return DataInputStream(response.inputStream().buffered()).use {
+                require(it.readInt() == ArchiveWire.MAGIC) { "Unknown archive worker response" }
+                val result = read(it, session)
+                ArchiveWire.requireEnd(it)
+                result
+            }
+        } finally { session.deleteRecursively() }
+    }
+
+    override fun rootIdentity(): BatchRoot = request("identity") { input, _ -> ArchiveWire.readRoot(input) }
+    fun reviewManifests(): List<ArchiveWire.ManifestRow> = request("inventory") { input, _ ->
+        var bytes = 0L
+        List(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
+            val path = input.readUTF().also { require(it.length <= 2048) }
+            val valid = input.readBoolean(); val text = ArchiveWire.readText(input)
+            bytes += text.toByteArray(Charsets.UTF_8).size; require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
+            ArchiveWire.ManifestRow(path, valid, text)
+        }
+    }
+    fun category(category: String): String = request("category", { it.writeUTF(category) }) { input, _ ->
+        input.readUTF().also { require(it == category || category.isBlank() && it.isEmpty()) }
+    }
+    fun inspect(name: String): ArchiveWire.Target = request("inspect", { it.writeUTF(ArchiveWire.path(name)) }) { input, _ ->
+        val exists = input.readBoolean()
+        val nodes = if (exists) List(input.readInt().also { require(it in 1..ArchiveWire.MAX_ENTRIES) }) {
+            ArchiveWire.Node(ArchiveWire.path(input.readUTF()), input.readBoolean())
+        } else emptyList()
+        ArchiveWire.Target(exists, nodes)
+    }
+    override fun destinationFingerprint(names: List<String>): String = request("fingerprint", { out ->
+        require(names.size in 1..256 && ModTreePaths.disjoint(names)); out.writeInt(names.size)
+        names.forEach { out.writeUTF(ArchiveWire.path(it)) }
+    }) { input, _ -> ArchiveWire.hash(input.readUTF()) }
+
+    override fun prepare(id: String, entries: List<BatchModEntry>, snapshot: (BatchSnapshotSource) -> Unit,
+                         expectedExistingDigest: String?): BatchPhysicalPlan {
+        val root = rootIdentity()
+        var prepared: BatchPhysicalPlan? = null
+        try {
+            return request("prepare", { out ->
+                require(ArchiveWire.validId(id)); out.writeUTF(id); ArchiveWire.writeRoot(out, root)
+                out.writeUTF(ArchiveWire.hash(requireNotNull(expectedExistingDigest)))
+                require(entries.size in 1..256); out.writeInt(entries.size)
+                val budget = ArchiveWire.Budget(ArchiveWire.MAX_UPLOAD, 128L * 1024 * 1024)
+                for (entry in entries) {
+                    out.writeUTF(ArchiveWire.path(entry.targetName)); out.writeUTF(entry.mode.name)
+                    ArchiveWire.writeTree(out, entry.sourceFolder, budget)
+                }
+            }) { input, session ->
+                val exports = mutableMapOf<Int, File>(); val budget = ArchiveWire.Budget(ArchiveWire.MAX_EXPORT)
+                while (true) {
+                    val index = input.readInt(); if (index == -1) break
+                    require(index in entries.indices && index !in exports)
+                    val destination = File(session, "snapshot-$index")
+                    ArchiveWire.readTree(input, destination, budget); exports[index] = destination
+                }
+                val plan = ArchiveWire.readPlan(input)
+                require(plan.id == id && plan.root == root && plan.steps.map { it.name } == entries.map { it.targetName })
+                require(exports.keys == plan.steps.indices.filter { plan.steps[it].hadOriginal }.toSet())
+                ArchiveWire.requireEnd(input)
+                prepared = plan
+                for ((index, files) in exports) {
+                    val step = plan.steps[index]
+                    snapshot(BatchSnapshotSource(step.name, files, step.oldHash))
+                }
+                plan
+            }
+        } catch (failure: Exception) {
+            // No live commit was requested. Only clean known untouched staged content.
+            prepared?.let { runCatching { cleanup(it) } }
+            throw failure
+        }
+    }
+    override fun prepareRemoval(id: String, name: String, snapshot: (BatchSnapshotSource) -> Unit,
+                                expectedExistingDigest: String): BatchPhysicalPlan {
+        val root = rootIdentity()
+        var prepared: BatchPhysicalPlan? = null
+        try {
+            return request("prepare-remove", { out ->
+                require(ArchiveWire.validId(id)); out.writeUTF(id); ArchiveWire.writeRoot(out, root)
+                out.writeUTF(ArchiveWire.hash(expectedExistingDigest)); out.writeUTF(ArchiveWire.path(name))
+            }) { input, session ->
+                require(input.readInt() == 0)
+                val export = File(session, "snapshot-0")
+                ArchiveWire.readTree(input, export, ArchiveWire.Budget(ArchiveWire.MAX_EXPORT))
+                require(input.readInt() == -1)
+                val plan = ArchiveWire.readPlan(input)
+                val step = plan.steps.single()
+                require(plan.id == id && plan.root == root && step.name == name && step.removal && step.hadOriginal)
+                ArchiveWire.requireEnd(input)
+                prepared = plan
+                snapshot(BatchSnapshotSource(name, export, step.oldHash))
+                plan
+            }
+        } catch (failure: Exception) {
+            prepared?.let { runCatching { cleanup(it) } }
+            throw failure
+        }
+    }
+    private fun action(op: String, plan: BatchPhysicalPlan) = request(op, { ArchiveWire.writePlan(it, plan) }) { input, _ ->
+        check(input.readBoolean())
+    }
+    override fun commit(plan: BatchPhysicalPlan, afterStep: (Int) -> Unit) {
+        action("commit", plan)
+        plan.steps.indices.forEach(afterStep)
+    }
+    override fun rollback(plan: BatchPhysicalPlan): Boolean = runCatching { action("rollback", plan); true }.getOrDefault(false)
+    override fun cleanup(plan: BatchPhysicalPlan) { action("cleanup", plan) }
+}

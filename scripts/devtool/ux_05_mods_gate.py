@@ -74,7 +74,7 @@ def check(root:Path=ROOT)->dict:
                       'setContent(', 'pm clear', '/storage/emulated/0/'):
         assert forbidden not in view,'UX05_UNSAFE_OPERATION_IN_OVERVIEW:'+forbidden
     assert 'ReviewedBulkDialog(preview, viewModel' in local and 'viewModel.previewSelectedMods(' in local
-    assert 'viewModel.confirmPendingReview(state)' in local
+    assert 'viewModel.confirmPendingReview(state, it)' in local
     assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm

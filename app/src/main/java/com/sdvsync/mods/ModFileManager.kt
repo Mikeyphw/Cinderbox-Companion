@@ -9,6 +9,8 @@ import com.sdvsync.cinderbox.CinderboxLabBoundary
 import com.sdvsync.BuildConfig
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.fileaccess.PrivilegedFolderBackend
+import com.sdvsync.fileaccess.PrivilegedArchiveBackend
+import com.sdvsync.fileaccess.ArchiveWire
 import com.sdvsync.local.LocalFolderReadPolicy
 import com.sdvsync.local.LocalFolderState
 import com.sdvsync.mods.models.InstallResult
@@ -70,6 +72,31 @@ class ModFileManager(
     private var organizationReviewEngine: ModBulkTransaction? = null
     private var organizationReviewBackend: FolderTransactionBackend? = null
 
+    private fun archiveBackend(requiredProvider: String? = null): BatchPhysicalBackend {
+        if (requiredProvider == "DIRECT") return DirectBatchPhysicalBackend(modsDir)
+        if (requiredProvider != null) {
+            check(privilegedOrganizationAllowed()) { "Privileged archive access is restricted to Cinderbox Mods" }
+            return PrivilegedArchiveBackend(context, requiredProvider).also { it.reviewIdentity() }
+        }
+        val configured = if (privilegedOrganizationAllowed())
+            com.sdvsync.fileaccess.FileAccessDetector(context).getPreferredStrategy()?.uppercase(Locale.ROOT) else null
+        if (configured in setOf("ROOT", "SHIZUKU")) return archiveBackend(requireNotNull(configured))
+        val direct = DirectBatchPhysicalBackend(modsDir)
+        val directAvailable = runCatching { direct.reviewIdentity() }
+        if (directAvailable.isSuccess) return direct
+        if (privilegedOrganizationAllowed()) for (provider in PrivilegedFolderBackend.candidates(context)) {
+            val other = runCatching { archiveBackend(provider) }.getOrNull()
+            if (other != null) return other
+        }
+        throw IllegalStateException("No authorized archive storage provider is available", directAvailable.exceptionOrNull())
+    }
+
+    private fun recoverArchiveBatch(): Boolean = runCatching {
+        val provider = batchTransactions.pendingProvider() ?: return@runCatching true
+        if (provider == "DIRECT") batchTransactions.recover()
+        else ModBatchTransaction(context.filesDir, modsDir, archiveBackend(provider)).recover()
+    }.getOrDefault(false)
+
     /** Display-cache notification only. Never used as an installation approval. */
     data class InventoryChange(val revision: Long, val installed: List<InstalledMod>? = null)
     private val _inventoryChanges = MutableStateFlow(InventoryChange(0))
@@ -93,7 +120,7 @@ class ModFileManager(
 
     @Synchronized fun restoreSnapshot(id: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         val snapshot = safety.list().firstOrNull { it.id == id } ?: return false
@@ -116,20 +143,26 @@ class ModFileManager(
         } finally { temporary.deleteRecursively() }
     }
 
-    private data class ArchivePlan(val preview: ModArchivePreview, val entries: List<BatchModEntry>)
+    private data class ArchivePlan(val preview: ModArchivePreview, val entries: List<BatchModEntry>,
+                                   val backend: BatchPhysicalBackend, val transaction: ModBatchTransaction)
 
     /** One extraction and one identity lookup per review or commit, with the same staged sources. */
     private fun prepareArchivePlan(zipFile: File, temporary: File, mode: ModReplacementMode,
-                                   category: String, replacementOverrides: Map<String, ModReplacementMode>): ArchivePlan {
+                                   category: String, replacementOverrides: Map<String, ModReplacementMode>,
+                                   requiredProvider: String? = null): ArchivePlan {
         val overrides = replacementOverrides.toSortedMap()
         require(overrides.size <= 128 && overrides.keys.all {
             it.isNotBlank() && it == it.lowercase(Locale.ROOT) && it.toByteArray(Charsets.UTF_8).size <= 256 &&
                 it.none { char -> char.isISOControl() }
         }) { "Invalid per-manifest replacement choices" }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs manual recovery" }
+        val backend = archiveBackend(requiredProvider)
+        val remote = backend as? PrivilegedArchiveBackend
+        val transaction = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val storageBinding = transaction.storageBinding()
         val digest = extractZip(zipFile, temporary)
         val manifests = temporary.walkTopDown().filter { it.isFile &&
             it.name.equals("manifest.json", ignoreCase = true) }.toList()
@@ -156,11 +189,11 @@ class ModFileManager(
             manifestFile to manifest
         }
         // A preview must never rename legacy disabled folders.
-        val inventory = try { scanInventoryForReview(ids) } catch (e: Exception) {
+        val inventory = try { scanInventoryForReview(ids, remote) } catch (e: Exception) {
             throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
         }
         val currentMods = inventory.mods
-        val destinationCategory = ModTreePaths.category(modsDir, category)
+        val destinationCategory = remote?.category(category) ?: ModTreePaths.category(modsDir, category)
         val changes = incomingManifests.map { (manifestFile, manifest) ->
             val source = requireNotNull(manifestFile.parentFile)
             val name = source.name.takeIf { it != temporary.name }
@@ -169,17 +202,19 @@ class ModFileManager(
             require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
             val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
             val relative = matches.singleOrNull()?.folderName ?: newName
-            val target = safeFolder(relative)
+            val observation = remote?.inspect(relative)
+            val target = if (remote == null) safeFolder(relative) else File(modsDir, relative)
+            val exists = observation?.exists ?: target.exists()
             require(targets.add(relative.lowercase(Locale.ROOT))) { "Conflicting destinations in archive" }
-            check(!target.exists() || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
-            check(!target.exists() || target.isDirectory) { "Invalid existing mod directory" }
+            check(!exists || matches.isNotEmpty()) { "Different mod already occupies ${target.name}" }
+            check(remote != null || !exists || target.isDirectory) { "Invalid existing mod directory" }
             val entryMode = overrides[manifest.uniqueID.lowercase(Locale.ROOT)] ?: mode
-            if (target.exists() && entryMode == ModReplacementMode.MERGE_FILES) {
-                batchTransactions.validateMergeShape(target, source)
+            if (exists && entryMode == ModReplacementMode.MERGE_FILES) {
+                if (observation != null) observation.validateMerge(source) else transaction.validateMergeShape(target, source)
             }
             // Do not follow symbolic links inside the target or inside staging.
             var originalEntries = 0
-            val original = if (target.isDirectory) target.walkTopDown().onEnter { folder ->
+            val original = observation?.files ?: if (target.isDirectory) target.walkTopDown().onEnter { folder ->
                 require(!Files.isSymbolicLink(folder.toPath())) { "Mod contains a symlink" }; true
             }.onFail { file, _ -> error("Unreadable replacement target: ${file.relativeTo(target)}") }
                 .onEach { file ->
@@ -200,7 +235,7 @@ class ModFileManager(
             }.toSet()
             val preserved = setOf("config.json")
             ModReviewChange(manifest.name, manifest.uniqueID, relative,
-                if (!target.exists()) "ADD" else if (entryMode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
+                if (!exists) "ADD" else if (entryMode == ModReplacementMode.MERGE_FILES) "MERGE" else "REPLACE",
                 (incoming - original).size, ((incoming intersect original) - preserved).size,
                 if (entryMode == ModReplacementMode.MERGE_FILES) 0 else ((original - incoming) - preserved).size)
         }
@@ -209,12 +244,13 @@ class ModFileManager(
             "Replacement override does not identify an existing mod in the archive"
         }
         val preview = ModArchivePreview(digest, changes,
-            batchTransactions.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
-            incomingManifests.map { it.second }, inventory.warning)
+            transaction.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
+            incomingManifests.map { it.second }, inventory.warning, storageBinding, backend.id)
+        check(transaction.storageBinding() == storageBinding) { "Archive storage changed while reviewing" }
         val entries = changes.zip(sourceFolders).map { (change, source) ->
             BatchModEntry(change.folder, source, overrides[change.uniqueId.lowercase(Locale.ROOT)] ?: mode)
         }
-        return ArchivePlan(preview, entries)
+        return ArchivePlan(preview, entries, backend, transaction)
     }
 
     /**
@@ -233,7 +269,7 @@ class ModFileManager(
             else -> error("Cannot read the Cinderbox Mods directory. Check direct file access.")
         }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
 
         // Preserve legacy .disabled migration without moving the containing category.
@@ -262,26 +298,31 @@ class ModFileManager(
     private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?)
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
-    private fun scanInventoryForReview(incomingIds: Set<String>): ReviewInventory {
+    private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null): ReviewInventory {
         val mods = mutableListOf<InstalledMod>()
         val problems = mutableListOf<String>()
-        for (candidate in ModTreePaths.reviewManifests(modsDir)) {
-            val relative = candidate.file.relativeTo(modsDir).invariantSeparatorsPath
-            val text = candidate.file.readText()
+        val rows = remote?.reviewManifests() ?: ModTreePaths.reviewManifests(modsDir).map { candidate ->
+            ArchiveWire.ManifestRow(candidate.file.relativeTo(modsDir).invariantSeparatorsPath,
+                candidate.validLayout, candidate.file.readText())
+        }
+        for (candidate in rows) {
+            val relative = candidate.path
+            val text = candidate.text
             val manifest = parser.parse(text)
             val identity = manifest?.uniqueID ?: parser.readUniqueId(text)
-            if (!candidate.validLayout || manifest == null) {
+            if (!candidate.valid || manifest == null) {
                 require(identity == null || identity.lowercase(Locale.ROOT) !in incomingIds) {
                     "Incoming mod identity conflicts with an invalid or misplaced installed manifest: $relative"
                 }
                 problems += relative
                 continue
             }
-            val folder = candidate.file.parentFile
-            val path = ModTreePaths.relative(modsDir, folder)
+            val path = relative.substringBeforeLast('/', "")
+            require(ModTreePaths.valid(path))
+            val folder = File(modsDir, path)
             mods += InstalledMod(manifest = manifest, folderName = path, folderPath = folder.absolutePath,
                 enabled = !ModTreePaths.disabled(path) && !folder.name.endsWith(DISABLED_SUFFIX),
-                installedAt = candidate.file.lastModified(), fileSize = 0L)
+                installedAt = if (remote == null) File(modsDir, relative).lastModified() else 0L, fileSize = 0L)
         }
         val warning = problems.takeIf { it.isNotEmpty() }?.let {
             "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
@@ -291,8 +332,9 @@ class ModFileManager(
     }
 
     /** Queue ordering and exact update identity need manifests, not asset validation. */
-    @Synchronized fun observeInstalledModsForInstallReview(incomingIds: Set<String>): List<InstalledMod> =
-        scanInventoryForReview(incomingIds.map { it.lowercase(Locale.ROOT) }.toSet()).mods
+    @Synchronized fun observeInstalledModsForInstallReview(incomingIds: Set<String>, provider: String? = null): List<InstalledMod> =
+        scanInventoryForReview(incomingIds.map { it.lowercase(Locale.ROOT) }.toSet(),
+            archiveBackend(provider) as? PrivilegedArchiveBackend).mods
 
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
@@ -308,7 +350,7 @@ class ModFileManager(
     /** Journaled before the first rename; recovery reverses interrupted profile changes. */
     @Synchronized fun applyProfileSafely(profile: ModProfile, expectedFingerprint: String): Int {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         val current = listInstalledMods()
@@ -407,7 +449,7 @@ class ModFileManager(
     @Synchronized fun previewBulkWithWitness(requestedIds: Set<String>, enable: Boolean, production: Boolean = false): ModBulkPreview {
         isolatedBulkReview = null
         check(bulkTransactions.recover()) { "Bulk recovery needs manual inspection" }
-        check(batchTransactions.recover()) { "Batch recovery needs manual inspection" }
+        check(recoverArchiveBatch()) { "Batch recovery needs manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual inspection" }
         check(safety.recover()) { "Mod operation recovery needs manual inspection" }
         val current = scanBulkInventoryNoMigrations()
@@ -453,7 +495,7 @@ class ModFileManager(
             "Production bulk writes remain disabled; cache fixtures only"
         }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery requires manual inspection" }
         check(safety.recover()) { "Safety recovery requires manual inspection" }
         val now = ModSelectionPolicy.preview(scanBulkInventoryNoMigrations(),
@@ -471,7 +513,7 @@ class ModFileManager(
 
     private fun recoverBeforeOrganization() {
         check(bulkTransactions.recover()) { "Interrupted organization requires stopped-game recovery in Organize" }
-        check(batchTransactions.recover()) { "Batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery requires manual inspection" }
         check(safety.recover()) { "Mod operation recovery requires manual inspection" }
     }
@@ -647,7 +689,7 @@ class ModFileManager(
 
     @Synchronized fun enableMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
@@ -657,7 +699,7 @@ class ModFileManager(
 
     @Synchronized fun disableMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
@@ -676,15 +718,64 @@ class ModFileManager(
         return source.renameTo(target).also { if (it) publishInventoryChange() }
     }
 
+    data class RemovalReview internal constructor(val folder: String, val uniqueId: String,
+        val version: String, val provider: String, val storageBinding: String, val existingDigest: String)
+
+    /** Display-only privileged inventory; never feed it into direct-only bulk/profile transactions. */
+    @Synchronized fun listInstalledModsForDisplay(): List<InstalledMod> {
+        check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
+        val backend = runCatching { archiveBackend() }.getOrElse { failure ->
+            // Reading a known accessible folder does not require write authority.
+            if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE)
+                return scanInventoryForReview(emptySet()).mods
+            if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.MISSING &&
+                !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+                !safety.hasPendingRecovery()) return emptyList()
+            throw failure
+        }
+        return if (backend is PrivilegedArchiveBackend) {
+            scanInventoryForReview(emptySet(), backend).mods
+        } else listInstalledMods()
+    }
+
+    @Synchronized fun previewRemoval(folder: String, uniqueId: String): RemovalReview {
+        check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
+        check(!bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+            !safety.hasPendingRecovery()) { "Resolve pending mod operations before removal" }
+        val backend = archiveBackend()
+        val transaction = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val binding = transaction.storageBinding()
+        val digest = transaction.destinationFingerprint(listOf(folder))
+        val matches = scanInventoryForReview(setOf(uniqueId.lowercase(Locale.ROOT)),
+            backend as? PrivilegedArchiveBackend).mods.filter { it.manifest.uniqueID.equals(uniqueId, true) }
+        val mod = matches.singleOrNull()?.takeIf { it.folderName == folder }
+            ?: error("Mod identity or folder is ambiguous; refresh the library")
+        check(transaction.storageBinding() == binding && transaction.destinationFingerprint(listOf(folder)) == digest) {
+            "Mod changed during review"
+        }
+        return RemovalReview(folder, mod.manifest.uniqueID, mod.manifest.version, backend.id, binding, digest)
+    }
+
+    @Synchronized fun removeReviewed(review: RemovalReview, stopped: Boolean): Boolean {
+        check(stopped) { "Close Cinderbox and Stardew Valley before removal" }
+        check(previewRemoval(review.folder, review.uniqueId) == review) { "Mod or storage changed; review removal again" }
+        val backend = archiveBackend(review.provider)
+        val transaction = ModBatchTransaction(context.filesDir, modsDir, backend)
+        check(transaction.remove(review.folder, { source -> safety.snapshot(source) },
+            review.existingDigest, review.storageBinding) == 1)
+        publishInventoryChange()
+        return true
+    }
+
     /** Remove one validated mod folder, never an arbitrary path. */
     @Synchronized fun removeMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
+        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
         val folder = safeFolder(folderName)
         check(!folder.exists() || File(folder, "manifest.json").isFile) { "Not a mod folder" }
         check(safety.recover()) { "An interrupted mod transaction needs recovery" }
-        if (!folder.exists()) return true
+        if (!folder.exists()) return false
         check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
         val snapshot = requireNotNull(safety.snapshot(folder)) { "Cannot snapshot mod before removal" }
         val held = File(modsDir, ".m5-delete-${UUID.randomUUID()}")
@@ -714,11 +805,12 @@ class ModFileManager(
     @Synchronized fun installFromZip(zipFile: File, approvedReviewKey: String,
                                        mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                                        category: String = "",
-                                       replacementOverrides: Map<String, ModReplacementMode> = emptyMap()): InstallResult {
+                                       replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
+                                       approvedProvider: String? = null, stopped: Boolean = false): InstallResult {
         val tempDir = Files.createTempDirectory(context.cacheDir.toPath(), "m9_extract_").toFile()
         try {
             // The approval includes ZIP bytes, all target actions AND original folder bytes.
-            val plan = prepareArchivePlan(zipFile, tempDir, mode, category, replacementOverrides)
+            val plan = prepareArchivePlan(zipFile, tempDir, mode, category, replacementOverrides, approvedProvider)
             val currentReview = plan.preview
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
@@ -728,13 +820,23 @@ class ModFileManager(
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
                 "Archive destinations changed since review"
             }
-            val count = batchTransactions.install(entries, snapshot = { target ->
-                check(safety.snapshot(target) != null) { "Unable to retain pre-install mod snapshot" }
-            }, expectedExistingDigest = currentReview.existingDigest)
+            check(plan.backend.id == "DIRECT" || stopped) { "Confirm that Cinderbox and Stardew Valley are fully closed before privileged archive installation" }
+            val count = plan.transaction.install(entries, snapshot = { target ->
+                safety.snapshot(target) // Verified against the physical plan before publication.
+            }, expectedExistingDigest = currentReview.existingDigest,
+                expectedStorageBinding = currentReview.storageBinding)
             // The transaction has committed: even an unreadable postimage must invalidate display state.
             val installed = try {
                 check(count == entries.size) { "Incomplete mod batch installation" }
-                entries.mapNotNull { parseMod(safeFolder(it.targetName)) }
+                val remote = plan.backend as? PrivilegedArchiveBackend
+                if (remote == null) entries.mapNotNull { parseMod(safeFolder(it.targetName)) }
+                else {
+                    // The worker verified the complete physical postimage before acknowledging commit.
+                    currentReview.manifests.zip(currentReview.changes).map { (manifest, change) ->
+                        InstalledMod(manifest, change.folder, File(modsDir, change.folder).absolutePath,
+                            !ModTreePaths.disabled(change.folder) && !change.folder.endsWith(DISABLED_SUFFIX))
+                    }
+                }
             } catch (failure: Exception) {
                 publishInventoryChange()
                 throw failure

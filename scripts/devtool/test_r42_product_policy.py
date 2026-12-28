@@ -69,7 +69,10 @@ Text("Destination review: ${state.destinationCode.name.replace('_', ' ')}",
 
     def test_workflow_never_builds_or_touches_phone(self):
         workflow = (BASE.parents[1] / ".github/workflows/r42-product-policy.yml").read_text()
-        self.assertIn("pull_request:", workflow)
+        self.assertIn("workflow_dispatch:", workflow)
+        targeted = (BASE.parents[1] / ".github/workflows/cinderbox-targeted.yml").read_text()
+        self.assertIn("pull_request:", targeted)
+        self.assertIn("run-targeted", targeted)
         for command in ("adb ", "gradlew", "assembleRelease", "gh release", "pm uninstall"):
             self.assertNotIn(command, workflow)
 

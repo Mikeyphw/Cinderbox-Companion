@@ -7,7 +7,7 @@ def read(path):return effective_ci_source(R,path)
 class M9BatchContracts(unittest.TestCase):
  def test_all_archive_mods_commit_as_one_transaction(self):
   s=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  self.assertIn('batchTransactions.install(entries, snapshot =',s)
+  self.assertIn('plan.transaction.install(entries, snapshot =',s)
   self.assertIn('safety.snapshot(target)',s)
   self.assertNotIn('safety.begin(targetDir.name, snapshot, "install")',s)
   self.assertIn('currentReview.approvalKey == approvedReviewKey',s)
@@ -17,7 +17,7 @@ class M9BatchContracts(unittest.TestCase):
   for name in ('restoreSnapshot','prepareArchivePlan','listInstalledMods','applyProfileSafely',
                'enableMod','disableMod','removeMod'):
    seg=s.split('fun '+name+'(',1)[1].split('\n    }',1)[0]
-   self.assertIn('batchTransactions.recover()',seg,name)
+   self.assertIn('recoverArchiveBatch()',seg,name)
   for name in ('previewFromZip(zipFile: File,', 'installFromZip(zipFile: File, approvedReviewKey'):
    seg=s.split(name,1)[1].split('\n    }',1)[0]
    self.assertIn('prepareArchivePlan(',seg,name)
@@ -25,7 +25,7 @@ class M9BatchContracts(unittest.TestCase):
   t=read('app/src/main/java/com/sdvsync/mods/ModBatchTransaction.kt')
   for token in ('m9-mod-batch.properties','FileOutputStream(temp)', 'stream.fd.sync()',
                 'if (journalPublished)', 'fun recover(): Boolean', 'state(plan, it)',
-                'treeHash(target)', 'treeHash(held)', 'snapshot(existing)',
+                'treeHash(target)', 'treeHash(held)', 'snapshot(BatchSnapshotSource(entry.targetName, existing, originalHash))',
                 'fun destinationFingerprint(', 'State.PUBLISHED', 'State.HELD',
                 'State.ADDED', 'Symlink in mod tree'):
    self.assertIn(token,t)

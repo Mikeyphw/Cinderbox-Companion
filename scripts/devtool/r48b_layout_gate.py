@@ -39,7 +39,7 @@ def check(root: Path = ROOT) -> list[str]:
     # screenshots and Android instrumentation on the exact PR-head commit.
     for p, patterns in {
         'app/src/main/java/com/sdvsync/ui/screens/HomeScreen.kt': (
-            '"Your Cinderbox workspace"', '"Open operation center"',
+            '"Recent activity"', 'onOpenOperationCenter',
         ),
         'app/src/main/java/com/sdvsync/ui/components/StardewBottomBar.kt': (
             'BottomTab.entries.forEach', 'role = Role.Tab',

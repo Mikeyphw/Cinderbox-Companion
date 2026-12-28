@@ -41,8 +41,8 @@ def check(root:Path=ROOT)->dict:
     assert 'GameSmallAction("Check modding setup", onOpenSmapi' in game
     assert 'GameSmallAction("View setup & recovery", onOpenRecovery' in game
     assert 'GameSmallAction("Advanced game setup", onOpenGameSetup' in game
-    assert 'onClick = { onOpenProfileDetail(profile.id) }' in mods
-    assert 'onOpenAdvancedMods' in mods
+    assert 'onOpenProfileDetail(profile.id)' in source('app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt',root)
+    assert 'onOpenAdvancedMods' in source('app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt',root)
     assert 'val id: String =' in profile
     for key in ('DeepGameArea','SMAPI','RECOVERY','cinderbox.screen.smapi-overview',
                 'cinderbox.screen.recovery-overview','cinderbox.screen.profile-detail',
