@@ -7,7 +7,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -45,12 +44,11 @@ class R48RealActivityDeviceTest {
         primary(owner).performClick().assertIsSelected().assertIsDisplayed()
         if (tab.route != owner.route) {
             rule.onNodeWithTag("cbfinal.tools").performClick()
-            tab(tab).performClick()
+            tab(tab).performScrollTo().performClick()
             primary(owner).assertIsSelected()
             // The selected tool is reported in the menu, not as an extra bottom tab.
             rule.onNodeWithTag("cbfinal.tools").performClick()
-            tab(tab).assertIsDisplayed()
-            rule.onNodeWithContentDescription("Current").assertIsDisplayed()
+            tab(tab).performScrollTo().assertIsDisplayed().assertIsSelected()
             Espresso.pressBack()
         }
     }
@@ -62,7 +60,7 @@ class R48RealActivityDeviceTest {
 
     private fun overview() {
         rule.onNodeWithTag("cbfinal.tools").performClick()
-        rule.onNodeWithTag("cbwork01.global.overview").performClick()
+        rule.onNodeWithTag("cbwork01.global.overview").performScrollTo().performClick()
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
     }
 
@@ -182,12 +180,12 @@ class R48RealActivityDeviceTest {
         rule.waitForIdle()
         primary(PrimaryDestination.MODS).assertIsSelected()
         rule.onNodeWithTag("cbfinal.tools").performClick()
-        tab(WorkspaceTab.PROFILES).assertIsDisplayed()
-        rule.onNodeWithContentDescription("Current").assertIsDisplayed()
+        tab(WorkspaceTab.PROFILES).performScrollTo().assertIsDisplayed().assertIsSelected()
         Espresso.pressBack()
         // Every declared route is reachable from its owner. All five roots remain visible.
         checkpoint("tabs", "all_workspace_tabs")
         for (destination in WorkspaceTab.entries) {
+            checkpoint("tabs", "route_" + destination.name.lowercase(java.util.Locale.ROOT))
             select(destination)
             assertFivePrimaryTabs()
         }

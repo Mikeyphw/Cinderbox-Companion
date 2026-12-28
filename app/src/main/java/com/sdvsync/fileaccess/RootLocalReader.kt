@@ -17,7 +17,7 @@ internal class RootLocalReader(private val destination: LocalFolderReadPolicy.De
     private fun guard(file: File): String {
         val components = generateSequence(file) { it.parentFile }
             .takeWhile { it.path != "/storage/emulated/0" }.toList().asReversed()
-        require(components.first().path == "/storage/emulated/0/StardewValley")
+        require(components.first().path == com.sdvsync.cinderbox.CinderboxPaths.ROOT_DIR)
         return components.joinToString("\n") { "[ ! -L ${RootShell.quote(it.path)} ] || exit 71" }
     }
 

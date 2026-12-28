@@ -16,7 +16,7 @@ import java.nio.file.StandardOpenOption
 internal object PrivilegedLocalRead {
     const val MAX_MANIFEST_BYTES = 262_144
     const val MAX_LIST_BYTES = 128 * 1024
-    private const val BASE = "/storage/emulated/0/StardewValley/desktop"
+
 
     fun target(destination: String, relative: String, manifest: Boolean = false): File {
         require(!BuildConfig.CBNX_LAB) { "Private lab has no privileged storage access" }
@@ -27,7 +27,7 @@ internal object PrivilegedLocalRead {
             relative.endsWith("/manifest.json") && relative.count { it == '/' } in 1..24)
         else require(relative.count { it == '/' } < 24 &&
             (kind == LocalFolderReadPolicy.Destination.MODS || relative.isEmpty()))
-        val root = File(BASE, kind.leaf)
+        val root = File(com.sdvsync.cinderbox.CinderboxPaths.DESKTOP_DIR, kind.leaf)
         return if (relative.isEmpty()) root else File(root, relative)
     }
 

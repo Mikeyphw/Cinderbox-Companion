@@ -8,6 +8,7 @@ import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.cinderbox.CinderboxLabBoundary
 import com.sdvsync.BuildConfig
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.fileaccess.PrivilegedFolderBackend
 import com.sdvsync.local.LocalFolderReadPolicy
 import com.sdvsync.local.LocalFolderState
 import com.sdvsync.mods.models.InstallResult
@@ -66,6 +67,8 @@ class ModFileManager(
     private val bulkTransactions = ModBulkTransaction(context.filesDir, modsDir)
     private var isolatedBulkReview: Pair<ModBulkPreview, BulkFolderReview>? = null
     private var organizationReview: Pair<OrganizationPreview, BulkFolderReview>? = null
+    private var organizationReviewEngine: ModBulkTransaction? = null
+    private var organizationReviewBackend: FolderTransactionBackend? = null
 
     /** Display-cache notification only. Never used as an installation approval. */
     data class InventoryChange(val revision: Long, val installed: List<InstalledMod>? = null)
@@ -488,14 +491,62 @@ class ModFileManager(
         requireProductionOrganization(stopped, observation)
         organizationReview = null
         isolatedBulkReview = null
-        check(bulkTransactions.recoverOrganization()) { "Recovery could not be verified; inspect original and destination folders manually" }
+        val provider = bulkTransactions.pendingProvider() ?: return
+        val (engine, _) = organizationEngine(provider)
+        check(engine.recoverOrganization()) { "Recovery could not be verified; inspect original and destination folders manually" }
         publishInventoryChange()
+    }
+
+    private fun privilegedOrganizationAllowed(): Boolean = !BuildConfig.CBNX_LAB &&
+        installation === CinderboxInstallationAdapter &&
+        modsDir.absolutePath == com.sdvsync.cinderbox.CinderboxPaths.MODS_DIR
+
+    private fun organizationEngine(provider: String): Pair<ModBulkTransaction, FolderTransactionBackend?> {
+        if (provider == "DIRECT") return bulkTransactions to null
+        check(privilegedOrganizationAllowed()) { "Privileged organization requires the fixed Cinderbox Mods root" }
+        val backend = PrivilegedFolderBackend.create(context, provider)
+        return ModBulkTransaction(context.filesDir, modsDir, backend) to backend
+    }
+
+    private fun inventoryFor(engine: ModBulkTransaction, backend: FolderTransactionBackend?): OrganizationInventory =
+        if (backend == null) OrganizationInventory(ModTreePaths.categories(modsDir),
+            scanBulkInventoryNoMigrations(), engine.hasUndo())
+        else backend.inventory().copy(hasUndo = engine.hasUndo())
+
+    private fun selectOrganization(requiredProvider: String? = null): Triple<ModBulkTransaction, FolderTransactionBackend?, OrganizationInventory> {
+        if (requiredProvider != null) {
+            val (engine, backend) = organizationEngine(requiredProvider)
+            return Triple(engine, backend, inventoryFor(engine, backend))
+        }
+        val configured = if (privilegedOrganizationAllowed())
+            com.sdvsync.fileaccess.FileAccessDetector(context).getPreferredStrategy()
+                ?.uppercase(java.util.Locale.ROOT) else null
+        fun tryProvider(provider: String): Triple<ModBulkTransaction, FolderTransactionBackend?, OrganizationInventory>? =
+            runCatching {
+                val (engine, backend) = organizationEngine(provider)
+                Triple(engine, backend, inventoryFor(engine, backend))
+            }.getOrNull()
+        if (configured in setOf("ROOT", "SHIZUKU") && configured != null)
+            tryProvider(configured)?.let { return it }
+        // A direct readable but non-writable folder must use the authorized provider.
+        val direct = runCatching {
+            check(modsDir.isDirectory && modsDir.canWrite()) { "Direct write access unavailable" }
+            inventoryFor(bulkTransactions, null)
+        }
+        direct.getOrNull()?.let { return Triple(bulkTransactions, null, it) }
+        if (privilegedOrganizationAllowed()) for (provider in PrivilegedFolderBackend.candidates(context)) {
+            val selected = tryProvider(provider)
+            if (selected != null) return selected
+        }
+        throw IllegalStateException("No transaction-capable Mods provider could inspect a complete inventory", direct.exceptionOrNull())
     }
 
     @Synchronized fun organizationInventory(): OrganizationInventory {
         recoverBeforeOrganization()
-        val mods = scanBulkInventoryNoMigrations()
-        return OrganizationInventory(ModTreePaths.categories(modsDir), mods, bulkTransactions.hasUndo())
+        val inventory = selectOrganization().third
+        val previous = bulkTransactions.undoProvider()
+        return inventory.copy(hasUndo = inventory.hasUndo ||
+            (privilegedOrganizationAllowed() && previous != null && previous in PrivilegedFolderBackend.candidates(context)))
     }
 
     private fun physicalWitness(review: BulkFolderReview): String {
@@ -515,18 +566,23 @@ class ModFileManager(
         organizationReview = null
         isolatedBulkReview = null
         recoverBeforeOrganization()
-        val current = scanBulkInventoryNoMigrations()
+        val provider = if (request.action == OrganizationAction.UNDO)
+            requireNotNull(bulkTransactions.undoProvider()) { "No valid undo receipt" } else null
+        val (engine, backend, inventory) = selectOrganization(provider)
+        val current = inventory.installed
         ModOrganization.validateInventory(current)
         val fingerprint = ModCompatibility.fingerprint(current)
-        val physical = if (request.action == OrganizationAction.UNDO) bulkTransactions.reviewUndo(fingerprint)
+        val physical = if (request.action == OrganizationAction.UNDO) engine.reviewUndo(fingerprint)
             else {
-                val (kind, moves) = ModOrganization.plan(request, current, ModTreePaths.categories(modsDir))
-                bulkTransactions.review(moves, fingerprint, kind)
+                val (kind, moves) = ModOrganization.plan(request, current, inventory.categories)
+                engine.review(moves, fingerprint, kind)
             }
         if (request.action == OrganizationAction.UNDO) ModOrganization.validateUndo(physical.kind, physical.moves, current)
         val preview = OrganizationPreview(request, physical.moves.map { OrganizationStep(it.from, it.to) },
-            ModOrganization.affectedMods(physical.moves, current), fingerprint, physicalWitness(physical))
+            ModOrganization.affectedMods(physical.moves, current), fingerprint, physicalWitness(physical), physical.provider)
         organizationReview = preview to physical
+        organizationReviewEngine = engine
+        organizationReviewBackend = backend
         return preview
     }
 
@@ -547,22 +603,27 @@ class ModFileManager(
 
     private fun commitOrganizationReview(approved: OrganizationPreview): Int {
         val held = organizationReview ?: error("No reviewed organization operation")
+        val engine = checkNotNull(organizationReviewEngine)
+        val backend = organizationReviewBackend
         organizationReview = null
+        organizationReviewEngine = null
+        organizationReviewBackend = null
         check(approved === held.first) { "Organization approval changed; review again" }
         recoverBeforeOrganization()
-        val current = scanBulkInventoryNoMigrations()
+        val inventory = inventoryFor(engine, backend)
+        val current = inventory.installed
         ModOrganization.validateInventory(current)
         val fingerprint = ModCompatibility.fingerprint(current)
         check(fingerprint == approved.inventoryFingerprint && physicalWitness(held.second) == approved.filesystemWitness) {
             "Inventory changed; review again"
         }
         if (approved.request.action != OrganizationAction.UNDO) {
-            val (kind, moves) = ModOrganization.plan(approved.request, current, ModTreePaths.categories(modsDir))
+            val (kind, moves) = ModOrganization.plan(approved.request, current, inventory.categories)
             check(kind == held.second.kind && moves == held.second.moves) { "Organization plan changed" }
         }
         if (approved.request.action == OrganizationAction.UNDO)
             ModOrganization.validateUndo(held.second.kind, held.second.moves, current)
-        return bulkTransactions.applyOrganization(held.second, fingerprint).also { if (it > 0) publishInventoryChange() }
+        return engine.applyOrganization(held.second, fingerprint).also { if (it > 0) publishInventoryChange() }
     }
 
     @Synchronized fun commitReviewedSelection(approved: ModBulkPreview, stopped: Boolean,

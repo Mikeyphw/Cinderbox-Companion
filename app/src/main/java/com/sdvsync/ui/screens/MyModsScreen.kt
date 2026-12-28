@@ -290,6 +290,9 @@ fun ApprovedModsScreen(
                                 onFixAccess = onFixAccess,
                                 onRetryDirect = viewModel::loadInstalledMods,
                                 showModPreview = true)
+                            TextButton(onClick = { organizationSelection = emptySet(); showOrganization = true }) {
+                                Text("Manage mods with configured provider")
+                            }
                             TextButton(onClick = { healthTab = 0 }) { Text("Inspect mod health and recovery") }
                         }
                     }
@@ -298,6 +301,9 @@ fun ApprovedModsScreen(
                             destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.MODS,
                             onFixAccess = onFixAccess,
                             onRetryDirect = viewModel::loadInstalledMods, showModPreview = true)
+                        TextButton(onClick = { organizationSelection = emptySet(); showOrganization = true }) {
+                            Text("Manage mods with configured provider")
+                        }
                     } }
                     installedMods.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
                     else -> {

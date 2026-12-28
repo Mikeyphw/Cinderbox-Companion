@@ -15,4 +15,5 @@ interface IFileService {
     // Fixed Cinderbox Mods/GameFiles roots; read-only, bounded observations.
     String[] listLocalReadFolder(String destination, String relative) = 10;
     byte[] readLocalModManifest(String destination, String relative) = 11;
+    byte[] transactModFolders(in byte[] request) = 12;
 }

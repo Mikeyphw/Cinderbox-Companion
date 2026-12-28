@@ -67,6 +67,10 @@ class FileService : IFileService.Stub() {
         try { PrivilegedLocalRead.manifest(destination, relative) }
         catch (_: Exception) { throw RemoteException("Local manifest unavailable") }
 
+    override fun transactModFolders(request: ByteArray): ByteArray =
+        try { PrivilegedModFolderWorker.execute(request) }
+        catch (_: Exception) { throw RemoteException("Folder transaction refused or unresolved") }
+
     override fun destroy() = exitProcess(0)
 
     override fun fileExists(path: String): Boolean = try {

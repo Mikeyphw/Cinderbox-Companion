@@ -20,7 +20,7 @@ class LocalReadBoundary(unittest.TestCase):
 
     def test_privileged_reads_are_fixed_scoped_and_opt_in(self):
         reader = source("fileaccess/PrivilegedLocalRead.kt")
-        self.assertIn('private const val BASE = "/storage/emulated/0/StardewValley/desktop"', reader)
+        self.assertIn("CinderboxPaths.DESKTOP_DIR", reader)
         self.assertIn('relative.endsWith("/manifest.json")', reader)
         self.assertIn("destination == LocalFolderReadPolicy.Destination", source("local/LocalFolderPreview.kt"))
         self.assertIn("!BuildConfig.CBNX_LAB", reader)
