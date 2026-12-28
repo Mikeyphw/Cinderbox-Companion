@@ -106,6 +106,7 @@ data class ModManagerState(
     val isCheckingUpdates: Boolean = false,
     val error: String? = null,
     val importMessage: String? = null,
+    val isImportingArchive: Boolean = false,
     val pendingPreview: ModArchivePreview? = null,
     val pendingLabel: String = "",
     val pendingModId: String = "",
@@ -124,6 +125,9 @@ data class ModManagerState(
     val hasPendingReview: Boolean = false,
     val isApplyingReview: Boolean = false,
     val snapshots: List<ModSnapshot> = emptyList(),
+    val isLoadingSnapshots: Boolean = false,
+    val isRestoringSnapshot: Boolean = false,
+    val snapshotError: String? = null,
     val sortOrder: ModSortOrder = ModSortOrder.NAME,
     val filter: ModFilter = ModFilter.ALL,
     val searchQuery: String = "",
@@ -551,16 +555,24 @@ class ModManagerViewModel(
     }
 
     fun refreshRetainedSnapshots() {
+        if (_state.value.isLoadingSnapshots) return
+        _state.update { it.copy(isLoadingSnapshots = true, snapshotError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { fileManager.listRetainedSnapshots() }.onSuccess { snapshots ->
+            try {
+                val snapshots = fileManager.listRetainedSnapshots()
                 _state.update { it.copy(snapshots = snapshots) }
-            }.onFailure { error ->
-                _state.update { it.copy(importMessage = "Snapshots unavailable: ${reviewProblem(error)}") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                _state.update { it.copy(snapshotError = "Snapshots unavailable: ${reviewProblem(error)}") }
+            } finally {
+                _state.update { it.copy(isLoadingSnapshots = false) }
             }
         }
     }
 
     fun refreshSafetyState() = prepareReview()
+
+    fun openPendingReview() = prepareReview(announceEmpty = true)
 
     fun chooseReplacementMode(mode: ModReplacementMode, applyToBatch: Boolean) =
         prepareReview(mode = mode, applyToBatch = applyToBatch, explicit = true)
@@ -651,7 +663,7 @@ class ModManagerViewModel(
 
     private fun prepareReview(mode: ModReplacementMode? = null, category: String? = null,
                               applyToBatch: Boolean = false, explicit: Boolean = false,
-                              policyEdit: Triple<Edit, String?, String?>? = null) {
+                              policyEdit: Triple<Edit, String?, String?>? = null, announceEmpty: Boolean = false) {
         if (reviewAction.get()) return
         val generation = reviewGeneration.incrementAndGet()
         val previous = _state.value
@@ -664,6 +676,7 @@ class ModManagerViewModel(
                     val hasPending = pending.hasPending()
                     _state.update { if (generation == reviewGeneration.get()) it.copy(
                         hasPendingReview = hasPending, pendingReceiptReady = false,
+                        importMessage = if (announceEmpty && !hasPending) "No archive awaiting review" else it.importMessage,
                         pendingPreview = null, pendingReplacement = null, pendingBatchPolicy = null,
                         pendingPolicyReady = false, pendingLabel = "", pendingJobId = "",
                         pendingDigest = "", pendingModId = "", pendingFileId = "", pendingSource = "",
@@ -760,13 +773,26 @@ class ModManagerViewModel(
     }
 
     fun importFromUri(uri: Uri) {
+        if (_state.value.isImportingArchive || _state.value.isApplyingReview) return
+        _state.update { it.copy(isImportingArchive = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val temp = File(context.cacheDir, "m5-import-${System.currentTimeMillis()}.zip")
+            val temp = File(context.cacheDir, "m5-import-${java.util.UUID.randomUUID()}.zip")
             try {
                 check(!pending.hasPending()) { "A mod is already awaiting review" }
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot read archive")
-                input.use { source -> temp.outputStream().use { target -> source.copyTo(target) } }
+                // SAF input is untrusted: enforce the same archive byte budget before staging.
+                input.use { source -> temp.outputStream().use { target ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count == -1) break
+                        total += count
+                        require(total <= 1_073_741_824L) { "Archive exceeds the 1 GiB limit" }
+                        target.write(buffer, 0, count)
+                    }
+                } }
                 pending.enqueue(temp, "Imported mod archive", "local", "")
                 _state.update { it.copy(importMessage = "Review the proposed changes before installing") }
             } catch (e: Exception) {
@@ -775,6 +801,7 @@ class ModManagerViewModel(
             } finally {
                 temp.delete()
                 refreshSafetyState()
+                _state.update { it.copy(isImportingArchive = false) }
             }
         }
     }
@@ -946,15 +973,33 @@ class ModManagerViewModel(
         }
     }
 
-    fun restoreRetainedSnapshot(id: String) {
+    fun restoreRetainedSnapshot(id: String, stopped: Boolean? = null) {
+        if (_state.value.isRestoringSnapshot) return
+        _state.update { it.copy(isRestoringSnapshot = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { fileManager.restoreSnapshot(id) }.onSuccess { restored ->
+            runCatching {
+                if (stopped != null) {
+                    val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                        else fileManager.installation.observeGameSession(context)
+                    check(stopped && observation != GameSessionObservation.RUNNING) { "Close the game before restoring" }
+                }
+                fileManager.restoreSnapshot(id)
+            }.onSuccess { restored ->
                 _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
-                if (localInventoryVisible.get()) ensureLocalInventory()
+                if (restored) {
+                    reviewGeneration.incrementAndGet()
+                    _state.update { it.copy(pendingPreview = null, pendingPolicyReady = false,
+                        isPreparingReview = false,
+                        pendingReviewError = if (it.hasPendingReview) "Installed files changed; refresh review" else null) }
+                    if (localInventoryVisible.get()) ensureLocalInventory()
+                }
             }.onFailure { error ->
                 _state.update { it.copy(importMessage = "Restore failed: ${error.message}") }
             }
-            if (_state.value.hasPendingReview) refreshSafetyState() else refreshRetainedSnapshots()
+            _state.update { it.copy(isRestoringSnapshot = false) }
+            // Restored folder may invalidate the current review, but do not prepare an
+            // unrelated pending ZIP just because the Backups workspace was used.
+            refreshRetainedSnapshots()
         }
     }
 
@@ -1251,6 +1296,21 @@ class ModManagerViewModel(
         copy
     }
 
+    suspend fun deleteAdvancedLoadout(profile: ModProfile) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        dataStore.editReviewedProfile(profile, null)
+        loadProfiles()
+    }
+
+    suspend fun saveAdvancedNote(profile: ModProfile, uniqueId: String, note: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val id = PortableProfileCodec.canonicalId(uniqueId.trim())
+            require(note.length <= 1200 && '\u0000' !in note)
+            val notes = profile.notes.toMutableMap()
+            if (note.isBlank()) notes.remove(id) else notes[id] = note
+            dataStore.editReviewedProfile(profile, profile.copy(notes = notes, modifiedAt = System.currentTimeMillis()))
+            loadProfiles()
+        }
+
     suspend fun exportAdvancedLoadout(profile: ModProfile, uri: Uri) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         check(dataStore.getProfiles().singleOrNull { it.id == profile.id } == profile) { "Profile changed; export again" }
         requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use { it.write(PortableProfileCodec.export(profile)) }
@@ -1477,7 +1537,8 @@ class ModManagerViewModel(
                 mods = mods.filter {
                     it.manifest.name.lowercase().contains(query) ||
                         it.manifest.author.lowercase().contains(query) ||
-                        it.manifest.uniqueID.lowercase().contains(query)
+                        it.manifest.uniqueID.lowercase().contains(query) ||
+                        it.folderName.lowercase().contains(query)
                 }
             }
 

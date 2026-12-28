@@ -254,6 +254,22 @@ class ModDataStore(private val context: Context) {
         }
     }
 
+    /** Reviewed metadata edits compare the complete stored record in the same atomic edit. */
+    suspend fun editReviewedProfile(source: ModProfile, replacement: ModProfile?) {
+        context.modDataStore.edit { prefs ->
+            val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
+            require(profiles.singleOrNull { it.id == source.id } == source) { "Profile changed; review again" }
+            require(!source.isProtected) { "Protected profile cannot be changed" }
+            if (replacement != null) {
+                require(replacement.id == source.id && replacement.name == source.name &&
+                    replacement.enabledModIds == source.enabledModIds && !replacement.isProtected)
+            }
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles.mapNotNull {
+                if (it.id == source.id) replacement else it
+            })
+        }
+    }
+
     /** Metadata only; a copied identity never overwrites its source or an existing name. */
     suspend fun duplicateProfile(source: ModProfile, copy: ModProfile) {
         context.modDataStore.edit { prefs ->

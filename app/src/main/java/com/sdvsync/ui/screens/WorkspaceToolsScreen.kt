@@ -3,6 +3,8 @@ package com.sdvsync.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sdvsync.mods.ModSnapshot
 import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
@@ -37,43 +41,73 @@ internal fun WorkspaceToolsScreen(tab: WorkspaceTab, description: String, action
     }
 }
 
+/** Shared presentation host. The same guarded tools can be native tab content or a legacy dialog. */
+@Composable
+internal fun WorkspacePanelHost(embedded: Boolean, onClose: () -> Unit, content: @Composable () -> Unit) {
+    if (embedded) content()
+    else Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        content()
+    }
+}
+
 @Composable
 internal fun WorkspaceHealthScreen(model: ModManagerViewModel = koinViewModel()) {
-    var panel by remember { mutableStateOf<Int?>(null) }
-    panel?.let { tab -> ModHealthDialog(model, tab, onClose = { panel = null }) }
-    WorkspaceToolsScreen(WorkspaceTab.HEALTH, "Inspect the local library only when requested.", listOf(
-        WorkspaceAction("Installed mod health") { panel = 0 },
-        WorkspaceAction("Analyze SMAPI log") { panel = 1 },
-        WorkspaceAction("Review dependencies") { panel = 2 },
-        WorkspaceAction("Inspect conflicts") { panel = 3 }
-    ))
+    ModHealthDialog(model, embedded = true, onClose = {})
 }
 
 @Composable
 internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewModel()) {
     val state by model.state.collectAsState()
+    var showConfigs by remember { mutableStateOf(false) }
+    if (showConfigs) {
+        AdvancedLoadoutsDialog(model, onClose = { showConfigs = false }, onManage = {},
+            embedded = true, initialTab = 2)
+        return
+    }
     var confirm by remember { mutableStateOf<ModSnapshot?>(null) }
     LaunchedEffect(model) { model.refreshRetainedSnapshots() }
-    LaunchedEffect(state.importMessage) {
-        if (state.importMessage != null) model.refreshRetainedSnapshots()
-    }
     confirm?.let { snapshot ->
-        AlertDialog(onDismissRequest = { confirm = null },
+        var stopped by remember(snapshot.id) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!state.isRestoringSnapshot) confirm = null },
             title = { Text("Restore mod snapshot?") },
-            text = { Text("This replaces the current ${snapshot.folder} folder. A backup of the current version is created first.") },
-            confirmButton = { TextButton(onClick = {
+            text = { Column {
+                Text("Restore ${snapshot.folder}. The current version is backed up before replacement.")
+                Row { Checkbox(stopped, { stopped = it }, enabled = !state.isRestoringSnapshot)
+                    Text("The game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
+            } },
+            confirmButton = { TextButton(enabled = stopped && !state.isRestoringSnapshot, onClick = {
                 confirm = null
-                model.restoreRetainedSnapshot(snapshot.id)
+                model.restoreRetainedSnapshot(snapshot.id, stopped)
             }) { Text("Restore") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
     }
-    WorkspaceToolsScreen(WorkspaceTab.MOD_BACKUPS, "Retained pre-install mod snapshots.",
-        listOf(WorkspaceAction("Refresh snapshots") { model.refreshRetainedSnapshots() })) {
-        state.importMessage?.let { Text(it, color = Dark.Ink) }
-        if (state.snapshots.isEmpty()) Text("No retained mod snapshots", color = Dark.Muted)
-        state.snapshots.forEach { snapshot ->
-            OutlinedButton(onClick = { confirm = snapshot }, modifier = Modifier.fillMaxWidth()) {
-                Text("Restore ${snapshot.folder} (${snapshot.id.take(8)})")
+    LazyColumn(Modifier.fillMaxSize().background(Dark.Background)
+        .testTag("cbwork04.backups"), contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text("Mod backups", style = MaterialTheme.typography.headlineSmall, color = Dark.Ink)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = model::refreshRetainedSnapshots,
+                    enabled = !state.isLoadingSnapshots && !state.isRestoringSnapshot,
+                    modifier = Modifier.weight(1f)) { Text("Refresh") }
+                OutlinedButton(onClick = { showConfigs = true }, modifier = Modifier.weight(1f)) { Text("Config backups") }
+            }
+            if (state.isLoadingSnapshots || state.isRestoringSnapshot) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.snapshotError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.importMessage?.let { Text(it, color = Dark.Ink) }
+        }
+        if (state.snapshots.isEmpty() && !state.isLoadingSnapshots && state.snapshotError == null)
+            item { ModsPanel("No retained mod snapshots", "Backups appear when a mod is replaced, removed or restored.") }
+        items(state.snapshots.sortedByDescending { it.createdAt }, key = { it.id }) { snapshot ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(snapshot.folder, style = MaterialTheme.typography.titleMedium)
+                    Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(snapshot.createdAt)),
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !state.isRestoringSnapshot && !state.isLoadingSnapshots, onClick = { confirm = snapshot }) {
+                        Text("Review restore")
+                    }
+                }
             }
         }
     }

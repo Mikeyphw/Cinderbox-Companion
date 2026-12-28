@@ -37,6 +37,7 @@ class ClassificationTests(TestCase):
             result = policy.classify([path])
             self.assertIn('test_cbwork02_lifecycle.py', result['source_tests'])
             self.assertIn('test_cbwork03_adapters.py', result['source_tests'])
+            self.assertIn('test_cbwork04_local_workspace.py', result['source_tests'])
             self.assertIn('test_m9_kotlin_preview_scope.py', result['source_tests'])
             if path.startswith('app/'):
                 self.assertTrue(result['needs_android'])

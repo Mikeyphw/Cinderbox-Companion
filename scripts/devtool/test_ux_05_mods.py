@@ -29,7 +29,7 @@ class ModsUxContract(unittest.TestCase):
 
     def test_ui_cannot_toggle_install_or_apply_profiles(self):
         s=combined()
-        for method in ('toggleMod(', 'installMod(', 'applyProfile(', 'previewSelectedMods(',
+        for method in ('toggleMod(', 'installMod(', 'applyProfile(',
                        'deleteRecursively(', 'startDownload(', 'File('):
             with self.subTest(method=method):self.assertNotIn(method,s)
 

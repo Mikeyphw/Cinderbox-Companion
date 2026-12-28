@@ -1027,6 +1027,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                             parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                         },
                         onOpenAdvancedMods = { parentNavController.navigate("mods_advanced") },
+                        onOpenBackups = { navigateToPrimaryTab(WorkspaceTab.MOD_BACKUPS.route) },
                         onOpenQueue = { parentNavController.navigate("download_queue") },
                         onOpenOperationCenter = { parentNavController.navigate("operation_center") },
                         onOpenProfileDetail = { profileId ->

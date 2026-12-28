@@ -69,10 +69,12 @@ def check(root:Path=ROOT)->dict:
     assert 'mod_detail/{modId}/{source}' in main
     assert 'ModDetailScreen(' in main
     for forbidden in ('File(', 'deleteRecursively(', 'installMod(', 'toggleMod(',
-                      'applyProfile(', 'previewSelectedMods(', 'startDownload(',
+                      'applyProfile(', 'startDownload(',
                       'requestShizukuPermission(', 'Runtime.getRuntime()',
                       'setContent(', 'pm clear', '/storage/emulated/0/'):
         assert forbidden not in view,'UX05_UNSAFE_OPERATION_IN_OVERVIEW:'+forbidden
+    assert 'ReviewedBulkDialog(preview, viewModel' in local and 'viewModel.previewSelectedMods(' in local
+    assert 'viewModel.confirmPendingReview(state)' in local
     assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm
