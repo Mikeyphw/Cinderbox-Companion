@@ -57,8 +57,8 @@ def check(root=ROOT):
  runner=(root/'scripts/devtool/ux09d01_emulator_ci.sh').read_text()
  assert 'settings put system font_scale 1.0' in runner and 'UX09D01_PHYSICAL_DEVICE_REFUSED' in runner
  workflow=(root/'.github/workflows/cinderbox-ux09d01-normal-visual.yml').read_text()
- assert workflow.count("- 'app/src/main/java/com/sdvsync/MainActivity.kt'") == 2, 'UX09D01_MISSING_MAIN_TRIGGER'
- assert workflow.count("- 'app/src/main/java/com/sdvsync/ui/screens/OperationCenterScreen.kt'") == 2, 'UX09D01_MISSING_OPERATIONS_TRIGGER'
+ assert 'workflow_dispatch:' in workflow, 'UX09D01_MISSING_MANUAL_TRIGGER'
+ assert 'ux09d01_emulator_ci.sh' in workflow, 'UX09D01_MISSING_RUNNER'
  report=(root/'scripts/devtool/ux09d01_report.py').read_text()
  assert "'native_goldens_approved': False" in report and 'status_icons_light' in report
  assert 'zlib.crc32(tag + payload)' in report and 'png_color_sample(' in report, 'UX09D01_PNG_VALIDATOR_MISSING'

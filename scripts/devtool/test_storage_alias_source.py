@@ -22,7 +22,7 @@ class StorageAliasSource(unittest.TestCase):
                      'download/VerifiedGameRepair.kt','mods/ModSafety.kt','mods/ModProfileTransaction.kt',
                      'mods/ModBatchTransaction.kt'):
             code=load(P+path)
-            self.assertIn('PlatformStoragePaths.',code,path)
+            self.assertTrue("PlatformStoragePaths." in code or "ModTreePaths." in code, path)
             self.assertNotIn('while (node != null) {\n            if (Files.isSymbolicLink',code,path)
     def test_checkpoint_and_protection_are_preserved(self):
         recover=load(P+'download/GameDownloadRecovery.kt')
@@ -33,8 +33,12 @@ class StorageAliasSource(unittest.TestCase):
         self.assertIn('primary.toPath().startsWith(target.toPath())',first)
     def test_hosted_source_ci_sees_updated_download_paths(self):
         workflow=load('.github/workflows/devtool-source-contract.yml')
-        self.assertEqual(2, workflow.count("- 'app/src/main/java/com/sdvsync/download/**'"))
-        self.assertEqual(2, workflow.count("- 'app/src/androidTest/java/com/sdvsync/qualification/PlatformStorageAliasDeviceTest.kt'"))
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("test_storage_alias_source.py", workflow)
+        targeted=load('.github/workflows/cinderbox-targeted.yml')
+        self.assertIn("pull_request:", targeted)
+        self.assertIn("run-targeted", targeted)
+        self.assertIn("downloads", load('scripts/ci/cinderbox_ci_policy.py'))
 
     def test_device_and_jvm_test_paths(self):
         device=load('app/src/androidTest/java/com/sdvsync/qualification/PlatformStorageAliasDeviceTest.kt')

@@ -11,7 +11,7 @@ class M5SafeOperationsTest(unittest.TestCase):
         m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('pending.enqueue(temp,',m)
         self.assertIn('fun confirmPendingReview(',m)
-        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',m)
+        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)',m)
         self.assertIn('fun discardPendingReview(',m)
         self.assertNotIn('fileManager.installFromZip(tempFile)',m)
     def test_review_commit_does_not_suspend_under_queue_lock(self):
@@ -19,7 +19,7 @@ class M5SafeOperationsTest(unittest.TestCase):
         confirm=m.split('fun confirmPendingReview(',1)[1].split('fun discardPendingReview(',1)[0]
         locked, outside=confirm.split('when (installedResult)',1)
         self.assertIn('val installedResult = pending.withReceipt(reviewReceipt)',locked)
-        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)',locked)
+        self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)',locked)
         self.assertIn('update(reviewReceipt.jobId, "INSTALLED"',locked)
         self.assertLess(locked.index('update(reviewReceipt.jobId, "INSTALLED"'),locked.index('pending.clear()'))
         self.assertNotIn('dataStore.setModMetadata',locked)
@@ -39,11 +39,11 @@ class M5SafeOperationsTest(unittest.TestCase):
         src=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
         self.assertIn('fun installFromZip(zipFile: File): InstallResult = InstallResult.Error',src)
         self.assertIn('currentReview.approvalKey == approvedReviewKey',src)
-        self.assertIn('batchTransactions.install(entries, snapshot =',src)
+        self.assertIn('plan.transaction.install(entries, snapshot =',src)
         self.assertIn('safety.snapshot(target)',src)
         batch=read('app/src/main/java/com/sdvsync/mods/ModBatchTransaction.kt')
         for term in ('m9-mod-batch.properties', 'fun recover(): Boolean',
-                     'private fun treeHash(', 'snapshot(existing)', 'journal.delete()',
+                     'internal fun treeHash(', 'snapshot(BatchSnapshotSource(entry.targetName, existing, originalHash))', 'journal.delete()',
                      'originalFolder(workspace, i)', 'states[i]'):
             self.assertIn(term,batch)
     def test_mod_removal_is_snapshot_backed(self):

@@ -29,7 +29,7 @@ def check(root: Path=ROOT) -> dict:
     assert 'onOpenGameSetup = { parentNavController.navigate("game_setup_advanced") }' in main
     assert 'onConnectSteam = { parentNavController.navigate("login") }' in main
     assert 'GameDownloadScreen(' in main and 'onBack = { navController.popBackStack() }' in main
-    assert 'startDestination = "home"' in main and 'startDestination = "main"' in main
+    assert 'startDestination = startupRoute' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.game' in game and 'cinderbox.game.download-action' in game
     assert 'cinderbox.game.cover' in game and 'cinderbox.game.activity' in game
     assert 'Stardew Valley' in game and 'Connect Steam to download' in game
@@ -54,7 +54,7 @@ def check(root: Path=ROOT) -> dict:
     assert 'cinderbox.screen.home' in source('app/src/main/java/com/sdvsync/ui/screens/HomeScreen.kt',root)
     assert 'CinderboxDarkTokens.colorScheme' in source('app/src/main/java/com/sdvsync/ui/theme/Theme.kt',root)
     assert 'val Background = Color(0xFF101915)' in tokens
-    assert 'Triple(BottomTab.DOWNLOAD, "Stardew Valley", "game")' in r48
+    assert 'Triple(WorkspaceTab.GAME_FILES, "Stardew Valley", "game")' in r48
     assert 'rule.onNodeWithText("Stardew Valley").assertExists()' in r48
     assert 'primaryGameStatus: M23InstallationDiscovery.Status' in state
     assert 'primarySmapiStatus: M23InstallationDiscovery.Status' in state

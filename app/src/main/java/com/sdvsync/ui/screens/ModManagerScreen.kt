@@ -135,7 +135,7 @@ fun ModManagerScreen(
         ModArchiveReviewDialog(
             state = state, matchesHead = state.pendingReceiptReady,
             onClose = { dismissedReview = reviewKey }, onRefresh = { viewModel.refreshSafetyState() },
-            onInstall = { viewModel.confirmPendingReview(state) }, onDiscard = { viewModel.discardPendingReview(state) },
+            onInstall = { viewModel.confirmPendingReview(state, it) }, onDiscard = { viewModel.discardPendingReview(state) },
             onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
             onBatchPolicy = viewModel::chooseBatchPolicy,
             onHealth = { showHealth = true },

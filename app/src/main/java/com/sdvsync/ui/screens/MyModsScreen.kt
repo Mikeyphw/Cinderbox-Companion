@@ -127,7 +127,7 @@ fun ApprovedModsScreen(
             ModArchiveReviewDialog(
                 state = state, matchesHead = state.pendingReceiptReady,
                 onClose = { reviewOpen = false }, onRefresh = viewModel::refreshSafetyState,
-                onInstall = { viewModel.confirmPendingReview(state) },
+                onInstall = { viewModel.confirmPendingReview(state, it) },
                 onDiscard = { viewModel.discardPendingReview(state) },
                 onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
                 onBatchPolicy = viewModel::chooseBatchPolicy,

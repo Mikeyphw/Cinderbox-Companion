@@ -431,7 +431,7 @@ class ModManagerViewModel(
             _state.update { it.copy(isLoading = true, error = null) }
             try {
                 val (mods, revision) = synchronized(fileManager) {
-                    fileManager.listInstalledMods() to fileManager.inventoryChanges.value.revision
+                    fileManager.listInstalledModsForDisplay() to fileManager.inventoryChanges.value.revision
                 }
                 observedRevision = revision
                 if (generation != inventoryGeneration.get()) return@launch
@@ -563,21 +563,6 @@ class ModManagerViewModel(
         }
     }
 
-    fun removeMod(folderName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val mod = _state.value.installedMods.find { it.folderName == folderName }
-            runCatching {
-                if (fileManager.removeMod(folderName)) {
-                    mod?.let { removed ->
-                        if (fileManager.listInstalledMods().none { it.manifest.uniqueID.equals(removed.manifest.uniqueID, true) })
-                            dataStore.removeModMetadata(removed.manifest.uniqueID)
-                    }
-                    loadInstalledMods()
-                }
-            }.onFailure { e -> _state.update { it.copy(importMessage = "Cannot remove mod: ${e.message}") } }
-        }
-    }
-
     fun refreshRetainedSnapshots() {
         if (_state.value.isLoadingSnapshots) return
         _state.update { it.copy(isLoadingSnapshots = true, snapshotError = null) }
@@ -631,7 +616,7 @@ class ModManagerViewModel(
                                      verifyUpdate: Boolean = true) {
         val updateStore = AdvancedUpdateStore(context)
         if (verifyUpdate && updateStore.requiresReview(receipt.source, receipt.modId, receipt.fileId)) {
-            updateStore.verify(fileManager.observeInstalledModsForInstallReview(preview.manifests.map { it.uniqueID }.toSet()),
+            updateStore.verify(fileManager.observeInstalledModsForInstallReview(preview.manifests.map { it.uniqueID }.toSet(), preview.storageProvider),
                 receipt.source, receipt.modId, receipt.fileId, preview)
         }
         val expected = dependencyQueue.expected(receipt.source, receipt.modId, receipt.fileId) ?: return
@@ -849,7 +834,8 @@ class ModManagerViewModel(
         loadProfiles()
     }
 
-    fun confirmPendingReview(reviewedState: ModManagerState = _state.value) {
+    fun confirmPendingReview(reviewedState: ModManagerState = _state.value, stopped: Boolean = false) {
+        if (reviewedState.pendingPreview?.storageProvider != "DIRECT" && !stopped) return
         if (!reviewedState.canInstallReviewed || !reviewAction.compareAndSet(false, true)) return
         reviewGeneration.incrementAndGet()
         _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
@@ -902,12 +888,12 @@ class ModManagerViewModel(
                             val updateStore = AdvancedUpdateStore(context)
                             updateStore.withVerified(
                                 if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
-                                    fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet()) else emptyList(),
+                                    fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet(), prior.storageProvider) else emptyList(),
                                 reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
                             ) {
                                 if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
-                                    prior.replacementMode, prior.category, prior.replacementOverrides)
-                                else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                                    prior.replacementMode, prior.category, prior.replacementOverrides, prior.storageProvider, stopped)
+                                else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)
                             }
                         }
                         if (result is InstallResult.Success) {

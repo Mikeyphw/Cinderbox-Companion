@@ -315,7 +315,7 @@ class ModDownloadService : Service() {
                 AdvancedUpdateStore(this).requiresReview(item.source, item.modId, item.fileId)
             val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
             // Even with general approval off, existing mods require an explicit strategy.
-            if (requireApproval || autoPreview?.requiresReplacement != false || autoPreview?.inventoryWarning != null) {
+            if (requireApproval || autoPreview?.requiresReplacement != false || autoPreview?.inventoryWarning != null || autoPreview?.storageProvider != "DIRECT") {
                 ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
                     item.fileId, item.id, batchManaged = item.forceReview)
                 retainedForReview = true

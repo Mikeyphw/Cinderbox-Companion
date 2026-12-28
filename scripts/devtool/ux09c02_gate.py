@@ -34,9 +34,9 @@ def check(root:Path=ROOT):
     for text in ('viewModel.login()', 'viewModel.loginWithQR()', 'viewModel.submit2FA()',
                  'viewModel.cancelQRLogin()', 'viewModel.tryResumeSession()', 'onOpenSettings'):
         assert text in login,'UX09C02_STEAM_FLOW_LOST:'+text
-    for text in ('viewModel::confirmPendingReview','viewModel::discardPendingReview',
+    for text in ('viewModel.confirmPendingReview(state, it)','viewModel.discardPendingReview(state)',
                  'viewModel.restoreRetainedSnapshot','viewModel.importFromUri',
-                 'viewModel.previewPortableImport','viewModel.dismissBulkPreview'):
+                 'viewModel.previewPortableImport','ReviewedBulkDialog('):
         assert text in mods,'UX09C02_MOD_REVIEW_LOST:'+text
     for text in ('onBack = onBack','onBackups = { viewModel.refreshSafetyState(); showSnapshots = true }',
                  'onUpdates = { viewModel.checkForUpdates() }','onBrowse = onBrowseClick',

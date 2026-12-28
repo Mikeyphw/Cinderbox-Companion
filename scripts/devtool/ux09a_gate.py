@@ -13,7 +13,8 @@ UI={
  'app/src/main/java/com/sdvsync/ui/screens/HomeScreen.kt':('cinderbox.screen.home','cinderbox.steam.connect','cinderbox.steam.connection-status','cinderbox.shell.topbar'),
  'app/src/main/java/com/sdvsync/ui/screens/ApprovedGameScreen.kt':('cinderbox.screen.game','cinderbox.game.download-action'),
  'app/src/main/java/com/sdvsync/ui/screens/ApprovedSavesScreen.kt':('cinderbox.screen.saves','cinderbox.saves.cloud-pane'),
- 'app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt':('cinderbox.screen.mods','cinderbox.mods.discover','cinderbox.mods.installed','cinderbox.mods.updates','cinderbox.mods.profiles'),
+ 'app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt':('cinderbox.screen.mods','cinderbox.mods.discover','cinderbox.mods.installed','cinderbox.mods.updates','cinderbox.mods.profiles'),
+ 'app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt':(),
  'app/src/main/java/com/sdvsync/ui/screens/ApprovedMoreScreen.kt':('cinderbox.screen.more',),
  'app/src/main/java/com/sdvsync/ui/components/StardewBottomBar.kt':(
     'cinderbox.nav.home','cinderbox.nav.game','cinderbox.nav.saves','cinderbox.nav.mods','cinderbox.nav.more','cinderbox.shell.bottomnav'),
@@ -63,9 +64,9 @@ def check(root:Path=ROOT)->dict:
     for name,hexc in contract['dark_palette'].items():
         assert '0xFF'+hexc[1:].upper() in tokens, 'UX09A_DARK_TOKEN_DRIFT:'+name
     main=read(root,'app/src/main/java/com/sdvsync/MainActivity.kt')
-    for fragment in ('startDestination = "home"','startDestination = "main"',
+    for fragment in ('startDestination = startupRoute','startDestination = "main"',
         'composable("game_download")','composable("saves")',
-        'composable("mods")','composable("settings")'):
+        'WorkspaceTab.LIBRARY','composable("settings")'):
         assert fragment in main,'UX09A_NAV_DRIFT:'+fragment
     safety=read(root,'app/src/main/java/com/sdvsync/mods/GameSessionSafety.kt')
     assert 'permitsLiveBulkWrite' in safety and ': Boolean = false' in safety

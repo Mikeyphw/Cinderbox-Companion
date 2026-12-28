@@ -123,20 +123,24 @@ internal object PrivilegedModFolderWorker {
         if (op != "commit" && op != "rollback") return@synchronized perform()
         // Cross-process lock only for mutations, never create files on read-only review.
         // A worker that outlives the root client timeout holds this until it exits.
+        withMutationLock(folder) { perform() }
+    }
+
+    internal fun <T> withMutationLock(folder: File, body: () -> T): T {
         val lockFile = File(folder.parentFile, ".cinderbox-companion-folder.lock")
         require(PlatformStoragePaths.inspect(lockFile).safe)
-        FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, NOFOLLOW_LINKS).use { channel ->
+        return FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, NOFOLLOW_LINKS).use { channel ->
             require(Files.isRegularFile(lockFile.toPath(), NOFOLLOW_LINKS) && channel.size() == 0L)
             val held = channel.tryLock() ?: error("Folder transaction worker busy")
             held.use {
                 requireGameNotRunning()
-                perform()
+                body()
             }
         }
     }
 
     /** Privileged process rechecks both game package names immediately before touching folders. */
-    private fun requireGameNotRunning() {
+    internal fun requireGameNotRunning() {
         val process = ProcessBuilder("/system/bin/ps", "-A", "-o", "NAME")
             .redirectError(File("/dev/null")).start()
         val task = java.util.concurrent.FutureTask<String> {

@@ -25,3 +25,5 @@
 
 # Fixed root-only app_process entry point; no arbitrary script input.
 -keep class com.sdvsync.fileaccess.RootModFolderProcess { public static void main(java.lang.String[]); }
+
+-keep class com.sdvsync.fileaccess.RootModArchiveProcess { public static void main(java.lang.String[]); }

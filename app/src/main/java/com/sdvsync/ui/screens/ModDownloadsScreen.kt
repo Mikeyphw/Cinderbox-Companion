@@ -206,7 +206,7 @@ fun ModDownloadsScreen(
         ModArchiveReviewDialog(
             state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,
             onClose = { reviewOpen = false }, onRefresh = { reviewModel.refreshSafetyState() },
-            onInstall = { reviewModel.confirmPendingReview(reviewState) },
+            onInstall = { reviewModel.confirmPendingReview(reviewState, it) },
             onDiscard = { reviewModel.discardPendingReview(reviewState) },
             onMode = reviewModel::chooseReplacementMode, onCategory = reviewModel::chooseInstallCategory,
             onBatchPolicy = reviewModel::chooseBatchPolicy,

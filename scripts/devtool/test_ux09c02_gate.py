@@ -34,7 +34,7 @@ class SourceTests(unittest.TestCase):
     elif key=='login':
      target.write_text('CinderboxSteamLoginHeader(onBack = onContinueOffline)\nCinderboxSteamLoginIntroduction()\nModifier.testTag("cinderbox.steam-login.screen")\nRoundedCornerShape(12.dp)\n'+'\n'.join(['viewModel.login()', 'viewModel.loginWithQR()', 'viewModel.submit2FA()', 'viewModel.cancelQRLogin()', 'viewModel.tryResumeSession()', 'onOpenSettings']))
     elif key=='mods':
-     target.write_text('CinderboxAdvancedModsHeader(\nonBack = onBack\nonBackups = { viewModel.refreshSafetyState(); showSnapshots = true }\nonUpdates = { viewModel.checkForUpdates() }\nonBrowse = onBrowseClick\nCinderboxAdvancedModsEmpty(\nstate.profiles.isNotEmpty()\nverticalScroll(rememberScrollState())\n'+'\n'.join(['viewModel::confirmPendingReview','viewModel::discardPendingReview','viewModel.restoreRetainedSnapshot','viewModel.importFromUri','viewModel.previewPortableImport','viewModel.dismissBulkPreview']))
+     target.write_text('CinderboxAdvancedModsHeader(\nonBack = onBack\nonBackups = { viewModel.refreshSafetyState(); showSnapshots = true }\nonUpdates = { viewModel.checkForUpdates() }\nonBrowse = onBrowseClick\nCinderboxAdvancedModsEmpty(\nstate.profiles.isNotEmpty()\nverticalScroll(rememberScrollState())\n'+'\n'.join(['viewModel.confirmPendingReview(state, it)','viewModel.discardPendingReview(state)','viewModel.restoreRetainedSnapshot','viewModel.importFromUri','viewModel.previewPortableImport','ReviewedBulkDialog(']))
     else:target.write_text('')
   c=json.loads((self.root/PROD['contract']).read_text())
   ref=self.root/'design/cinderbox'/c['reference']['path'];ref.parent.mkdir(parents=True,exist_ok=True)
@@ -52,7 +52,7 @@ class SourceTests(unittest.TestCase):
               'CinderboxSteamLoginHeader(onBack = {})')
   with self.assertRaises(AssertionError):check(self.root)
  def test_refuse_removed_review(self):
-  self.mutate('mods','viewModel::confirmPendingReview','viewModel.skipReview')
+  self.mutate('mods','viewModel.confirmPendingReview(state, it)','viewModel.skipReview')
   with self.assertRaisesRegex(AssertionError,'MOD_REVIEW'):check(self.root)
  def test_refuse_unauthorized_live_updates(self):
   self.mutate('live','LIVE_UPDATES_ENABLED: Boolean = false','LIVE_UPDATES_ENABLED: Boolean = true')

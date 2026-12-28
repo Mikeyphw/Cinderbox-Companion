@@ -32,7 +32,7 @@ def check(root: Path = ROOT) -> dict:
     assert 'onConnectSteam = { parentNavController.navigate("login") }' in main
     assert 'onOpenOperationCenter = { parentNavController.navigate("operation_center") }' in main
     assert 'onOpenInstallationHealth = { parentNavController.navigate("installation_health") }' in main
-    assert 'Triple(BottomTab.SETTINGS, "Connections, preferences and support.", "more")' in r48
+    assert 'cbwork01.global.settings' in r48
     for label in ('MAKE IT YOURS','More','Connections, preferences and support.',
         'Steam account','Not connected · Local mode','Connect Steam','Color theme','Dark · default',
         'Connections & permissions','Nexus Mods','Shizuku','Root access','File access',

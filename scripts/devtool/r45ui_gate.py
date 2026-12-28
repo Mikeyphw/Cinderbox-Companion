@@ -35,12 +35,12 @@ def check()->dict:
         assert release[key] is False, 'R45UI_RELEASE_GUARD_CHANGED:'+key
     assert 'const val LIVE_UPDATES_ENABLED: Boolean = false' in guards
     assert 'const val DEVICE_ACCEPTED: Boolean = false' in guards
-    assert 'startDestination = "home"' in main
+    assert 'startDestination = startupRoute' in main
     for label,route in [('HOME','home'),('DOWNLOAD','game_download'),('SAVES','saves'),('MODS','mods'),('SETTINGS','settings')]:
         assert f'{label}("{route}"' in bottom, 'R45UI_TAB_MISSING:'+label
-    assert 'R45NavigationPolicy.isPrimaryRoute(route)' in main
+    assert 'PrimaryNavigationPolicy.owner(route)' in main
     assert 'HomeScreen(' in main and 'onOpenOperationCenter' in home
-    assert main.count('restoreState = true')>=2 and 'DeveloperFeaturePolicy.canOpenDiagnostics' in main
+    assert main.count('restoreState = true')>=1 and 'DeveloperFeaturePolicy.canOpenDiagnostics' in main
     for area,source in [('SAVES',dash),('MODS',mods)]:
         assert 'R45SectionIntro(' in source and 'R46ErrorPanel(' in source
         assert 'area = R46UiErrorArea.'+area in source

@@ -33,15 +33,18 @@ def check() -> dict:
         assert security[key] is False, 'R45A_RELEASE_POLICY_DRIFT:' + key
     assert 'const val LIVE_UPDATES_ENABLED: Boolean = false' in original_guard
     assert 'const val DEVICE_ACCEPTED: Boolean = false' in original_guard
-    assert 'startDestination = "home"' in main
-    assert 'private val BOTTOM_BAR_ROUTES = setOf("home", "game_download", "saves", "mods", "settings")' in main
-    assert main.count('"home" -> BottomTab.HOME') == 2
+    current = read('app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt')
+    chrome = read('app/src/main/java/com/sdvsync/ui/components/WorkspaceChrome.kt')
+    assert 'startDestination = startupRoute' in main and 'PrimaryNavigationPolicy.startupRoute' in main
+    assert 'PrimaryNavigationPolicy.owner(route)' in main and 'restoreState = true' in main
     assert 'composable("home")' in main and 'HomeScreen(' in main
-    assert 'R45NavigationPolicy.isPrimaryRoute(route)' in main
-    assert 'switchToTab' in main and 'restoreState = true' in main
     assert 'DeveloperFeaturePolicy.canOpenDiagnostics' in main
+    assert 'PrimaryBottomBar(' in main and 'PrimaryDestination.entries.chunked' in chrome
+    assert 'role = Role.Tab' in chrome and 'contentDescription = destination.title' in chrome
+    for destination in ('GAME','MODS','DISCOVER','SAVES','CONSOLE'):
+        assert destination+'("' in current
     assert 'composable("game_download")' in main and 'composable("saves")' in main
-    assert 'composable("mods")' in main and 'composable("settings")' in main
+    assert 'WorkspaceTab.LIBRARY' in main and 'composable("settings")' in main
     # Legacy enum identities and deep-link routes stay stable: just add Home and change captions.
     assert 'HOME("home", R.string.tab_home, "cinderbox.nav.home")' in bottom
     assert 'DOWNLOAD("game_download", R.string.tab_game, "cinderbox.nav.game")' in bottom
@@ -59,7 +62,7 @@ def check() -> dict:
     assert '.heightIn(min = 56.dp)' in bottom
     for key in ('tab_home','tab_game','tab_more','tab_saves','tab_mods','tab_download','tab_settings'):
         assert strings.count('name="'+key+'"') == 1, 'R45A_LABEL_MISSING_OR_AMBIGUOUS:'+key
-    assert 'ApprovedHomeHero(onOpenMods)' in home and 'HomeAction(' in home and 'onOpenOperationCenter' in home
+    assert 'ApprovedHomeHero(onOpenDiscover)' in home and 'HomeAction(' in home and 'onOpenOperationCenter' in home
     assert 'modifier = Modifier.semantics { heading() }' in home
     for key in ('onOpenGame','onOpenSaves','onOpenMods','onOpenMore',
                 'onOpenInstallationHealth','onOpenOperationCenter'):

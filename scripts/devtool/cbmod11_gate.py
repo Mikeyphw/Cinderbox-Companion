@@ -39,7 +39,7 @@ def check(root=ROOT, reader=read):
     assert 'browseViewModel.search(it)' in discover and 'savedCards.values.toList()' in discover
     assert 'cbnx01.mods.open-by-id' in discover and 'cbnx01.mods.open-by-id' not in local
     local_load = manager.split('fun loadInstalledMods()',1)[1].split('fun checkForUpdates()',1)[0]
-    assert 'fileManager.listInstalledMods()' in local_load
+    assert 'fileManager.listInstalledModsForDisplay()' in local_load
     assert 'checkForUpdates()' not in local_load and 'updateChecker.' not in local_load, 'CBMOD11_IMPLICIT_NETWORK_REFRESH'
     assert local_load.index('isLoading = false') < local_load.index('dataStore.getUpdateCache()')
     assert 'Cached update metadata unavailable' in local_load

@@ -21,7 +21,7 @@ class NativeLocalMods(unittest.TestCase):
     def test_zip_stages_only_and_binds_review_to_visible_receipt(self):
         s = self.read("ui/screens/MyModsScreen.kt")
         for marker in ("ActivityResultContracts.OpenDocument()", "viewModel.importFromUri(uri)",
-                       "matchesHead = state.pendingReceiptReady", "confirmPendingReview(state)",
+                       "matchesHead = state.pendingReceiptReady", "confirmPendingReview(state, it)",
                        "discardPendingReview(state)", "!state.isImportingArchive"):
             self.assertIn(marker, s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
