@@ -63,7 +63,8 @@ fun ApprovedGameScreen(
     onOpenOperationCenter: () -> Unit,
     onOpenSmapi: () -> Unit = {},
     onOpenRecovery: () -> Unit = {},
-    viewModel: GameDownloadViewModel = koinViewModel()
+    viewModel: GameDownloadViewModel = koinViewModel(),
+    workspaceMode: Boolean = false
 ) {
     val state by viewModel.state.collectAsState()
     LifecycleResumeEffect(viewModel) {
@@ -80,7 +81,7 @@ fun ApprovedGameScreen(
     Column(Modifier.fillMaxSize().background(Dark.Background).testTag("cinderbox.screen.game")
         .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(10.dp))
-        GameTopBar(onOpenOperationCenter)
+        if (!workspaceMode) GameTopBar(onOpenOperationCenter)
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
@@ -98,6 +99,11 @@ fun ApprovedGameScreen(
                     style = MaterialTheme.typography.labelSmall)
             }
         }
+        if (workspaceMode) OutlinedButton(onClick = {
+            viewModel.refreshInstalledVersions()
+            viewModel.refreshSelectedDirectoryHealth()
+            viewModel.refreshProtectedUpdateStatus()
+        }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.game.refresh")) { Text("Refresh local checks") }
         Spacer(Modifier.height(18.dp))
         Surface(Modifier.fillMaxWidth(), color = Dark.Paper, shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, Dark.Line)) {

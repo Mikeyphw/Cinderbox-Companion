@@ -42,6 +42,26 @@ class SaveFileManager(private val metadataParser: SaveMetadataParser, private va
         }
     }
 
+    /** Read-only workspace observation. Unavailable directory is not an empty inventory.
+     * Folder identities remain visible even if SaveGameInfo cannot be parsed.
+     */
+    suspend fun observeWorkspaceSaves(selected: String? = null, includeMetadata: Boolean = true): Map<String, SaveMetadata?> {
+        selected?.let(::requireSafeName)
+        val (fileAccess, basePath) = resolveLocation()
+        val folders = checkNotNull(fileAccess.listDirectories(File(basePath))) { "Local save directory is unavailable" }
+        return folders.distinct().filter { name ->
+            runCatching { requireSafeName(name) }.isSuccess && (selected == null || name == selected)
+        }.associateWith { name ->
+            if (!includeMetadata) null else {
+                try {
+                    fileAccess.readFile(File(File(basePath, name), "SaveGameInfo"))
+                        ?.let { metadataParser.parseFromBytes(it) }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { null }
+            }
+        }
+    }
+
     /**
      * Read all files for a specific local save.
      * Returns map of filename -> bytes.

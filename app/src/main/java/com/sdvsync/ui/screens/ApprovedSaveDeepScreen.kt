@@ -33,7 +33,8 @@ data class SaveDeepSnapshot(
     val hasLocal: Boolean = false,
     val hasCloud: Boolean = false,
     val backupCount: Int? = null,
-    val backupStatus: String = "Not checked"
+    val backupStatus: String = "Not checked",
+    val syncReviewReady: Boolean = true
 )
 
 @Composable
@@ -52,7 +53,7 @@ fun ApprovedSaveDeepScreen(
     val dashboard by dashboardViewModel.state.collectAsState()
     val backups by backupsViewModel.state.collectAsState()
     LaunchedEffect(area, saveFolderName) {
-        if (area == SaveDeepArea.SAVE_REVIEW) dashboardViewModel.refresh()
+        if (area == SaveDeepArea.SAVE_REVIEW) dashboardViewModel.refreshWorkspaceSaves(includeCloud = true, selected = saveFolderName)
         else backupsViewModel.loadBackups(saveFolderName)
     }
     // Stable folder name is the lookup identity. Never guess from a farm's display name.
@@ -79,10 +80,12 @@ fun ApprovedSaveDeepScreen(
         syncStatus = when {
             save == null -> "Not assessed"
             dashboard.offlineMode -> "Steam offline · no sync started"
+            !dashboard.localInventoryKnown || !dashboard.cloudInventoryKnown -> "Inventory incomplete; retry before sync"
             else -> "Available for explicit review"
         },
-        hasLocal = save?.hasLocal == true,
-        hasCloud = save?.hasCloud == true,
+        hasLocal = dashboard.localInventoryKnown && save?.hasLocal == true,
+        hasCloud = dashboard.cloudInventoryKnown && save?.hasCloud == true,
+        syncReviewReady = dashboard.localInventoryKnown && dashboard.cloudInventoryKnown && !dashboard.isLoading,
         backupCount = if (area == SaveDeepArea.BACKUP_REVIEW && !backups.isLoading && backups.error == null)
             backups.backups.size else null,
         backupStatus = when {
@@ -173,7 +176,7 @@ fun ApprovedSaveDeepContent(
                 .testTag("cinderbox.save-deep.backup-review")) {
                 Text("Review local backups")
             }
-            if (snapshot.hasCloud || snapshot.hasLocal) {
+            if (snapshot.syncReviewReady && (snapshot.hasCloud || snapshot.hasLocal)) {
                 OutlinedButton(onClick = { onReviewSync(snapshot.hasCloud, snapshot.hasLocal) },
                     modifier = Modifier.fillMaxWidth().testTag("cinderbox.save-deep.sync-review")) {
                     Text("Review sync options")

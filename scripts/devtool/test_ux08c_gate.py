@@ -18,7 +18,7 @@ class UX08CSourceTest(unittest.TestCase):
     def test_conditional_actions(self):
         s=ux08c_gate.source('app/src/main/java/com/sdvsync/ui/screens/ApprovedSaveDeepScreen.kt')
         self.assertIn('if (snapshot.hasLocal)',s)
-        self.assertIn('if (snapshot.hasCloud || snapshot.hasLocal)',s)
+        self.assertIn('if (snapshot.syncReviewReady && (snapshot.hasCloud || snapshot.hasLocal))',s)
         self.assertIn('singleOrNull { it.folderName == saveFolderName }',s)
 
 if __name__=='__main__':unittest.main()

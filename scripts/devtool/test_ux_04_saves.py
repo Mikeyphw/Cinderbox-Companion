@@ -19,7 +19,7 @@ class ApprovedSavesHostContracts(unittest.TestCase):
     def test_cloud_never_unlocks_on_fake_entitlement(self):
         screen=gate.source('app/src/main/java/com/sdvsync/ui/screens/ApprovedSavesScreen.kt')
         self.assertIn('if (cloudSelected && !isSteamConnected)',screen)
-        self.assertIn('isSteamConnected && save.hasCloud',screen)
+        self.assertIn('isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))',screen)
         self.assertNotIn('entitlementVerified = true',screen)
 
     def test_detail_navigation_explicit_and_legacy_preserved(self):

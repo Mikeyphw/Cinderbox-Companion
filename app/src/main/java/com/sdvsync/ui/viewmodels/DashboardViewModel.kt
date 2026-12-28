@@ -21,6 +21,9 @@ import com.sdvsync.steam.SteamSessionStore
 import com.sdvsync.sync.ConflictResolver
 import com.sdvsync.sync.SyncDirection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +52,11 @@ data class DashboardState(
     val importPreview: BundleManifest? = null,
     val importUri: Uri? = null,
     val isImporting: Boolean = false,
-    val importResult: String? = null
+    val importResult: String? = null,
+    val workspaceLoaded: Boolean = false,
+    val localInventoryKnown: Boolean = false,
+    val cloudInventoryKnown: Boolean = false,
+    val workspaceWarning: String? = null
 )
 
 class DashboardViewModel(
@@ -67,13 +74,113 @@ class DashboardViewModel(
     private val _state = MutableStateFlow(DashboardState())
     val state: StateFlow<DashboardState> = _state.asStateFlow()
 
+    private var workspaceMode: String? = null
+    private var legacyRequested = false
+    private var workspaceJob: Job? = null
+    @Volatile private var workspaceGeneration = 0L
+    @Volatile private var observedCloudAccount = 0L
+
+    fun configureNativeWorkspace(mode: String) {
+        require(mode in setOf("local", "cloud", "selected"))
+        check(workspaceMode == null || workspaceMode == mode) { "Cannot repurpose a native save model" }
+        workspaceMode = mode
+    }
+
+    fun cancelWorkspaceRead() {
+        workspaceGeneration++
+        workspaceJob?.cancel()
+        _state.update { it.copy(isLoading = false, isRefreshing = false) }
+    }
+
+    fun validateCloudObservation() {
+        if (!clientManager.isLoggedIn || (observedCloudAccount != 0L && observedCloudAccount != sessionStore.steamId))
+            clearCloudObservation()
+    }
+
+    fun clearCloudObservation() {
+        observedCloudAccount = 0L
+        cancelWorkspaceRead()
+        _state.update { it.copy(saves = emptyList(), workspaceLoaded = false, cloudInventoryKnown = false,
+            localInventoryKnown = false, offlineMode = true, error = null, workspaceWarning = null) }
+    }
+
+    /** Native local scans never use Steam; cloud listing never downloads every SaveGameInfo.
+     * A selected review may obtain just the chosen save's metadata.
+     */
+    fun refreshWorkspaceSaves(includeCloud: Boolean, selected: String? = null) {
+        val mode = if (selected != null) "selected" else if (includeCloud) "cloud" else "local"
+        configureNativeWorkspace(mode)
+        cancelWorkspaceRead()
+        val generation = workspaceGeneration
+        val account = if (includeCloud) sessionStore.steamId else 0L
+        _state.update { it.copy(isLoading = true, workspaceLoaded = false, saves = emptyList(),
+            localInventoryKnown = false, cloudInventoryKnown = false, error = null, workspaceWarning = null) }
+        workspaceJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val localAttempt = try {
+                    Result.success(saveFileManager.observeWorkspaceSaves(selected, includeMetadata = !includeCloud || selected != null))
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Result.failure(e) }
+                val local = localAttempt.getOrDefault(emptyMap())
+                val cloudAttempt = if (includeCloud && clientManager.isLoggedIn && account != 0L) {
+                    try { Result.success(cloudService.listCloudSaves()) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Result.failure(e) }
+                } else null
+                val cloud = cloudAttempt?.getOrNull().orEmpty()
+                val names = when {
+                    selected != null -> listOf(selected).filter { it in local || it in cloud }
+                    includeCloud -> (local.keys + cloud.keys).sorted()
+                    else -> local.keys.sorted()
+                }.filter { runCatching { saveFileManager.requireSafeName(it) }.isSuccess }
+                val entries = names.map { name ->
+                    val cloudMeta = if (selected == name && includeCloud && name in cloud) {
+                        cloud[name]?.firstOrNull { it.baseName == "SaveGameInfo" }?.let { info ->
+                            try { metadataParser.parseFromBytes(cloudService.downloadFile(info.fullPath)) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { null }
+                        }
+                    } else null
+                    SaveEntry(name, cloudMeta, local[name], SyncDirection.CONFLICT,
+                        "Metadata observation only; review sync before changing files", name in cloud, name in local)
+                }
+                if (generation != workspaceGeneration) return@launch
+                if (includeCloud && (account != sessionStore.steamId || !clientManager.isLoggedIn) && cloudAttempt != null) {
+                    _state.update { it.copy(isLoading = false, offlineMode = true, workspaceWarning = "Steam session changed; refresh") }
+                    return@launch
+                }
+                val cloudKnown = cloudAttempt?.isSuccess == true
+                if (cloudKnown) observedCloudAccount = account
+                _state.update { if (workspaceGeneration != generation) it else it.copy(saves = entries, isLoading = false, isRefreshing = false,
+                    workspaceLoaded = true, localInventoryKnown = localAttempt.isSuccess,
+                    cloudInventoryKnown = cloudKnown, offlineMode = !cloudKnown,
+                    isStagingMode = saveFileManager.isStaging,
+                    error = if (!includeCloud && localAttempt.isFailure) "Local save directory could not be read." else null,
+                    workspaceWarning = when {
+                        localAttempt.isFailure -> "Local save inventory unavailable; local presence is unverified."
+                        includeCloud && !cloudKnown -> "Cloud listing unavailable or Steam offline."
+                        else -> null
+                    }) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (generation == workspaceGeneration) _state.update { it.copy(isLoading = false,
+                    error = "Save observation failed; no files were changed.") }
+            }
+        }
+    }
+
     init {
         viewModelScope.launch {
-            CinderboxLayoutEvents.changed.collect { refresh() }
+            CinderboxLayoutEvents.changed.collect {
+                if (workspaceMode == "local") refreshWorkspaceSaves(false)
+                else if (workspaceMode == null && legacyRequested) refresh()
+            }
         }
     }
 
     fun refresh(isUserRefresh: Boolean = false) {
+        if (workspaceMode != null) return
+        legacyRequested = true
         viewModelScope.launch {
             _state.value = _state.value.copy(
                 isLoading = !isUserRefresh,

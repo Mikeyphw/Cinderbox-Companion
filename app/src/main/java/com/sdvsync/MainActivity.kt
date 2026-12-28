@@ -74,6 +74,8 @@ import com.sdvsync.ui.screens.BackupListScreen
 import com.sdvsync.ui.screens.DashboardScreen
 import com.sdvsync.ui.screens.ApprovedSavesScreen
 import com.sdvsync.ui.screens.AdvancedLoadoutsDialog
+import com.sdvsync.ui.viewmodels.DashboardViewModel
+import com.sdvsync.ui.viewmodels.BackupListViewModel
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import com.sdvsync.ui.screens.ApprovedSaveDeepScreen
 import com.sdvsync.ui.screens.SaveDeepArea
@@ -107,9 +109,9 @@ import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.policy.WorkspaceNavigationPolicy
 import com.sdvsync.ui.components.WorkspaceTopBar
 import com.sdvsync.ui.components.WorkspaceBottomBar
-import com.sdvsync.ui.screens.WorkspaceAction
-import com.sdvsync.ui.screens.WorkspaceToolsScreen
 import com.sdvsync.ui.screens.WorkspaceHealthScreen
+import com.sdvsync.ui.screens.WorkspaceSaveBackupsScreen
+import com.sdvsync.ui.screens.WorkspaceSteamAccountScreen
 import com.sdvsync.ui.screens.WorkspaceModBackupsScreen
 import com.sdvsync.ui.screens.WorkspaceCollectionsScreen
 import com.sdvsync.ui.screens.SyncDetailScreen
@@ -898,8 +900,8 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
     val mainCurrentRoute = mainBackStackEntry?.destination?.route
     val activeTab = WorkspaceNavigationPolicy.tabForRoute(mainCurrentRoute)
     val steamAuthenticator: SteamAuthenticator = org.koin.compose.koinInject()
-    LifecycleResumeEffect(activeTab?.workspace) {
-        if (activeTab?.workspace == Workspace.STEAM) steamAuthenticator.activateWorkspace()
+    LifecycleResumeEffect(activeTab) {
+        if (activeTab == WorkspaceTab.CLOUD || activeTab == WorkspaceTab.ACCOUNT) steamAuthenticator.activateWorkspace()
         if (activeTab?.workspace == Workspace.LOCAL || activeTab?.workspace == Workspace.STEAM)
             migrationViewModel.check()
         onPauseOrDispose {}
@@ -913,6 +915,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
         workspacePrefs.edit().putString(tab.workspace.key, tab.route).putString("active", tab.route).apply()
     }
 
+    var requestedBackupSave by rememberSaveable { mutableStateOf<String?>(null) }
     val navigateToPrimaryTab: (String) -> Unit = { requested ->
         WorkspaceNavigationPolicy.primaryRoute(requested)?.let { route ->
             if (route != mainNavController.currentDestination?.route) {
@@ -1000,10 +1003,14 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             // UX-04: approved local-first Saves tab, no automatic sync.
             composable("saves") {
                 ApprovedSavesScreen(
+                    workspaceTab = WorkspaceTab.SAVES,
+                    viewModel = koinViewModel<DashboardViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-saves-local"),
+                    onOpenCloud = { navigateToPrimaryTab(WorkspaceTab.CLOUD.route) },
+                    onOpenBackupsWorkspace = { navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) },
                     isSteamConnected = steamConnection == ConnectionState.LOGGED_IN,
                     onConnectSteam = { parentNavController.navigate("login") },
                     onOpenSave = { folderName -> parentNavController.navigate("save_viewer/${Uri.encode(folderName)}") },
-                    onOpenBackups = { folderName -> parentNavController.navigate("backups/${Uri.encode(folderName)}") },
+                    onOpenBackups = { folderName -> requestedBackupSave = folderName; navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) },
                     onOpenSyncDetail = { folderName, hasCloud, hasLocal ->
                         parentNavController.navigate("sync_detail/${Uri.encode(folderName)}/$hasCloud/$hasLocal")
                     },
@@ -1067,33 +1074,39 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                     onOpenQueue = { parentNavController.navigate("download_queue") })
             }
             composable(WorkspaceTab.CLOUD.route) {
-                WorkspaceToolsScreen(WorkspaceTab.CLOUD,
-                    if (steamConnection == ConnectionState.LOGGED_IN) "Steam is connected. Select a save to review synchronization."
-                    else "Steam sign-in is optional. Connect when you want to synchronize saves.",
-                    listOf(
-                        WorkspaceAction("Review saves and cloud conflicts") { navigateToPrimaryTab("saves") },
-                        WorkspaceAction("Synchronization history") { parentNavController.navigate("sync_log") },
-                        WorkspaceAction("Steam account") { navigateToPrimaryTab(WorkspaceTab.ACCOUNT.route) }
-                    ))
+                ApprovedSavesScreen(
+                    workspaceTab = WorkspaceTab.CLOUD,
+                    viewModel = koinViewModel<DashboardViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-saves-cloud"),
+                    isSteamConnected = steamConnection == ConnectionState.LOGGED_IN,
+                    onConnectSteam = { parentNavController.navigate("login") },
+                    onOpenSave = { name -> parentNavController.navigate("save_viewer/${Uri.encode(name)}") },
+                    onOpenBackups = { name -> requestedBackupSave = name; navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) },
+                    onOpenSyncDetail = { name, cloud, local ->
+                        parentNavController.navigate("sync_detail/${Uri.encode(name)}/$cloud/$local")
+                    },
+                    onOpenSyncHistory = { parentNavController.navigate("sync_log") },
+                    onOpenAdvancedSaves = { parentNavController.navigate("saves_advanced") },
+                    onOpenSaveReview = { name -> parentNavController.navigate("save_review/${Uri.encode(name)}") }
+                )
             }
             composable(WorkspaceTab.SAVE_BACKUPS.route) {
-                WorkspaceToolsScreen(WorkspaceTab.SAVE_BACKUPS, "Select a save to view its retained backups.",
-                    listOf(WorkspaceAction("Choose a save") { navigateToPrimaryTab("saves") },
-                        WorkspaceAction("Advanced save manager") { parentNavController.navigate("saves_advanced") }))
+                WorkspaceSaveBackupsScreen(
+                    model = koinViewModel<BackupListViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-save-backups"),
+                    requestedSave = requestedBackupSave,
+                    onClearSelection = { requestedBackupSave = null },
+                    onOpenSaves = { navigateToPrimaryTab(WorkspaceTab.SAVES.route) })
             }
             composable(WorkspaceTab.ACCOUNT.route) {
-                WorkspaceToolsScreen(WorkspaceTab.ACCOUNT,
-                    if (steamConnection == ConnectionState.LOGGED_IN) "Steam connected." else "Steam not connected.",
-                    listOf(WorkspaceAction("Steam connection settings") { parentNavController.navigate("more_advanced") }) +
-                        if (steamConnection != ConnectionState.LOGGED_IN)
-                            listOf(WorkspaceAction("Connect Steam") { parentNavController.navigate("login") })
-                        else emptyList())
+                WorkspaceSteamAccountScreen(
+                    onConnect = { parentNavController.navigate("login") },
+                    onOpenCloud = { navigateToPrimaryTab(WorkspaceTab.CLOUD.route) })
             }
 
             // UX-03: approved dark Game tab, read-only state; Steam sign-in optional.
             // All existing service-layer download and filesystem checks remain intact.
             composable("game_download") {
                 ApprovedGameScreen(
+                    workspaceMode = true,
                     isSteamConnected = steamConnection == ConnectionState.LOGGED_IN,
                     onConnectSteam = { parentNavController.navigate("login") },
                     onOpenInstallationHealth = { parentNavController.navigate("installation_health") },
