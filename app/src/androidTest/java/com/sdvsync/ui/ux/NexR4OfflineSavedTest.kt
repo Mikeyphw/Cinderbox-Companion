@@ -3,6 +3,7 @@ package com.sdvsync.ui.ux
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -14,7 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.sdvsync.MainActivity
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.api.NexusModSource
-import com.sdvsync.ui.components.BottomTab
+import com.sdvsync.ui.policy.WorkspaceTab
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
@@ -99,11 +100,9 @@ class NexR4OfflineSavedTest {
     }
 
     @Test fun offlineSavedDetailIsMetadataOnlyWithoutProviderTraffic() {
-        compose.onNodeWithTag(BottomTab.MODS.testTag).performClick()
-        compose.onNodeWithTag("cinderbox.screen.mods")
-            .performScrollToNode(hasText("Saved"))
-        compose.onNodeWithText("Saved").performClick()
-        compose.onNodeWithTag("cinderbox.screen.mods")
+        compose.onNodeWithTag("cbwork01.workspace.discover").performClick()
+        compose.onNodeWithTag(WorkspaceTab.SAVED.testTag).performClick().assertIsSelected()
+        compose.onNodeWithTag("cinderbox.screen.discover")
             .performScrollToNode(hasText(MOD_NAME))
         compose.onNodeWithText(MOD_NAME).assertIsDisplayed()
         capture("saved-card")
@@ -113,10 +112,12 @@ class NexR4OfflineSavedTest {
         compose.onNodeWithTag("nex.r4.offline-title").assertIsDisplayed()
         compose.onNodeWithText("Saved metadata only. Live details, files and downloads require Nexus access.")
             .assertIsDisplayed()
+        compose.onNodeWithTag("nex.r4.configure-nexus").assertExists()
+        compose.onNodeWithText("Open live Nexus details").assertDoesNotExist()
         capture("offline-sheet")
         assertEquals("NEX_R4_REFUSED_PROVIDER_CALL", 0, nexusRequests.get())
         compose.onNodeWithTag("nex.r4.offline-close").performClick()
-        compose.onNodeWithTag("cinderbox.screen.mods").assertIsDisplayed()
+        compose.onNodeWithTag("cinderbox.screen.discover").assertIsDisplayed()
         assertEquals("NEX_R4_REFUSED_PROVIDER_CALL_AFTER_CLOSE", 0, nexusRequests.get())
         println("NEX_R4_REAL_MAIN_ACTIVITY_SAVED_OFFLINE_PASS")
     }

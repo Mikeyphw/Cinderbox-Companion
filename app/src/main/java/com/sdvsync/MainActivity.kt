@@ -43,6 +43,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -653,8 +654,8 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
         }
 
         // Main section with bottom bar
-        composable("main") {
-            MainScreen(parentNavController = navController)
+        composable("main") { entry ->
+            MainScreen(parentNavController = navController, workspaceOwner = entry)
         }
 
         // UX-08C: read-only local save and backup review. The original viewer,
@@ -857,7 +858,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
 }
 
 @Composable
-fun MainScreen(parentNavController: NavHostController) {
+fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackStackEntry) {
     val updateViewModel: AppUpdateViewModel = koinViewModel()
     val updateState by updateViewModel.state.collectAsState()
     val migrationViewModel: CinderboxMigrationViewModel = koinViewModel()
@@ -867,7 +868,7 @@ fun MainScreen(parentNavController: NavHostController) {
     val steamClientManager: SteamClientManager = org.koin.compose.koinInject()
     val steamConnection by steamClientManager.connectionState.collectAsState()
     val mainNavController = rememberNavController()
-    val workspaceOwner = remember(parentNavController) { parentNavController.getBackStackEntry("main") }
+    // The outer destination entry owns all cached workspace models.
 
     val context = LocalContext.current
     val workspacePrefs = remember(context) { context.getSharedPreferences("workspace_navigation_v1", Context.MODE_PRIVATE) }

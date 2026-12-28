@@ -18,6 +18,7 @@ def check(root=ROOT):
     provider=source(base+'mods/api/NexusModSource.kt',root)
     vm=source(base+'ui/viewmodels/ModBrowseViewModel.kt',root)
     ui=source(base+'ui/screens/ApprovedModsScreen.kt',root)
+    local=source(base+'ui/screens/MyModsScreen.kt',root)
     for item in ('gameId','1303','NEXUS_SEARCH_PAGE_SIZE','categoryName','includeTag','excludeTag',
                  'updatedAt','downloads','endorsements','WILDCARD','NOT_EQUALS',
                  'GT','NexusSearchOperation','sort: [ModsSort!]','offset'):
@@ -44,7 +45,8 @@ def check(root=ROOT):
     for forbidden in ('startDownload(', 'installMod(', 'toggleMod(', 'applyProfile(',
                       'deleteRecursively(', 'requestShizukuPermission('):
         assert forbidden not in ui,f'NEX_R1_UNSAFE_OPERATION_IN_BROWSE:{forbidden}'
-    assert 'cinderbox.screen.mods' in ui and 'cinderbox.mods.advanced' in ui
+    assert 'cinderbox.screen.discover' in ui, 'NEX_R1_DISCOVER_SURFACE_MISSING'
+    assert 'cinderbox.screen.mods' in local and 'cinderbox.mods.advanced' in local, 'NEX_R1_LOCAL_MODS_SURFACE_MISSING'
     assert 'CinderboxDarkTokens' in ui and 'NexusCatalogFilters' in filters
     policy=json.loads(source('docs/security/M3_RELEASE_POLICY.json',root))
     for flag in ('release_enabled','publication_enabled','automatic_device_install','device_qualification_complete'):

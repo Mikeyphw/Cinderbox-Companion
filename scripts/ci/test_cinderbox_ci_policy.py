@@ -12,6 +12,10 @@ policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 
 class ClassificationTests(TestCase):
+    def test_targeted_android_runs_lint_before_merge(self):
+        workflow = MODULE.parents[2] / ".github/workflows/cinderbox-targeted.yml"
+        self.assertIn(":app:testDebugUnitTest :app:lintDebug :app:assembleDebug", workflow.read_text())
+
     def test_docs_never_compile_android(self):
         x = policy.classify(['docs/CBNX02B.md'])
         self.assertFalse(x['needs_android'])
@@ -27,6 +31,20 @@ class ClassificationTests(TestCase):
         x = policy.classify(['app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt'])
         self.assertIn('nex_r5_gate.py', x['source_gates'])
         self.assertIn('cbnx01_gate.py', x['source_gates'])
+
+    def test_saved_and_catalog_surface_edits_run_legacy_nexus_contracts(self):
+        for path in (
+            "app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt",
+            "app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt",
+            "app/src/main/java/com/sdvsync/ui/viewmodels/ModBrowseViewModel.kt",
+            "app/src/androidTest/java/com/sdvsync/ui/ux/NexR4OfflineSavedTest.kt",
+            "scripts/devtool/nex_r4_gate.py",
+        ):
+            with self.subTest(path=path):
+                x = policy.classify([path])
+                for version in ("r1", "r4"):
+                    self.assertIn(f"nex_{version}_gate.py", x["source_gates"])
+                    self.assertIn(f"test_nex_{version}_gate.py", x["source_tests"])
 
     def test_installation_adapter_changes_run_workspace_contracts(self):
         for path in (

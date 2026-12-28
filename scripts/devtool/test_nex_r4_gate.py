@@ -21,9 +21,25 @@ class NexR4SourceTest(unittest.TestCase):
     def test_nominal(self): self.assertEqual([],gate.check())
     def test_no_offline_sheet(self):
         self.tamper(gate.SCREEN,'nex.r4.offline-saved-detail','removed','NEX_R4_MISSING:local saved detail only')
+    def test_saved_always_uses_local_sheet(self):
+        self.tamper(gate.SCREEN,'if (filter == DiscoverFilter.SAVED)\n                                    offlineSavedId = id',
+            'if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)\n                                    offlineSavedId = id',
+            'NEX_R4_MISSING:remote detail guarded')
     def test_no_key_bypass(self):
-        self.tamper(gate.SCREEN,'if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)',
-            'if (false)', 'NEX_R4_MISSING:remote detail guarded')
+        self.tamper(gate.SCREEN,'if (browse.hasApiKey) Button(onClick = {\n                    offlineSavedId = null',
+            'if (true) Button(onClick = {\n                    offlineSavedId = null',
+            'NEX_R4_MISSING:remote detail guarded')
+    def test_saved_metadata_only_even_when_connected(self):
+        self.tamper(gate.SCREEN,'offlineMetadataOnly = filter == DiscoverFilter.SAVED,',
+            'offlineMetadataOnly = filter == DiscoverFilter.SAVED && !browse.hasApiKey,',
+            'NEX_R4_MISSING:remote detail guarded')
+    def test_no_live_action_without_key(self):
+        self.tamper(gate.SCREEN,'else Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()',
+            'else Button(onClick = { onOpenRemoteMod(offlineSavedCard.modId, offlineSavedCard.sourceId) }, modifier = Modifier.fillMaxWidth()',
+            'NEX_R4_MISSING:remote detail guarded')
+    def test_missing_no_key_test_assertion(self):
+        self.tamper(gate.ANDROID,'onNodeWithText("Open live Nexus details").assertDoesNotExist()',
+            'removed', 'NEX_R4_MISSING:real user journey')
     def test_bad_image_load(self):
         self.tamper(gate.SCREEN,'if (!offlineMetadataOnly && !mod.pictureUrl.isNullOrBlank())',
             'if (!mod.pictureUrl.isNullOrBlank())','NEX_R4_MISSING:no offline image HTTP')

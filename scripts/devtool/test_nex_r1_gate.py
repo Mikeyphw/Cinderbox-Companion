@@ -8,6 +8,19 @@ class NexR1GateTests(unittest.TestCase):
         result=gate.check()
         self.assertTrue(result['server_filter_and_sort'])
         self.assertFalse(result['webview'])
+    def test_refuse_missing_local_or_discover_surface(self):
+        original=gate.source
+        for filename, marker, expected in (
+            ('MyModsScreen.kt', 'cinderbox.mods.advanced', 'NEX_R1_LOCAL_MODS_SURFACE_MISSING'),
+            ('ApprovedModsScreen.kt', 'cinderbox.screen.discover', 'NEX_R1_DISCOVER_SURFACE_MISSING'),
+        ):
+            with self.subTest(filename=filename):
+                def tainted(path,root=gate.ROOT):
+                    data=original(path,root)
+                    return data.replace(marker, 'removed') if path.endswith(filename) else data
+                with patch.object(gate,'source',side_effect=tainted):
+                    with self.assertRaisesRegex(AssertionError,expected):
+                        gate.check()
     def test_refuse_local_only_filter(self):
         file='app/src/main/java/com/sdvsync/ui/screens/ApprovedModsScreen.kt'
         original=gate.source

@@ -24,15 +24,16 @@ def check(root:Path=ROOT)->list[str]:
     required={
       'local saved detail only': all(s in src for s in (
          'val offlineSavedCard = offlineSavedId?.let { savedCards[it] }',
-         'if (offlineSavedCard != null && !browse.hasApiKey)',
+         'if (offlineSavedCard != null)',
          'nex.r4.offline-saved-detail', 'nex.r4.offline-title',
          'Saved metadata only. Live details, files and downloads require Nexus access.',
          'onDismissRequest = { offlineSavedId = null }',
          'onClick = { offlineSavedId = null }')),
       'remote detail guarded': all(s in src for s in (
-         'if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)',
-         'offlineSavedId = id', 'else onOpenRemoteMod(mod.modId, mod.sourceId)',
-         'offlineMetadataOnly = filter == DiscoverFilter.SAVED && !browse.hasApiKey')),
+         'if (filter == DiscoverFilter.SAVED)\n                                    offlineSavedId = id\n                                else onOpenRemoteMod(mod.modId, mod.sourceId)',
+         'offlineMetadataOnly = filter == DiscoverFilter.SAVED,',
+         'if (browse.hasApiKey) Button(onClick = {\n                    offlineSavedId = null\n                    onOpenRemoteMod(offlineSavedCard.modId, offlineSavedCard.sourceId)\n                }, modifier = Modifier.fillMaxWidth()) { Text("Open live Nexus details") }',
+         'else Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()\n                    .testTag("nex.r4.configure-nexus")) { Text("Configure Nexus access") }')),
       'no offline image HTTP': all(s in src for s in (
          'if (!offlineMetadataOnly && !mod.pictureUrl.isNullOrBlank())',
          'Saved metadata · Available offline')),
@@ -46,7 +47,10 @@ def check(root:Path=ROOT)->list[str]:
          'NEX_R4_REAL_MAIN_ACTIVITY_SAVED_OFFLINE_PASS')) and
          android.count('NEX_R4_REFUSED_PROVIDER_CALL')>=2,
       'real user journey': all(s in android for s in (
-         'BottomTab.MODS.testTag', 'hasText("Saved")',
+         'cbwork01.workspace.discover', 'WorkspaceTab.SAVED.testTag',
+         'performClick().assertIsSelected()', 'cinderbox.screen.discover',
+         'onNodeWithTag("nex.r4.configure-nexus").assertExists()',
+         'onNodeWithText("Open live Nexus details").assertDoesNotExist()',
          'hasText(MOD_NAME)', 'nex.r2.card',
          'nex.r4.offline-saved-detail', 'nex.r4.offline-close',
          'capture("saved-card")', 'capture("offline-sheet")')),

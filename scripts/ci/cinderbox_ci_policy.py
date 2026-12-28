@@ -29,14 +29,16 @@ REQUIRED = {
 }
 GROUP_SCRIPTS = {
     'downloads': ['cbnx01_gate.py', 'cbnx02_source_gate.py', 'ux08a_gate.py'],
-    'nexus': ['nex_r5_gate.py', 'ux05bd_gate.py', 'cbnx01_gate.py'],
+    'nexus': ['nex_r5_gate.py', 'ux05bd_gate.py', 'cbnx01_gate.py',
+              'nex_r1_gate.py', 'nex_r4_gate.py'],
     'ui': ['ux08a_gate.py', 'r47_gate.py'],
     'mods': ['m25_profile_gate.py', 'cbnx02_source_gate.py'],
     'storage': ['r43c_gate.py', 'r43d_gate.py', 'm24_shared_depot_gate.py'],
 }
 GROUP_TESTS = {
     'downloads': ['test_cbnx01_nxm_ingress.py', 'test_ux08a_gate.py'],
-    'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py'],
+    'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py',
+              'test_nex_r1_gate.py', 'test_nex_r4_gate.py'],
     'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py'],
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py'],
     'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py'],
@@ -80,7 +82,9 @@ def classify(paths: list[str]) -> dict:
         if ('/moddownload' in low or 'cbnx0' in low or '/mods/api/nxm' in low
                 or 'moddownloads' in low or '/mods/modsafety' in low):
             groups.add('downloads')
-        if ('nexus' in low or 'nex_r' in low or 'moddetail' in low or 'htmltext' in low):
+        if ('nexus' in low or 'nex_r' in low or 'moddetail' in low or 'htmltext' in low
+                or low.endswith(('/approvedmodsscreen.kt', '/mymodsscreen.kt', '/modbrowseviewmodel.kt',
+                                 '/nexr4offlinesavedtest.kt'))):
             groups.add('nexus')
         if (p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/'))
                 or p == 'app/src/main/java/com/sdvsync/MainActivity.kt'
