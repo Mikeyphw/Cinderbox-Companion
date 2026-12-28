@@ -34,10 +34,12 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertLess(commit.index('currentReview.approvalKey == approvedReviewKey'), commit.index('batchTransactions.install('))
         vm = (base / 'ui/viewmodels/ModManagerViewModel.kt').read_text()
         init = vm.split('    init {', 1)[1].split('private val _health', 1)[0]
-        self.assertIn('if (localInventoryVisible.get()) loadInstalledMods()', init)
+        self.assertIn('fileManager.inventoryChanges.collect', init)
+        self.assertNotIn('refreshSafetyState()', init)
         self.assertNotIn('\n        loadInstalledMods()', init)
         confirmed = vm.split('fun confirmPendingReview(', 1)[1].split('fun discardPendingReview(', 1)[0]
-        self.assertIn('applyInstalledResults(installedResult.mods)', confirmed)
+        self.assertIn('publishInventoryChange(installed.takeIf', commit)
+        self.assertIn('applyInstalledResults(change.installed)', vm)
         self.assertNotIn('loadInstalledMods()', confirmed)
 
     def test_health_is_a_separate_read_only_observation(self):

@@ -62,6 +62,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(
             r48_capture.validated_checkpoint(r48_capture.TESTS[3], b'expect_home'),
             'expect_home')
+        self.assertEqual(
+            r48_capture.validated_checkpoint(r48_capture.TESTS[1], b'switch_from_home'),
+            'switch_from_home')
+        self.assertEqual(
+            r48_capture.validated_checkpoint(r48_capture.TESTS[0], b'independent_discover'),
+            'independent_discover')
 
     def test_phase_diagnostics_never_leak_raw_paths_or_credentials(self):
         for secret in (b'/storage/emulated/0/private', b'access_token_123456',
@@ -168,8 +174,8 @@ class EvidenceTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(' '.join((
                 'class MainActivity : ComponentActivity()', 'fun SdvSyncNavGraph(',
-                'fun MainScreen(', 'startDestination = "main"', 'startDestination = "home"',
-                'onContinueOffline = {', 'StardewBottomBar(')))
+                'fun MainScreen(', 'startDestination = "main"', 'startDestination = startupRoute',
+                'onContinueOffline = {', 'WorkspaceBottomBar(')))
             path = root / 'app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('const val LIVE_UPDATES_ENABLED: Boolean = false\n'

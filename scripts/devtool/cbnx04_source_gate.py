@@ -54,7 +54,7 @@ assert "'qualification': 'CBNX04D_API36_SYNTHETIC_NATIVE_UPDATES_EVIDENCE'" in r
 assert 'method_events != 14' not in receipt, 'CBNX04B_STALE_EVENT_ROSTER'
 assert "'test_count': 7 if ok else 0" not in receipt, 'CBNX04B_STALE_TEST_COUNT'
 
-assert 'CinderboxPaths.MODS_DIR' in bridge
+assert 'CinderboxInstallationAdapter.requireLocation(InstallationLocation.MODS' in bridge
 assert '"installed_inventory_qualified", false' in bridge, 'CBNX03_BACKWARD_COMPATIBILITY_LOST'
 assert '"proof_kind", "journal_only"' in bridge
 assert 'CbNx04AuthorityDeviceTest' in runner and 'api-level: 36' in workflow

@@ -4,14 +4,23 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import com.sdvsync.ui.policy.WorkspaceLayoutPolicy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.sdvsync.diagnostics.OperationArea
+import com.sdvsync.diagnostics.OperationDestination
+import com.sdvsync.diagnostics.WorkspaceActivity
+import com.sdvsync.diagnostics.WorkspaceOperationsPolicy
 import com.sdvsync.diagnostics.CenterItem
 import com.sdvsync.diagnostics.CenterStatus
 import com.sdvsync.diagnostics.OperationCenterEvidence
@@ -26,6 +35,7 @@ import com.sdvsync.ui.components.R44BStatePanel
 import com.sdvsync.ui.policy.R44BStateKind
 import com.sdvsync.ui.theme.SdvSyncThemeExtras
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,9 +45,7 @@ import org.koin.compose.koinInject
 @Composable
 fun OperationCenterScreen(
     onBack: () -> Unit,
-    onOpenHealth: () -> Unit,
-    onOpenSyncLog: () -> Unit,
-    onOpenTab: (String) -> Unit
+    onOpenDestination: (OperationDestination) -> Unit
 ) {
     val context = LocalContext.current
     val game: GameDownloadManager = koinInject()
@@ -47,25 +55,43 @@ fun OperationCenterScreen(
     val cinderboxProgress by game.cinderboxProgress.collectAsState()
     val modProgress by mods.progress.collectAsState()
     var refresh by remember { mutableIntStateOf(0) }
-    val evidence by produceState(initialValue = OperationCenterEvidence(emptySet(), false), refresh) {
-        value = withContext(Dispatchers.IO) { OperationCenterEvidenceReader.read(context) }
+    var resumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(context) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
     }
-    // Do not copy raw errors, file names, save names or paths into these cards or exports.
-    val outcomes = SyncOperationDiagnostics.snapshot().map { it.outcome.name }
+    val evidence by produceState<OperationCenterEvidence?>(null, refresh, resumed, context) {
+        while (resumed) {
+            value = withContext(Dispatchers.IO) { OperationCenterEvidenceReader.read(context) }
+            delay(2000L)
+        }
+    }
+    val activity by WorkspaceActivity.active.collectAsState()
+    val syncRevision by SyncOperationDiagnostics.revision.collectAsState()
+    // Do not copy raw errors, file names, save names or paths into cards or exports.
+    val outcomes = remember(syncRevision) { SyncOperationDiagnostics.snapshot().map { it.outcome.name } }
     val modFraction = if (modProgress.totalBytes > 0L)
         modProgress.downloadedBytes.toDouble() / modProgress.totalBytes.toDouble() else 0.0
-    val cards = OperationCenterPolicy.build(
+    val legacyCards = OperationCenterPolicy.build(
         gameState = gameProgress.state.name,
         modState = modProgress.state.name,
         smapiActive = smapiProgress.isRunning || smapiProgress.isDownloading,
         smapiError = smapiProgress.errorMessage != null,
         appDownloadActive = cinderboxProgress.isDownloading,
-        pendingReview = evidence.pendingModReview,
-        journals = evidence.journals,
+        pendingReview = evidence?.pendingModReview == true,
+        journals = evidence?.journals.orEmpty(),
         syncOutcomes = outcomes,
         gamePercent = OperationCenterPolicy.percent(gameProgress.overallPercent),
         modPercent = OperationCenterPolicy.percent(modFraction.toFloat())
     )
+    val operations = WorkspaceOperationsPolicy.build(legacyCards, evidence, activity)
+    val cards = operations.map { it.card }
+    var areaFilter by rememberSaveable { mutableStateOf("ALL") }
+    var statusFilter by rememberSaveable { mutableStateOf("ALL") }
+    val visible = operations.filter {
+        (areaFilter == "ALL" || it.area.name == areaFilter) &&
+            (statusFilter == "ALL" || it.card.status.name == statusFilter)
+    }
     val report = remember(cards) {
         val records = JSONArray()
         cards.forEach { card ->
@@ -91,31 +117,58 @@ fun OperationCenterScreen(
             modifier = Modifier.testTag("cinderbox.operation-center.back")) { Text("Back") }
     }) }) { padding ->
         R44BResponsiveColumn(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
-            Text("Live, read-only status and recovery guidance", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(6.dp))
-            Text("No automatic retry or recovery is performed here. Status may be incomplete after Android stops the app.",
+            Text("Activity across all workspaces", style = MaterialTheme.typography.titleMedium)
+            Text("${cards.count { it.status == CenterStatus.ACTION_REQUIRED }} categories need attention · " +
+                "${cards.count { it.status == CenterStatus.ACTIVE }} active", style = MaterialTheme.typography.bodyMedium)
+            if (evidence == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Read-only status. No automatic retries, installation or recovery.",
                 style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { refresh++ }) { Text("Refresh checks") }
-                OutlinedButton(onClick = { export.launch("cinderbox-operation-status.json") }) {
-                    Text("Export safe report")
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val refreshAction: @Composable (Modifier) -> Unit = { modifier ->
+                    OutlinedButton(onClick = { refresh++ }, modifier = modifier) { Text("Refresh checks") }
+                }
+                val exportAction: @Composable (Modifier) -> Unit = { modifier ->
+                    OutlinedButton(onClick = { export.launch("cinderbox-operation-status.json") },
+                        enabled = evidence != null, modifier = modifier) { Text("Export report") }
+                }
+                if (WorkspaceLayoutPolicy.stackActions(maxWidth.value, LocalDensity.current.fontScale)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        refreshAction(Modifier.fillMaxWidth())
+                        exportAction(Modifier.fillMaxWidth())
+                    }
+                } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    refreshAction(Modifier.weight(1f))
+                    exportAction(Modifier.weight(1f))
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            cards.forEach { card ->
-                CenterStatusCard(card, onClick = {
-                    when (card.action) {
-                        "Open Downloads" -> onOpenTab("game_download")
-                        "Open Mod Downloads" -> onOpenTab("download_queue")
-                        "Open Mods" -> onOpenTab("mods")
-                        "Open Saves" -> onOpenTab("saves")
-                        "Open Sync Log" -> onOpenSyncLog()
-                        "Open Installation Health" -> onOpenHealth()
-                    }
-                })
-                Spacer(Modifier.height(10.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = areaFilter == "ALL", onClick = { areaFilter = "ALL" }, label = { Text("All workspaces") })
+                OperationArea.entries.forEach { area ->
+                    FilterChip(selected = areaFilter == area.name, onClick = { areaFilter = area.name },
+                        label = { Text(area.title) }, modifier = Modifier.testTag("cbwork07.area.${area.name}"))
+                }
             }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("All statuses") })
+                listOf(CenterStatus.ACTION_REQUIRED to "Attention", CenterStatus.ACTIVE to "Active",
+                    CenterStatus.COMPLETED to "History", CenterStatus.IDLE to "Idle").forEach { (status, label) ->
+                    FilterChip(selected = statusFilter == status.name, onClick = { statusFilter = status.name },
+                        label = { Text(label) }, modifier = Modifier.testTag("cbwork07.status.${status.name}"))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (visible.isEmpty()) Text(if (evidence == null) "Checking retained operation evidence…"
+                else "No matching operation categories.")
+            visible.forEach { operation ->
+                Column(Modifier.testTag("cbwork07.card.${operation.card.id}")) {
+                    Text(operation.area.title, style = MaterialTheme.typography.labelMedium)
+                    CenterStatusCard(operation.card, onClick = { onOpenDestination(operation.destination) })
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            Text("Journal entries and retained reviews can overlap. Live activity is process-local; " +
+                "no automatic retries, installation or recovery are performed here.",
+                style = MaterialTheme.typography.bodySmall)
             Text("Recovery journals are indicators, not proof that rollback succeeded. Inspect the relevant screen before modifying files.",
                 style = MaterialTheme.typography.bodySmall)
         }

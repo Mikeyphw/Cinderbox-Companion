@@ -26,7 +26,7 @@ import com.sdvsync.ui.viewmodels.ModManagerViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
-                             incoming: ModArchivePreview? = null, onClose: () -> Unit) {
+                             incoming: ModArchivePreview? = null, embedded: Boolean = false, onClose: () -> Unit) {
     val state by model.health.collectAsState()
     val context = LocalContext.current
     var tab by remember { mutableStateOf(initialTab) }
@@ -36,7 +36,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
     val importLog = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.analyzeSmapiLog(uri)
     }
-    LaunchedEffect(Unit) { model.scanModHealth() }
+    if (!embedded && initialTab == 0) LaunchedEffect(Unit) { model.scanModHealth() }
     val report = state.report
     val issues = remember(report, state.log) {
         if (report == null) emptyList()
@@ -50,13 +50,13 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                     issue.relatedPaths.any { it.contains(search, true) })
         }
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    WorkspacePanelHost(embedded, onClose) {
         Surface(Modifier.fillMaxSize().testTag("cbmod08.health")) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
+            Column((if (embedded) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Mod health", style = MaterialTheme.typography.headlineSmall)
-                    TextButton(onClick = onClose) { Text("Close") }
+                    if (!embedded) TextButton(onClick = onClose) { Text("Close") }
                 }
                 Text("Read-only diagnostics, not install approval. Back up mods and stop the game before manual repairs.",
                     style = MaterialTheme.typography.bodySmall)
@@ -74,7 +74,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                             ?: if (state.scanning) "Scanning Mods…" else "No scan result",
                             style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         TextButton(enabled = !state.scanning, onClick = { copied = false; model.scanModHealth() },
-                            modifier = Modifier.testTag("cbmod08.rescan")) { Text("Rescan") }
+                            modifier = Modifier.testTag("cbmod08.rescan")) { Text(if (report == null) "Scan" else "Rescan") }
                     }
                     if (state.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
                     state.scanError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -152,6 +152,12 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                         }
                     } ?: Spacer(Modifier.weight(1f))
                 } else if (tab == 2) {
+                    if (report == null) {
+                        Button(enabled = !state.scanning, onClick = model::scanModHealth) {
+                            Text(if (state.scanning) "Scanning…" else "Scan dependency inventory")
+                        }
+                        state.scanError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
                     ModDependencyPanel(model, state, incoming, Modifier.weight(1f).fillMaxWidth())
                 } else {
                     ModConflictPanel(model, state,

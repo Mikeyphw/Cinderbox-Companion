@@ -33,20 +33,20 @@ def check(root:Path=ROOT)->dict:
         ('navController.navigate("backup_review/${Uri.encode(name)}")', 2),
         ('navController.navigate("backups/${Uri.encode(name)}")', 2),
         ('navController.navigate("sync_detail/${Uri.encode(name)}/$cloud/$local")', 2),
-        ('parentNavController.navigate("save_review/${Uri.encode(name)}")', 1),
+        ('parentNavController.navigate("save_review/${Uri.encode(name)}")', 2),
     ):
         assert main.count(routed) == expected_count, 'UX08C_ENCODED_ROUTE_DRIFT:' + routed
     for fragment in ('ApprovedSaveDeepScreen(', 'SaveDeepArea.SAVE_REVIEW',
         'SaveDeepArea.BACKUP_REVIEW',
         'onOpenSaveReview = { name ->',
         'onOpenSave = { folderName -> parentNavController.navigate("save_viewer/${Uri.encode(folderName)}") }',
-        'onOpenBackups = { folderName -> parentNavController.navigate("backups/${Uri.encode(folderName)}") }',
+        'onOpenBackups = { folderName -> requestedBackupSave = folderName; navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) }',
         'SaveViewerScreen(', 'BackupListScreen(', 'SyncDetailScreen('):
         assert fragment in main,'UX08C_NAVIGATION_DRIFT:'+fragment
     assert 'onOpenSaveReview: (String) -> Unit = {}' in saves
     assert 'cinderbox.saves.review-detail' in saves
     for fragment in ('SaveDeepSnapshot', 'SaveDeepArea.SAVE_REVIEW', 'SaveDeepArea.BACKUP_REVIEW',
-        'dashboardViewModel.refresh()', 'backupsViewModel.loadBackups(saveFolderName)',
+        'dashboardViewModel.refreshWorkspaceSaves(includeCloud = true, selected = saveFolderName)', 'backupsViewModel.loadBackups(saveFolderName)',
         'dashboard.saves.singleOrNull { it.folderName == saveFolderName }',
         'backups.backups.size', 'cinderbox.screen.save-review',
         'cinderbox.screen.backup-review', 'cinderbox.save-deep.viewer',
@@ -56,7 +56,7 @@ def check(root:Path=ROOT)->dict:
         assert fragment in detail,'UX08C_EVIDENCE_OR_ACTION_MISSING:'+fragment
     assert 'data class SaveEntry(' in dashboard and 'val hasLocal: Boolean' in dashboard
     assert 'fun loadBackups(saveFolderName: String)' in backupvm
-    assert 'fun restoreBackup(backupDir: File)' in backupvm
+    assert 'fun restoreBackup(backupDir: File, stopped: Boolean? = null)' in backupvm
     assert 'fun SaveViewerScreen(' in original_viewer
     assert 'fun BackupListScreen(' in original_backup
     assert 'fun SyncDetailScreen(' in original_sync

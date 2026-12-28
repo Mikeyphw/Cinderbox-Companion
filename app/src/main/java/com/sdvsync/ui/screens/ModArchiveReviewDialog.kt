@@ -9,6 +9,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import com.sdvsync.ui.policy.WorkspaceLayoutPolicy
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -41,28 +43,29 @@ internal fun ModArchiveReviewDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
             dismissOnBackPress = !state.isApplyingReview)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
-            val availableHeight = minOf(maxHeight, LocalConfiguration.current.screenHeightDp.dp - 24.dp)
+            val availableHeight = minOf(maxHeight, (LocalConfiguration.current.screenHeightDp.dp - 24.dp).coerceAtLeast(1.dp))
+            val compactActions = WorkspaceLayoutPolicy.stackActions(maxWidth.value, LocalDensity.current.fontScale)
             Surface(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()
                 .heightIn(max = availableHeight).testTag("cbreview.dialog"),
                 shape = MaterialTheme.shapes.large, tonalElevation = 4.dp) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Review mod installation", style = MaterialTheme.typography.titleLarge)
-                    if (matchesHead && state.pendingLabel.isNotBlank()) {
-                        Text(state.pendingLabel, style = MaterialTheme.typography.titleMedium)
-                        if (state.pendingModId.isNotBlank() || state.pendingFileId.isNotBlank())
-                            Text(listOfNotNull(state.pendingModId.takeIf { it.isNotBlank() }?.let { "Mod $it" },
-                                state.pendingFileId.takeIf { it.isNotBlank() }?.let { "File $it" }).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (busy) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(if (state.isApplyingReview) "Applying reviewed action…" else "Checking archive and installed mods…",
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbreview.loading"))
-                    }
                     HorizontalDivider()
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
                         .testTag("cbreview.body"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (matchesHead && state.pendingLabel.isNotBlank()) {
+                            Text(state.pendingLabel, style = MaterialTheme.typography.titleMedium)
+                            if (state.pendingModId.isNotBlank() || state.pendingFileId.isNotBlank())
+                                Text(listOfNotNull(state.pendingModId.takeIf { it.isNotBlank() }?.let { "Mod $it" },
+                                    state.pendingFileId.takeIf { it.isNotBlank() }?.let { "File $it" }).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (busy) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text(if (state.isApplyingReview) "Applying reviewed action…" else "Checking archive and installed mods…",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbreview.loading"))
+                        }
                         if (!busy && (!matchesHead || preview == null)) {
                             Text(if (!matchesHead && state.pendingReceiptReady) "Review changed. Refresh to inspect the current archive."
                                 else state.pendingReviewError ?: "The archive has no safe installation preview.",
@@ -113,14 +116,27 @@ internal fun ModArchiveReviewDialog(
                                 enabled = matchesHead && state.canDiscardReviewed,
                                 modifier = Modifier.testTag("cbreview.discard-confirm")) { Text("Discard archive") }
                         }
-                    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = onClose, enabled = !state.isApplyingReview) { Text("Close") }
-                        TextButton(onClick = { discardConfirm = true },
-                            enabled = matchesHead && state.canDiscardReviewed,
-                            modifier = Modifier.testTag("cbreview.discard")) { Text("Discard") }
-                        Spacer(Modifier.weight(1f))
-                        Button(onClick = onInstall, enabled = matchesHead && state.canInstallReviewed,
-                            modifier = Modifier.testTag("cbreview.install")) { Text("Install") }
+                    } else {
+                        val closeDiscard: @Composable (Modifier) -> Unit = { modifier ->
+                            Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = onClose, enabled = !state.isApplyingReview,
+                                    modifier = Modifier.weight(1f)) { Text("Close") }
+                                TextButton(onClick = { discardConfirm = true },
+                                    enabled = matchesHead && state.canDiscardReviewed,
+                                    modifier = Modifier.weight(1f).testTag("cbreview.discard")) { Text("Discard") }
+                            }
+                        }
+                        val install: @Composable (Modifier) -> Unit = { modifier ->
+                            Button(onClick = onInstall, enabled = matchesHead && state.canInstallReviewed,
+                                modifier = modifier.testTag("cbreview.install")) { Text("Install") }
+                        }
+                        if (compactActions) Column(Modifier.fillMaxWidth().testTag("cbwork08.review.stacked")) {
+                            closeDiscard(Modifier.fillMaxWidth())
+                            install(Modifier.fillMaxWidth())
+                        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            closeDiscard(Modifier.weight(2f))
+                            install(Modifier.weight(1f))
+                        }
                     }
                 }
             }

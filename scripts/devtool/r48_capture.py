@@ -30,7 +30,12 @@ CHECKPOINTS = {
         'select_saves', 'content_saves', 'capture_saves',
         'select_mods', 'content_mods', 'capture_mods',
         'select_more', 'content_more', 'capture_more',
+        'independent_discover', 'remember_workspace_tabs', 'recreate', 'all_workspace_tabs',
         'return_home', 'done',
+    ),
+    'realHomeShortcutsAndNestedBackNavigation': (
+        'enter_offline', 'library', 'back_from_home', 'game', 'switch_from_home',
+        'restore_game', 'home_shortcut', 'health', 'back_from_health', 'done',
     ),
     'realOperationCenterReadOnlyReturn': (
         'enter_offline', 'open_center', 'expect_title',
@@ -145,7 +150,7 @@ def main() -> int:
             checkpoints = {}
             for test_name in summary['failed_tests']:
                 if test_name in CHECKPOINTS:
-                    suffix = 'tabs' if test_name == TESTS[0] else 'operations'
+                    suffix = {TESTS[0]: 'tabs', TESTS[1]: 'navigation', TESTS[3]: 'operations'}[test_name]
                     try:
                         raw = _run(adb, 'exec-out', 'run-as', 'com.sdvsync',
                                    'cat', f'files/r48-checkpoint-{suffix}.txt')

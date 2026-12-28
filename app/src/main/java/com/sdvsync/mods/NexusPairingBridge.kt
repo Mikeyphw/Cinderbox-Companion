@@ -2,6 +2,9 @@ package com.sdvsync.mods
 
 import android.content.Context
 import com.sdvsync.BuildConfig
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import android.util.Base64
@@ -70,7 +73,8 @@ internal object NexusPairingBridge {
     }
     private val authorityCache = NexusPairingAuthorityCache { records, observedAt ->
         NexusPairingAuthority.snapshot(records,
-            java.io.File(com.sdvsync.cinderbox.CinderboxPaths.MODS_DIR), observedAt,
+            CinderboxInstallationAdapter.requireLocation(InstallationLocation.MODS,
+                InstallationCapability.MANAGE_MODS), observedAt,
             activePrivateReviewRoot.get(), readCachedSmapiEvidence()).toString()
     }
     data class Snapshot(val listening: Boolean, val code: String?, val connected: Boolean,

@@ -1,6 +1,8 @@
 package com.sdvsync.local
 
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import java.io.File
 
 /**
@@ -26,14 +28,15 @@ object CinderboxDownloadDestination {
         val canStartNewDownload: Boolean get() = code == Code.READY_NEW_INSTALL
     }
 
-    val destination: File get() = File(CinderboxPaths.GAME_FILES_DIR)
+    val destination: File get() = CinderboxInstallationAdapter.requireLocation(
+        InstallationLocation.GAME, InstallationCapability.STEAM_GAME_DEPLOYMENT)
 
-    fun isExactDestination(path: String): Boolean = path == CinderboxPaths.GAME_FILES_DIR
+    fun isExactDestination(path: String): Boolean = path == destination.path
 
     fun inspect(selected: File): Assessment = inspectForLayout(
         selected,
-        File(CinderboxPaths.ROOT_DIR),
-        File(CinderboxPaths.DESKTOP_DIR),
+        CinderboxInstallationAdapter.location(InstallationLocation.ROOT),
+        checkNotNull(destination.parentFile),
         destination
     )
 

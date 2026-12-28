@@ -100,7 +100,7 @@ def generate(root: Path = ROOT, env: dict | None = None) -> dict:
         'M23InstallationDiscovery.game(destDir).status == M23InstallationDiscovery.Status.MISSING' not in manager or
         'GameDownloadRecovery.safeDestination(destDir)' not in manager):
         raise GateError('DOWNLOAD_MANAGER_DESTINATION_GUARD_MISSING')
-    if 'M23CinderboxFirstPolicy.assess(installRoot, File(CinderboxPaths.ROOT_DIR))' not in service:
+    if 'M23CinderboxFirstPolicy.assess(installRoot, CinderboxInstallationAdapter.location(InstallationLocation.ROOT))' not in service:
         raise GateError('DOWNLOAD_SERVICE_PROTECTION_MISSING')
     if 'Inspect existing Cinderbox installation' not in download_ui or 'onOpenInstallationHealth' not in activity:
         raise GateError('CINDERBOX_FIRST_UI_MISSING')

@@ -144,13 +144,25 @@ class SaveBackupManager(private val context: Context) {
      */
     fun listBackups(saveFolderName: String): List<File> {
         safeName(saveFolderName)
-        val saveBackupDir = File(backupRoot, saveFolderName)
+        val root = File(context.filesDir, "backups")
+        require(!Files.isSymbolicLink(root.toPath())) { "Unsafe backup root" }
+        val saveBackupDir = File(root, saveFolderName)
+        require(!Files.isSymbolicLink(saveBackupDir.toPath())) { "Unsafe retained save directory" }
         if (!saveBackupDir.exists()) return emptyList()
+        return checkNotNull(saveBackupDir.listFiles()) { "Cannot list retained backups" }
+            .filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            .sortedByDescending { it.name }
+    }
 
-        return saveBackupDir.listFiles()
-            ?.filter { it.isDirectory }
-            ?.sortedByDescending { it.name }
-            ?: emptyList()
+    /** Read-only index includes backup-only farms, without opening save bytes or creating directories. */
+    fun listRetainedSaveGroups(): Map<String, Int> {
+        val root = File(context.filesDir, "backups")
+        require(!Files.isSymbolicLink(root.toPath())) { "Unsafe backup root" }
+        if (!root.exists()) return emptyMap()
+        return checkNotNull(root.listFiles()) { "Cannot list retained saves" }
+            .filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) &&
+                runCatching { safeName(it.name) }.isSuccess }
+            .associate { it.name to listBackups(it.name).size }.filterValues { it > 0 }
     }
 
     /**

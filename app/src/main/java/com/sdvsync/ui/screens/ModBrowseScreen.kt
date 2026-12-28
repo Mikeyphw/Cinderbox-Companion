@@ -40,9 +40,8 @@ fun ModBrowseScreen(
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
-        viewModel.refreshCatalogAccess()
-        viewModel.refreshInstalledSourceIds()
-        onPauseOrDispose {}
+        viewModel.setCatalogVisible(true)
+        onPauseOrDispose { viewModel.setCatalogVisible(false) }
     }
     val uriHandler = LocalUriHandler.current
     val browseError = state.error

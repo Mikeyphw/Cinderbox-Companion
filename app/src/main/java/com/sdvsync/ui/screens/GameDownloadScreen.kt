@@ -36,7 +36,7 @@ import com.sdvsync.ui.components.installCinderboxApk
 import com.sdvsync.ui.formatBytes
 import com.sdvsync.local.M23InstallationDiscovery
 import com.sdvsync.local.M23CinderboxFirstPolicy
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.local.CinderboxDownloadDestination
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
 import com.sdvsync.ui.policy.DownloadPresentation
 import com.sdvsync.ui.policy.R43DDestinationPresentation
@@ -488,7 +488,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
             // Alternative path inspector belongs to unlocked debug mode only.
             if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current) &&
-                state.installDirectory != CinderboxPaths.GAME_FILES_DIR) {
+                !CinderboxDownloadDestination.isExactDestination(state.installDirectory)) {
             state.selectedInstallHealth?.let { health ->
                 Text("Selected folder: ${health.health.name.replace('_', ' ')}",
                     style = MaterialTheme.typography.titleSmall)
@@ -498,11 +498,11 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
             // Technical alternate-path inspection is restricted to unlocked debug builds.
             if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current) &&
-                state.installDirectory != CinderboxPaths.GAME_FILES_DIR) {
+                !CinderboxDownloadDestination.isExactDestination(state.installDirectory)) {
                 Text(state.storageDetail, style = MaterialTheme.typography.bodySmall)
             }
             if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current) &&
-                state.installDirectory != CinderboxPaths.GAME_FILES_DIR &&
+                !CinderboxDownloadDestination.isExactDestination(state.installDirectory) &&
                 state.destinationCode != M23CinderboxFirstPolicy.Code.EMPTY_SEPARATE_DESTINATION) {
                 Text(DownloadPresentation.destinationStatus(state.destinationCode),
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -635,7 +635,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     val copySucceeded = progress.copyCompleted && progress.copyErrors.isEmpty()
                     val showCopyButton = state.isCinderboxSetup && !copySucceeded &&
                         DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current) &&
-                        state.installDirectory != CinderboxPaths.GAME_FILES_DIR
+                        !CinderboxDownloadDestination.isExactDestination(state.installDirectory)
 
                     StardewCard {
                         Column(modifier = Modifier.padding(12.dp)) {

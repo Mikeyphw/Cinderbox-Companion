@@ -1,6 +1,10 @@
 package com.sdvsync.di
 
 import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.BuildConfig
 import com.sdvsync.fileaccess.ManualFileAccess
 import com.sdvsync.download.AppUpdateManager
@@ -60,6 +64,10 @@ val appModule = module {
             .build()
     }
 
+    // One fixed backend for all production mod operations. Inspection-only
+    // adapters never enter this binding or share its persisted journals.
+    single<GameInstallationAdapter> { CinderboxInstallationAdapter }
+
     // Steam
     single { SteamSessionStore(androidContext()) }
     single { SteamClientManager(androidContext(), get()) }
@@ -81,6 +89,7 @@ val appModule = module {
     single { SaveFileParser() }
     single {
         val detector = get<FileAccessDetector>()
+        val installation = get<GameInstallationAdapter>()
         SaveFileManager(get()) {
             if (BuildConfig.CBNX_LAB) {
                 SaveLocation(ManualFileAccess(), CinderboxPaths.SAVES_DIR)
@@ -88,7 +97,8 @@ val appModule = module {
             val strategy = detector.resolveStrategy()
             val basePath = when {
                 strategy is SAFFileAccess -> strategy.basePath
-                detector.isCinderboxMode() -> CinderboxPaths.SAVES_DIR
+                detector.isCinderboxMode() -> installation.requireLocation(
+                    InstallationLocation.SAVES, InstallationCapability.SAVE_PROFILE_BINDINGS).path
                 else -> SaveFileManager.SDV_SAVE_PATH
             }
             SaveLocation(strategy, basePath)
@@ -103,9 +113,9 @@ val appModule = module {
 
     // Mod management
     single { ModManifestParser() }
-    single { ModFileManager(androidContext(), get()) }
+    single { ModFileManager(androidContext(), get(), get<GameInstallationAdapter>()) }
     single { ModDataStore(androidContext()) }
-    single { ModDownloadManager(androidContext()) }
+    single { ModDownloadManager(androidContext(), get()) }
     single { NexusModSource(get(), get()) }
     single { SmapiUpdateChecker(get()) }
     single { SaveBundleManager(androidContext(), get(), get(), get(), get(), get()) }
@@ -118,7 +128,7 @@ val appModule = module {
     viewModel { SyncLogViewModel(get()) }
     viewModel { GameDownloadViewModel(androidContext(), get(), get(), get(), get(), get(), get()) }
     viewModel { ModManagerViewModel(androidContext(), get(), get(), get()) }
-    viewModel { ModBrowseViewModel(get(), get(), get()) }
+    viewModel { ModBrowseViewModel(get(), get(), get(), get()) }
     viewModel { (modId: String, source: String) -> ModDetailViewModel(get(), get(), get(), modId, source) }
     viewModel { (uniqueId: String) -> InstalledModDetailViewModel(get(), get(), get(), get(), uniqueId) }
     viewModel { BackupListViewModel(androidContext(), get(), get(), get()) }

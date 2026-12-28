@@ -21,6 +21,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.sdvsync.ui.policy.WorkspaceTab
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,12 +65,42 @@ fun ApprovedSavesScreen(
     onOpenAdvancedSaves: () -> Unit,
     onOpenSaveReview: (String) -> Unit = {},
     viewModel: DashboardViewModel = koinViewModel(),
-    onOpenOperationCenter: () -> Unit = {}
+    onOpenOperationCenter: () -> Unit = {},
+    workspaceTab: WorkspaceTab? = null,
+    onOpenCloud: () -> Unit = {},
+    onOpenBackupsWorkspace: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
-    var cloudSelected by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(viewModel) { viewModel.refresh() }
-    val visible = state.saves.filter { if (cloudSelected) it.hasCloud else it.hasLocal }
+    var legacyCloudSelected by rememberSaveable { mutableStateOf(false) }
+    val cloudSelected = workspaceTab == WorkspaceTab.CLOUD || (workspaceTab == null && legacyCloudSelected)
+    var search by rememberSaveable { mutableStateOf("") }
+    var cloudFilter by rememberSaveable { mutableStateOf("All") }
+    if (workspaceTab == null) LaunchedEffect(viewModel) { viewModel.refresh() }
+    else {
+        LifecycleResumeEffect(viewModel, workspaceTab) {
+            viewModel.configureNativeWorkspace(if (cloudSelected) "cloud" else "local")
+            if (cloudSelected) viewModel.validateCloudObservation()
+            else viewModel.refreshWorkspaceSaves(includeCloud = false)
+            onPauseOrDispose { viewModel.cancelWorkspaceRead() }
+        }
+        LaunchedEffect(isSteamConnected, cloudSelected) {
+            if (cloudSelected && !isSteamConnected) viewModel.clearCloudObservation()
+        }
+    }
+    fun refresh() {
+        if (workspaceTab == null) viewModel.refresh(isUserRefresh = true)
+        else viewModel.refreshWorkspaceSaves(includeCloud = cloudSelected)
+    }
+    val visible = state.saves.filter { save ->
+        val inPane = if (cloudSelected && workspaceTab != null) when (cloudFilter) {
+            "Cloud" -> save.hasCloud
+            "Local" -> save.hasLocal && !save.hasCloud
+            "Both" -> save.hasCloud && save.hasLocal
+            else -> true
+        } else if (cloudSelected) save.hasCloud else save.hasLocal
+        inPane && listOf(save.folderName, save.localMeta?.farmName.orEmpty(), save.localMeta?.farmerName.orEmpty(),
+            save.cloudMeta?.farmName.orEmpty(), save.cloudMeta?.farmerName.orEmpty()).any { it.contains(search.trim(), true) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(Dark.Background)
@@ -75,7 +109,7 @@ fun ApprovedSavesScreen(
             start = 18.dp, end = 18.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        if (workspaceTab == null) item {
             CinderboxBrandTopBar(
                 subtitle = "LOCAL & CLOUD",
                 onOpenOperationCenter = onOpenOperationCenter
@@ -83,19 +117,15 @@ fun ApprovedSavesScreen(
         }
         item {
             Column {
-                Text("THE STORIES YOU'VE GROWN", color = Dark.Muted,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp))
-                Spacer(Modifier.height(5.dp))
-                Text("My saves", color = Dark.Ink,
+                Text(if (workspaceTab == WorkspaceTab.CLOUD) "Steam Cloud" else "My saves", color = Dark.Ink,
                     style = MaterialTheme.typography.headlineMedium.copy(
                         fontWeight = FontWeight.Bold, fontSize = 25.sp),
                     modifier = Modifier.semantics { heading() })
-                Text("Your farms, local and in the cloud.", color = Dark.Muted,
+                Text(if (cloudSelected) "Cloud listing and reviewed synchronization." else "Local farms and retained saves.", color = Dark.Muted,
                     style = MaterialTheme.typography.bodySmall)
             }
         }
-        item {
+        if (workspaceTab == null) item {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, Dark.Line),
                 modifier = Modifier.testTag("cinderbox.saves.cloud-pane")) {
@@ -103,17 +133,41 @@ fun ApprovedSavesScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     SavePaneButton("Local saves", selected = !cloudSelected,
                         modifier = Modifier.weight(1f).testTag("cinderbox.saves.local-tab")) {
-                        cloudSelected = false
+                        legacyCloudSelected = false
                     }
                     SavePaneButton(if (isSteamConnected) "Cloud saves" else "Cloud · Locked",
                         selected = cloudSelected,
                         modifier = Modifier.weight(1f).testTag("cinderbox.saves.cloud-tab")) {
-                        cloudSelected = true
+                        legacyCloudSelected = true
                     }
                 }
             }
         }
-        if (!cloudSelected) {
+        if (workspaceTab != null) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = { refresh() }, enabled = !state.isLoading && (!cloudSelected || isSteamConnected),
+                    modifier = Modifier.weight(1f).testTag("cbwork06.saves.refresh")) {
+                    Text(if (cloudSelected) "Check cloud" else "Scan saves")
+                }
+                OutlinedButton(onClick = if (cloudSelected) onOpenSyncHistory else onOpenBackupsWorkspace,
+                    modifier = Modifier.weight(1f)) { Text(if (cloudSelected) "Sync history" else "Backups") }
+            }
+            OutlinedTextField(search, { search = it.take(120) }, singleLine = true,
+                label = { Text("Find save") }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.saves.search"))
+            if (cloudSelected && state.cloudInventoryKnown && state.localInventoryKnown) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("All", "Cloud", "Local", "Both").forEach { value ->
+                        ModsSmallChip(value, cloudFilter == value) { cloudFilter = value }
+                    }
+                }
+            }
+            if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.workspaceWarning?.let { Text(it, color = Dark.Warn) }
+            state.error?.let { Text(it, color = Dark.Warn) }
+            if (state.isStagingMode) Text("Save access points to a staging folder.", color = Dark.Warn)
+            if (!cloudSelected) TextButton(onClick = onOpenCloud) { Text("Review cloud synchronization") }
+        }
+        if (!cloudSelected && workspaceTab == null) {
             item {
                 SavesNotice(
                     title = "Local saves are always available",
@@ -138,11 +192,13 @@ fun ApprovedSavesScreen(
                     detail = "Connect Steam when you want to sync or view cloud saves. Your local farms are available without signing in.",
                     buttonLabel = "Connect Steam", buttonAction = onConnectSteam)
             }
-        } else if (cloudSelected && state.offlineMode) {
+        } else if (cloudSelected && workspaceTab != null && !state.workspaceLoaded && !state.isLoading) {
+            item { SavesEmptyCard("Check Steam Cloud", "List saves and local counterparts on request. No save contents will be downloaded.", "Check cloud", { refresh() }) }
+        } else if (cloudSelected && state.offlineMode && !state.isLoading) {
             item {
                 SavesEmptyCard("Steam Cloud unavailable",
                     "Local saves remain accessible. Signing in alone does not guarantee cloud access.",
-                    "Retry cloud check", { viewModel.refresh(isUserRefresh = true) })
+                    "Retry cloud check", { refresh() })
             }
         } else if (state.isLoading && state.saves.isEmpty()) {
             item { SavesEmptyCard("Loading your saves", "Checking available save metadata. No sync has started.") }
@@ -150,7 +206,7 @@ fun ApprovedSavesScreen(
             item {
                 SavesEmptyCard("Could not load saves",
                     "Local save information is currently unavailable. Existing files were not changed.",
-                    "Retry scan", { viewModel.refresh(isUserRefresh = true) })
+                    "Retry scan", { refresh() })
             }
         } else if (visible.isEmpty()) {
             item {
@@ -164,6 +220,8 @@ fun ApprovedSavesScreen(
                     save = save,
                     isCloud = cloudSelected,
                     isSteamConnected = isSteamConnected,
+                    nativeCloud = workspaceTab == WorkspaceTab.CLOUD,
+                    syncReady = workspaceTab == null || (cloudSelected && state.cloudInventoryKnown && state.localInventoryKnown),
                     onOpenSave = { onOpenSave(save.folderName) },
                     onOpenBackups = { onOpenBackups(save.folderName) },
                     onReviewSync = { onOpenSyncDetail(save.folderName, save.hasCloud, save.hasLocal) },
@@ -171,14 +229,14 @@ fun ApprovedSavesScreen(
                 )
             }
         }
-        item {
+        if (workspaceTab == null) item {
             OutlinedButton(
                 onClick = { if (cloudSelected) onOpenSyncHistory() else viewModel.refresh(isUserRefresh = true) },
                 modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.scan")) {
                 Text(if (cloudSelected) "Sync history" else "Scan local saves", color = Dark.Ink)
             }
         }
-        item {
+        if (workspaceTab != WorkspaceTab.CLOUD) item {
             OutlinedButton(onClick = onOpenAdvancedSaves, modifier = Modifier.fillMaxWidth()) {
                 Text("Import & manage saves", color = Dark.Muted)
             }
@@ -235,6 +293,7 @@ private fun SavesEmptyCard(title: String, detail: String, buttonLabel: String? =
 
 @Composable
 private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected: Boolean,
+                            nativeCloud: Boolean = false, syncReady: Boolean = true,
                             onOpenSave: () -> Unit, onOpenBackups: () -> Unit,
                             onReviewSync: () -> Unit, onOpenSaveReview: () -> Unit) {
     val meta = if (isCloud) save.cloudMeta else save.localMeta
@@ -266,7 +325,11 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
                 Text("›", color = Dark.Muted, style = MaterialTheme.typography.titleLarge)
             }
             Spacer(Modifier.height(12.dp))
-            Text(if (isCloud) "Cloud copy listed · Not independently verified" else "Local save available",
+            Text(if (nativeCloud) when {
+                save.hasCloud && save.hasLocal -> "Local and cloud listed · Review required"
+                save.hasCloud -> "Cloud listed · Local copy not confirmed"
+                else -> "Local listed · No cloud counterpart observed"
+            } else if (isCloud) "Cloud copy listed · Not independently verified" else "Local save available",
                 color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -279,7 +342,7 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
                         Text("Backups", color = Dark.Ink, fontSize = 12.sp)
                     }
                 }
-                if (isSteamConnected && save.hasCloud) {
+                if (isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))) {
                     OutlinedButton(onClick = onReviewSync, modifier = Modifier.weight(1f)) {
                         Text("Review sync", color = Dark.Ink, fontSize = 12.sp)
                     }

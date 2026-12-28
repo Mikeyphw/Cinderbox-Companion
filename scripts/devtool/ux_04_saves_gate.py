@@ -29,25 +29,25 @@ def check(root:Path=ROOT)->dict:
     assert 'onOpenAdvancedSaves = { parentNavController.navigate("saves_advanced") }' in main
     assert 'onConnectSteam = { parentNavController.navigate("login") }' in main
     assert 'onOpenSave = { folderName -> parentNavController.navigate("save_viewer/${Uri.encode(folderName)}") }' in main
-    assert 'onOpenBackups = { folderName -> parentNavController.navigate("backups/${Uri.encode(folderName)}") }' in main
-    assert 'startDestination = "home"' in main and 'startDestination = "main"' in main
+    assert 'onOpenBackups = { folderName -> requestedBackupSave = folderName; navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) }' in main
+    assert 'startDestination = startupRoute' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.saves' in src
     for key in ('My saves','Local saves','Cloud saves','Cloud · Locked',
                 'Local saves are always available','Cloud saves are optional',
                 'No local saves found','No cloud saves loaded','Steam Cloud unavailable',
                 'View farm','Backups','Review sync','Sync history','Import & manage saves'):
         assert key in src, 'UX04_MISSING_APPROVED_COPY:'+key
-    for key in ('state.saves.filter','it.hasCloud else it.hasLocal','DashboardViewModel = koinViewModel()',
+    for key in ('state.saves.filter','save.hasCloud else save.hasLocal','DashboardViewModel = koinViewModel()',
                 'onOpenSave(save.folderName)','onOpenBackups(save.folderName)',
                 'onOpenSyncDetail(save.folderName, save.hasCloud, save.hasLocal)',
-                'onOpenAdvancedSaves','isSteamConnected && save.hasCloud',
+                'onOpenAdvancedSaves','isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))',
                 'if (cloudSelected && !isSteamConnected)',
                 'No Steam account needed to view, back up or inspect your farms.'):
         assert key in src, 'UX04_NOT_LOCAL_FIRST:'+key
     assert 'hasLocal = folderName in localMap' in vm, 'UX04_UNPARSABLE_LOCAL_SAVE_HIDDEN'
     assert 'saveFileManager.listLocalSaves()' in vm, 'UX04_REAL_LOCAL_DISCOVERY_MISSING'
     assert 'onSaveClick:' in legacy and 'confirmImport()' in legacy, 'UX04_LEGACY_IMPORT_LOST'
-    assert 'Triple(BottomTab.SAVES, "My saves", "saves")' in r48
+    assert 'Triple(WorkspaceTab.SAVES, "My saves", "saves")' in r48
     assert 'rule.onNodeWithText("My saves").assertExists()' in r48
     for code in ('File(', 'deleteRecursively(', 'startDownload(', 'startSync(',
                  'confirmImport(', 'backupManager.', 'syncManager.', 'createBackup(',

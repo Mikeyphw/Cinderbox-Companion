@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -30,7 +31,8 @@ import org.koin.compose.koinInject
 
 /** The local Mods screen stays offline; a Nexus source is acquired only inside the explicit file chooser. */
 @Composable
-internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Unit, onManage: () -> Unit) {
+internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Unit, onManage: () -> Unit,
+                                   embedded: Boolean = false, initialUniqueId: String? = null) {
     val state by model.state.collectAsState()
     val context = LocalContext.current
     val store = remember(context) { AdvancedUpdateStore(context) }
@@ -40,7 +42,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var bindings by remember { mutableStateOf<Map<String, UpdateFileSelection>>(emptyMap()) }
     var chooser by remember { mutableStateOf<Pair<InstalledMod, String?>?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialUniqueId.orEmpty()) }
     var busy by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -70,13 +72,13 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     val rows = state.installedMods.filter { it.manifest.name.contains(query, true) || it.manifest.uniqueID.contains(query, true) }
         .sortedWith(compareBy<InstalledMod> { AdvancedUpdatePolicy.key(it.manifest.uniqueID) !in eligibleIds }
             .thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) })
-    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f).testTag("cbmod12.update-planner"),
+    WorkspacePanelHost(embedded, onClose = { if (!busy) onClose() }) {
+        Surface((if (embedded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f)).testTag("cbmod12.update-planner"),
             shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Advanced updates", style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onClose, enabled = !busy) { Text("Close") }
+                    Text(if (embedded) "Update planner" else "Advanced updates", style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onClose, enabled = !busy) { Text(if (embedded) "Back" else "Close") }
                 }
                 Text(ModUpdateInsight.freshness(state.lastUpdateCheckMs, System.currentTimeMillis()) +
                     " · Cached versions are advisory; archives require review.", style = MaterialTheme.typography.bodySmall)

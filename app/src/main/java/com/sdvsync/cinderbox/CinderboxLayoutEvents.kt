@@ -1,13 +1,15 @@
 package com.sdvsync.cinderbox
 
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import com.sdvsync.installation.InstallationLayoutEvents
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 
+/** Compatibility for the Cinderbox-specific migration and settings screens. */
 object CinderboxLayoutEvents {
-    private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val changed = changes.asSharedFlow()
+    val changed = InstallationLayoutEvents.changed
+        .filter { it == CinderboxInstallationAdapter.id }.map { Unit }
 
     fun notifyChanged() {
-        changes.tryEmit(Unit)
+        InstallationLayoutEvents.notifyChanged(CinderboxInstallationAdapter.id)
     }
 }

@@ -2,6 +2,9 @@ package com.sdvsync.download
 
 import android.content.Context
 import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.M23CinderboxFirstPolicy
 import com.sdvsync.local.CinderboxDownloadDestination
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
@@ -224,7 +227,8 @@ class GameDownloadManager(
         // production destination even for callers that bypass the ViewModel.
         val debugAlternative = DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(context) &&
             !CinderboxDownloadDestination.isExactDestination(directory.path)
-        val scope = M23CinderboxFirstPolicy.assess(directory, File(CinderboxPaths.ROOT_DIR))
+        val scope = M23CinderboxFirstPolicy.assess(directory,
+            CinderboxInstallationAdapter.location(InstallationLocation.ROOT))
         if (debugAlternative) {
             check(scope.code != M23CinderboxFirstPolicy.Code.PROTECTED_CINDERBOX_TREE &&
                 scope.code != M23CinderboxFirstPolicy.Code.UNSAFE_OR_NONABSOLUTE_DESTINATION &&
@@ -290,7 +294,7 @@ class GameDownloadManager(
             DownloadState.DOWNLOADING, DownloadState.VERIFYING, DownloadState.COPYING)) {
             "Another game operation is already active"
         }
-        val destination = File(CinderboxPaths.GAME_FILES_DIR)
+        val destination = CinderboxDownloadDestination.destination
         check(recovery.pending() == null &&
             R43BUpdateAdmission.inspect(context.filesDir).eligible) {
             "Existing game changed, has user files, or needs recovery review"
@@ -354,7 +358,8 @@ class GameDownloadManager(
         _smapiProgress.value = SmapiSetupProgress(isDownloading = true)
         try {
             // Any denied target permission becomes visible in the SMAPI error card.
-            StoragePreflight.requireWritable(File(CinderboxPaths.SMAPI_DIR))
+            StoragePreflight.requireWritable(CinderboxInstallationAdapter.requireLocation(
+                InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP))
             StoragePreflight.requireWritable(context.cacheDir)
             val releaseInfo = checkNotNull(releaseChecker.getLatestRelease(
                 GitHubReleaseChecker.SMAPI_REPO, GitHubReleaseChecker.SMAPI_ASSET_PATTERN
@@ -385,7 +390,8 @@ class GameDownloadManager(
     }
 
     suspend fun extractSmapiFromCache() = withContext(Dispatchers.IO) {
-        val dest = File(SMAPI_DEST)
+        val dest = CinderboxInstallationAdapter.requireLocation(
+            InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP)
         val cached = File(context.cacheDir, SMAPI_CACHE_FILENAME)
         _smapiProgress.value = SmapiSetupProgress(isRunning = true, currentFile = "Recovering installation")
         try {
@@ -405,7 +411,8 @@ class GameDownloadManager(
                     extractedFiles = completed
                 )
             }
-            Files.createDirectories(File(MODS_DIR).toPath())
+            Files.createDirectories(CinderboxInstallationAdapter.requireLocation(
+                InstallationLocation.MODS, InstallationCapability.MANAGE_MODS).toPath())
             _smapiProgress.value = SmapiSetupProgress(
                 completed = true, percent = 1f,
                 extractedFiles = count + 1, totalFiles = count + 1
@@ -553,7 +560,8 @@ class GameDownloadManager(
         }
 
         // SMAPI installation is an isolated, verified directory transaction.
-        val smapiDestDir = File(SMAPI_DEST)
+        val smapiDestDir = CinderboxInstallationAdapter.requireLocation(
+            InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP)
         if (smapiCacheFile.exists()) {
             try {
                 val release = checkNotNull(releaseChecker.getLatestRelease(
@@ -593,7 +601,8 @@ class GameDownloadManager(
                 overallPercent = if (totalFiles > 0) copied.toFloat() / totalFiles else 0f
             )
         try {
-            Files.createDirectories(File(MODS_DIR).toPath())
+            Files.createDirectories(CinderboxInstallationAdapter.requireLocation(
+                InstallationLocation.MODS, InstallationCapability.MANAGE_MODS).toPath())
             copied++
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e

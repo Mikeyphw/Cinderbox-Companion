@@ -35,7 +35,7 @@ def check():
     assert 'if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current)) {' in wizard
     assert 'if (!DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(context)) {' in vm
     assert vm.count('if (!DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(context))') == 2
-    assert 'CinderboxPaths.GAME_FILES_DIR\n        }' in vm
+    assert 'installation.location(InstallationLocation.GAME).path\n        }' in vm
     assert 'fixedDestinationCode = inspectFixedDestination()' in vm
     assert vm.count('fixedDestinationCode = inspectFixedDestination()') == 2
     assert '.getOrDefault(CinderboxDownloadDestination.Code.STORAGE_INACCESSIBLE)' in vm
@@ -48,7 +48,7 @@ def check():
     assert "state.primaryGameStatus.name.replace('_', ' ')" not in screen
     assert "state.primarySmapiStatus.name.replace('_', ' ')" not in screen
     assert screen.count('DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current)') >= 3
-    assert 'state.installDirectory != CinderboxPaths.GAME_FILES_DIR' in screen
+    assert '!CinderboxDownloadDestination.isExactDestination(state.installDirectory)' in screen
     # Legacy debug-only destinations still follow original backend restrictions.
     assert 'DownloadPresentation.destinationStatus(state.destinationCode)' in screen
     assert 'Live replacement remains disabled until device acceptance.' in screen

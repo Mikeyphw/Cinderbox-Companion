@@ -28,7 +28,9 @@ import com.sdvsync.mods.ModDownloadEvidencePolicy
 import com.sdvsync.mods.NexusPairingAuthority
 import com.sdvsync.mods.NexusPairingBridge
 import com.sdvsync.mods.NexusArchiveProvenance
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.InstallationCapability
+import com.sdvsync.installation.InstallationLocation
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -52,7 +54,9 @@ fun ModDownloadsScreen(
     onReview: () -> Unit,
     onOpenMod: (String) -> Unit,
     onOpenOperations: () -> Unit,
-    selectedJobId: String? = null
+    selectedJobId: String? = null,
+    openDependencyQueue: Boolean = false,
+    onDependencyQueueOpened: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
@@ -66,6 +70,7 @@ fun ModDownloadsScreen(
     }
     val journal = remember(context) { ModDownloadJournal(context) }
     val manager: ModDownloadManager = koinInject()
+    val installation: GameInstallationAdapter = koinInject()
     val reviewModel: ModManagerViewModel = koinViewModel()
     val reviewState by reviewModel.state.collectAsState()
     val progress by manager.progress.collectAsState()
@@ -79,6 +84,14 @@ fun ModDownloadsScreen(
     var healthOpen by remember { mutableStateOf(false) }
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
     var healthTab by remember { mutableStateOf(0) }
+    LaunchedEffect(openDependencyQueue) {
+        if (openDependencyQueue) {
+            healthArchive = null
+            healthTab = 2
+            healthOpen = true
+            onDependencyQueueOpened()
+        }
+    }
     if (healthOpen) ModHealthDialog(reviewModel, healthTab, healthArchive) {
         healthOpen = false; healthArchive = null
     }
@@ -98,7 +111,8 @@ fun ModDownloadsScreen(
                         val recordsAtScan = journal.list()
                         val archive = NexusArchiveProvenance.inspect(recordsAtScan, context.filesDir)
                         val report = NexusPairingAuthority.snapshot(recordsAtScan,
-                            File(CinderboxPaths.MODS_DIR), System.currentTimeMillis())
+                            installation.requireLocation(InstallationLocation.MODS, InstallationCapability.MANAGE_MODS),
+                            System.currentTimeMillis())
                         val rows = report.optJSONArray("items")
                         val matches = (0 until (rows?.length() ?: 0)).mapNotNull { index ->
                             rows?.optJSONObject(index)
@@ -135,17 +149,11 @@ fun ModDownloadsScreen(
             }
         }
     }
-    // ZIP previews can be expensive. Do not re-preview on each persisted byte update.
-    var autoRequestedHead by remember(reviewHead) { mutableStateOf(false) }
-    LaunchedEffect(reviewHead, reviewState.isPreparingReview, reviewState.isApplyingReview) {
-        if (reviewCount > 0 && !autoRequestedHead && !previewMatchesCurrentArchive &&
-            !reviewState.isPreparingReview && !reviewState.isApplyingReview) {
-            autoRequestedHead = true
-            reviewModel.refreshSafetyState()
-        }
-    }
+    // Opening Downloads or the dependency queue is observation, not approval.
+    // Prepare a ZIP only when the operator opens review or requests refresh.
     val showReview = {
-        if (!reviewState.isPreparingReview && !previewMatchesCurrentArchive) reviewModel.refreshSafetyState()
+        if (!reviewState.isPreparingReview && !reviewState.isApplyingReview &&
+            (!previewMatchesCurrentArchive || reviewState.pendingPreview == null)) reviewModel.refreshSafetyState()
         reviewOpen = true
     }
     var approvalRequired by remember(context) { mutableStateOf(ModDownloadPreferences.requiresApproval(context)) }

@@ -32,12 +32,13 @@ private data class LoadoutNameRequest(val title: String, val initial: String, va
 
 @Composable
 internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> Unit, onManage: () -> Unit,
-                                    initialSave: String? = null) {
+                                    initialSave: String? = null, embedded: Boolean = false,
+                                    initialProfileId: String? = null, initialTab: Int = if (initialSave == null) 0 else 1) {
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<AdvancedLoadoutState?>(null) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var compareId by remember { mutableStateOf<String?>(null) }
-    var tab by remember { mutableIntStateOf(if (initialSave == null) 0 else 1) }
+    var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var busy by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -45,6 +46,8 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
     var omitMissing by remember { mutableStateOf(false) }
     var pendingPlan by remember { mutableStateOf<Pair<LoadoutPlan, ProfileSwitchReceipt?>?>(null) }
     var nameRequest by remember { mutableStateOf<LoadoutNameRequest?>(null) }
+    var deleteRequest by remember { mutableStateOf<ModProfile?>(null) }
+    var noteRequest by remember { mutableStateOf<ModProfile?>(null) }
     var export by remember { mutableStateOf<ModProfile?>(null) }
     var witness by remember { mutableStateOf<Pair<String, SaveModAssociation>?>(null) }
     var configReview by remember { mutableStateOf<ProfileConfigReview?>(null) }
@@ -56,7 +59,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
         val next = model.readAdvancedLoadouts()
         snapshot = next
         if (!initialApplied) {
-            selectedId = initialSave?.let { next.saveBindings[it] }
+            selectedId = initialProfileId ?: initialSave?.let { next.saveBindings[it] }
             initialApplied = true
         }
         if (next.profiles.none { it.id == selectedId }) selectedId = next.profiles.firstOrNull()?.id
@@ -106,12 +109,12 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
     val selected = data?.profiles?.firstOrNull { it.id == selectedId }
     val compare = data?.profiles?.firstOrNull { it.id == compareId }
     val undoStatus = remember(data) { data?.let { it.undo?.status(it.mods) } }
-    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f).testTag("cbmod14.loadouts"), shape = MaterialTheme.shapes.large) {
+    WorkspacePanelHost(embedded, onClose = { if (!busy) onClose() }) {
+        Surface((if (embedded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f)).testTag("cbmod14.loadouts"), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Advanced loadouts", style = MaterialTheme.typography.titleLarge)
-                    TextButton(enabled = !busy, onClick = onClose) { Text("Close") }
+                    Text(if (embedded) "Loadout tools" else "Advanced loadouts", style = MaterialTheme.typography.titleLarge)
+                    TextButton(enabled = !busy, onClick = onClose) { Text(if (embedded) "Back" else "Close") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("Profiles", "Saves", "Configs").forEachIndexed { i, title ->
@@ -145,6 +148,10 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                     }) { Text("Duplicate") }
                                     TextButton(enabled = !busy, onClick = { export = profile; exportLauncher.launch("cinderbox-profile.json") }) {
                                         Text("Export metadata JSON")
+                                    }
+                                    Row {
+                                        TextButton(enabled = !busy && !profile.isProtected, onClick = { noteRequest = profile }) { Text("Edit mod note") }
+                                        TextButton(enabled = !busy && !profile.isProtected, onClick = { deleteRequest = profile }) { Text("Delete profile") }
                                     }
                                     ProfilePicker("Compare with", data?.profiles.orEmpty().filter { it.id != profile.id }, compareId, !busy) { compareId = it }
                                     compare?.takeIf { it.id != profile.id }?.let { other ->
@@ -180,7 +187,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                         }
                                     }) { Text("Review undo last switch") }
                                 }
-                                TextButton(enabled = !busy, onClick = { onClose(); onManage() }) { Text("Open existing profile manager") }
+                                if (!embedded) TextButton(enabled = !busy, onClick = { onClose(); onManage() }) { Text("Open existing profile manager") }
                             }
                         }
                         1 -> {
@@ -276,6 +283,25 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                 nameRequest = null; run { selectedId = request.save(name).id; message = "Profile saved; no folders changed" }
             }) { Text("Save metadata") } },
             dismissButton = { TextButton(onClick = { nameRequest = null }) { Text("Cancel") } })
+    }
+    deleteRequest?.let { profile ->
+        AlertDialog(onDismissRequest = { deleteRequest = null }, title = { Text("Delete profile?") },
+            text = { Text("Delete ${profile.name} metadata only. Installed mods are unchanged. Existing save links will show a missing profile until relinked.") },
+            confirmButton = { TextButton(onClick = { deleteRequest = null; run {
+                model.deleteAdvancedLoadout(profile); message = "Profile deleted; no mods changed"
+            } }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { deleteRequest = null }) { Text("Cancel") } })
+    }
+    noteRequest?.let { profile ->
+        var id by remember(profile) { mutableStateOf("") }
+        var note by remember(profile) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { noteRequest = null }, title = { Text("Profile mod note") },
+            text = { Column {
+                OutlinedTextField(id, { id = it; note = profile.notes[it.trim().lowercase(java.util.Locale.ROOT)].orEmpty() },
+                    label = { Text("SMAPI UniqueID") }, singleLine = true)
+                OutlinedTextField(note, { if (it.length <= 1200) note = it }, label = { Text("Note (blank removes it)") })
+            } }, confirmButton = { TextButton(enabled = id.isNotBlank(), onClick = {
+                noteRequest = null; run { model.saveAdvancedNote(profile, id, note); message = "Profile note saved" }
+            }) { Text("Save") } }, dismissButton = { TextButton(onClick = { noteRequest = null }) { Text("Cancel") } })
     }
     witness?.let { (save, association) ->
         val current = data?.mods.orEmpty().groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }

@@ -149,6 +149,26 @@ class NexusModSource(private val httpClient: OkHttpClient, private val dataStore
         )
     }
 
+    /** Game-scoped directory, not inferred from a partial mod search page. */
+    suspend fun getCategoryDirectory(): List<String> = withContext(Dispatchers.IO) {
+        val apiKey = getApiKey() ?: throw missingApiKeyException()
+        val request = nexusRequest("$BASE_URL/games/$GAME_DOMAIN.json", apiKey).get().build()
+        parseNexusCategoryDirectory(parseJsonObject(executeRequest(request), "game categories"))
+    }
+
+    /** Documented collectionsV2 metadata only. No manifests, file URLs or install actions. */
+    suspend fun getCollectionPage(offset: Int): NexusCollectionPage = withContext(Dispatchers.IO) {
+        val apiKey = getApiKey() ?: throw missingApiKeyException()
+        val operation = createNexusCollectionOperation(offset)
+        val body = JSONObject().apply {
+            put("query", operation.document)
+            put("variables", JSONObject(operation.variables))
+        }
+        val request = nexusRequest(GRAPHQL_URL, apiKey)
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        parseNexusCollectionPage(parseJsonObject(executeRequest(request), "collections"), offset)
+    }
+
     override suspend fun getTrending(): List<RemoteMod> = getCachedOrFetch(trendingCache, { trendingCache = it }) {
         fetchModList("$BASE_URL/games/$GAME_DOMAIN/mods/trending.json")
     }

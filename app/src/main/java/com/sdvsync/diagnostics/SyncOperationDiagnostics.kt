@@ -1,5 +1,7 @@
 package com.sdvsync.diagnostics
 import java.util.ArrayDeque
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** In-memory, fixed-vocabulary sync telemetry; no file names, raw errors, user IDs or URLs. */
 enum class SyncTelemetryDirection { PULL, PUSH }
@@ -9,6 +11,8 @@ data class SyncTelemetryEvent(val direction: SyncTelemetryDirection,
                               val outcome: SyncTelemetryOutcome, val errorCode: String)
 
 object SyncOperationDiagnostics {
+    private val revisionState = MutableStateFlow(0L)
+    val revision = revisionState.asStateFlow()
     private val events = ArrayDeque<SyncTelemetryEvent>()
     private val lock = Any()
     private const val MAX_EVENTS = 48
@@ -21,6 +25,7 @@ object SyncOperationDiagnostics {
         synchronized(lock) {
             if (events.size >= MAX_EVENTS) events.removeFirst()
             events.addLast(SyncTelemetryEvent(direction, outcome, safeCode))
+            revisionState.value += 1L
         }
     }
     fun snapshot(): List<SyncTelemetryEvent> = synchronized(lock) { events.toList() }

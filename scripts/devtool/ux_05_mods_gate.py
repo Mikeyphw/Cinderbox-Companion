@@ -36,7 +36,7 @@ def check(root:Path=ROOT)->dict:
     assert 'onOpenInstalledMod = { uniqueId ->' in main
     assert 'parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")' in main
     assert 'composable("mods_browse")' in main and 'route = "installed_mod/{uniqueId}"' in main
-    assert 'startDestination = "mods"' in main and 'startDestination = "main"' in main
+    assert 'startDestination = startupRoute' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.mods' in view and 'cinderbox.mods.sections' in view
     for label in ('My Mods','Discover','Installed','Updates','Profiles',
                   'Browse mod catalog','No installed mods found',
@@ -69,10 +69,12 @@ def check(root:Path=ROOT)->dict:
     assert 'mod_detail/{modId}/{source}' in main
     assert 'ModDetailScreen(' in main
     for forbidden in ('File(', 'deleteRecursively(', 'installMod(', 'toggleMod(',
-                      'applyProfile(', 'previewSelectedMods(', 'startDownload(',
+                      'applyProfile(', 'startDownload(',
                       'requestShizukuPermission(', 'Runtime.getRuntime()',
                       'setContent(', 'pm clear', '/storage/emulated/0/'):
         assert forbidden not in view,'UX05_UNSAFE_OPERATION_IN_OVERVIEW:'+forbidden
+    assert 'ReviewedBulkDialog(preview, viewModel' in local and 'viewModel.previewSelectedMods(' in local
+    assert 'viewModel.confirmPendingReview(state)' in local
     assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm

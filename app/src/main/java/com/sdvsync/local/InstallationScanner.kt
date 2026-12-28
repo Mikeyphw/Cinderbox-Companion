@@ -1,6 +1,9 @@
 package com.sdvsync.local
 
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.GameInstallationAdapter
+import com.sdvsync.installation.ExternalGameInstallationAdapter
+import com.sdvsync.installation.InstallationLocation
 import java.io.File
 
 /** Detection is read-only; a directory's presence is never proof of file integrity. */
@@ -25,7 +28,8 @@ object InstallationScanner {
     /** Legacy UI API, now backed by the bounded M23 evidence engine. */
     fun game(folder: File): InstallAssessment {
         val wrapped = File(folder, "Stardew Valley")
-        val root = if (wrapped.isDirectory &&
+        val root = if (folder.isAbsolute && PlatformStoragePaths.inspect(folder).safe &&
+            PlatformStoragePaths.inspect(wrapped).safe && wrapped.isDirectory &&
             !File(folder, "Stardew Valley.dll").exists()) wrapped else folder
         val observed = M23InstallationDiscovery.game(root)
         val location = root.absolutePath
@@ -46,7 +50,7 @@ object InstallationScanner {
         }
     }
 
-    fun smapi(folder: File = File(CinderboxPaths.SMAPI_DIR)): InstallAssessment {
+    fun smapi(folder: File = CinderboxInstallationAdapter.location(InstallationLocation.LOADER)): InstallAssessment {
         val observed = M23InstallationDiscovery.smapi(folder)
         return when (observed.status) {
             M23InstallationDiscovery.Status.MISSING ->
@@ -63,13 +67,24 @@ object InstallationScanner {
     }
 
     fun scan(selectedGameDir: File, cinderboxInstalled: Boolean): InstallationSnapshot =
-        scan(selectedGameDir, cinderboxInstalled, File(CinderboxPaths.ROOT_DIR))
+        scan(ExternalGameInstallationAdapter(selectedGameDir), cinderboxInstalled)
+
+    fun scan(selected: GameInstallationAdapter, cinderboxInstalled: Boolean,
+             appVisibilityKnown: Boolean = true): InstallationSnapshot =
+        scanAdapter(selected, cinderboxInstalled, CinderboxInstallationAdapter.location(InstallationLocation.ROOT),
+            appVisibilityKnown)
 
     /** No write probe, even when the installation-health screen refreshes. */
     fun scan(selectedGameDir: File, cinderboxInstalled: Boolean, installationRoot: File,
              appVisibilityKnown: Boolean = true): InstallationSnapshot =
-        InstallationSnapshot(
-            selectedGame = game(selectedGameDir),
+        scanAdapter(ExternalGameInstallationAdapter(selectedGameDir), cinderboxInstalled,
+            installationRoot, appVisibilityKnown)
+
+    private fun scanAdapter(selected: GameInstallationAdapter, cinderboxInstalled: Boolean,
+                            installationRoot: File, appVisibilityKnown: Boolean): InstallationSnapshot {
+        val selectedGameDir = checkNotNull(selected.location(InstallationLocation.GAME))
+        return InstallationSnapshot(
+            selectedGame = selected.inspectGame(),
             cinderboxGame = game(File(installationRoot, "desktop/GameFiles")),
             smapi = smapi(File(installationRoot, "smapi-internal")),
             cinderboxApp = InstallAssessment(
@@ -82,5 +97,5 @@ object InstallationScanner {
                 "Run destination preflight only when explicitly starting an operation."),
             discovery = M23InstallationDiscovery.inspect(selectedGameDir, installationRoot)
         )
-
+    }
 }

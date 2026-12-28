@@ -32,7 +32,8 @@ assert 'permitsLiveBulkWrite(observation: GameSessionObservation): Boolean = fal
 organization_probe=text('app/src/main/java/com/sdvsync/mods/OrganizationGameProbe.kt')
 assert 'ShizukuFileAccess.queryGameStatus()' in organization_probe
 assert 'isRootExplicitlyEnabled()' in organization_probe
-assert 'OrganizationGameProbe.observe(context)' in vm
+assert 'fileManager.installation.observeGameSession(context)' in vm
+assert 'OrganizationGameProbe.observe(context)' in (ROOT/'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt').read_text()
 assert 'Check game status' in screen and 'Live bulk apply is not enabled' in screen
 assert 'stopped' in screen and 'GameSessionObservation.RUNNING' in screen
 assert 'fun applyBulk' not in vm and 'bulkTransactions.apply(' not in vm

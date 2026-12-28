@@ -7,7 +7,8 @@ import com.sdvsync.local.M24AndroidFolderPicker
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.R
-import com.sdvsync.cinderbox.CinderboxPaths
+import com.sdvsync.cinderbox.CinderboxInstallationAdapter
+import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.download.CinderboxDownloadProgress
 import com.sdvsync.download.DownloadProgress
 import com.sdvsync.download.DownloadState
@@ -119,13 +120,10 @@ class GameDownloadViewModel(
     private var pendingSetupType: String? = null
 
     /** Read-only Android PackageManager presence, not a preference or files on disk. */
-    private fun installedCinderboxVersionFromPackage(): String? = try {
-        context.packageManager.getPackageInfo("com.game.cinderbox", 0).versionName ?: "installed"
-    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-        null
-    } catch (_: SecurityException) {
-        null
-    }
+    private val installation = CinderboxInstallationAdapter
+
+    private fun installedCinderboxVersionFromPackage(): String? =
+        installation.observePackage(context).version
 
     private fun isDebugAlternative(path: String): Boolean =
         DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(context) &&
@@ -141,7 +139,7 @@ class GameDownloadViewModel(
     /** Never crash the download UI when shared storage is unavailable. */
     private fun inspectFixedDestination(): CinderboxDownloadDestination.Code =
         runCatching { CinderboxDownloadDestination.inspect(
-            File(CinderboxPaths.GAME_FILES_DIR)).code }
+            installation.location(InstallationLocation.GAME)).code }
             .getOrDefault(CinderboxDownloadDestination.Code.STORAGE_INACCESSIBLE)
 
     init {
@@ -156,7 +154,7 @@ class GameDownloadViewModel(
             pending?.directory ?: savedDir
         } else {
             // Old M4 preferences and separate-folder checkpoints cannot redirect release downloads.
-            CinderboxPaths.GAME_FILES_DIR
+            installation.location(InstallationLocation.GAME).path
         }
         _state.value = _state.value.copy(
             installDirectory = selectedDir,
@@ -167,10 +165,10 @@ class GameDownloadViewModel(
             hasRecoverableDownload = pending != null,
             error = interrupted.exceptionOrNull()?.message,
             selectedInstallHealth = InstallationScanner.game(File(selectedDir)),
-            primaryGameStatus = M23InstallationDiscovery.game(File(CinderboxPaths.GAME_FILES_DIR)).status,
-            primarySmapiStatus = M23InstallationDiscovery.smapi(File(CinderboxPaths.SMAPI_DIR)).status,
+            primaryGameStatus = M23InstallationDiscovery.game(installation.location(InstallationLocation.GAME)).status,
+            primarySmapiStatus = M23InstallationDiscovery.smapi(installation.location(InstallationLocation.LOADER)).status,
             destinationCode = M23CinderboxFirstPolicy.assess(
-                File(selectedDir), File(CinderboxPaths.ROOT_DIR)).code,
+                File(selectedDir), installation.location(InstallationLocation.ROOT)).code,
             storageReady = false,
             storageDetail = destinationDetail(selectedDir),
             isCinderboxSetup = fileAccessDetector.getSetupType() == SETUP_TYPE_CINDERBOX,
@@ -361,10 +359,10 @@ class GameDownloadViewModel(
         _state.value = _state.value.copy(
             installDirectory = path,
             selectedInstallHealth = InstallationScanner.game(File(path)),
-            primaryGameStatus = M23InstallationDiscovery.game(File(CinderboxPaths.GAME_FILES_DIR)).status,
-            primarySmapiStatus = M23InstallationDiscovery.smapi(File(CinderboxPaths.SMAPI_DIR)).status,
+            primaryGameStatus = M23InstallationDiscovery.game(installation.location(InstallationLocation.GAME)).status,
+            primarySmapiStatus = M23InstallationDiscovery.smapi(installation.location(InstallationLocation.LOADER)).status,
             destinationCode = M23CinderboxFirstPolicy.assess(
-                File(path), File(CinderboxPaths.ROOT_DIR)).code,
+                File(path), installation.location(InstallationLocation.ROOT)).code,
             storageReady = false,
             storageDetail = destinationDetail(path)
         )
@@ -374,16 +372,16 @@ class GameDownloadViewModel(
         val path = if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(context)) {
             _state.value.installDirectory
         } else {
-            CinderboxPaths.GAME_FILES_DIR
+            installation.location(InstallationLocation.GAME).path
         }
         _state.value = _state.value.copy(
             installDirectory = path,
             fixedDestinationCode = inspectFixedDestination(),
             selectedInstallHealth = InstallationScanner.game(File(path)),
-            primaryGameStatus = M23InstallationDiscovery.game(File(CinderboxPaths.GAME_FILES_DIR)).status,
-            primarySmapiStatus = M23InstallationDiscovery.smapi(File(CinderboxPaths.SMAPI_DIR)).status,
+            primaryGameStatus = M23InstallationDiscovery.game(installation.location(InstallationLocation.GAME)).status,
+            primarySmapiStatus = M23InstallationDiscovery.smapi(installation.location(InstallationLocation.LOADER)).status,
             destinationCode = M23CinderboxFirstPolicy.assess(
-                File(path), File(CinderboxPaths.ROOT_DIR)).code,
+                File(path), installation.location(InstallationLocation.ROOT)).code,
             storageReady = false,
             storageDetail = destinationDetail(path)
         )
@@ -441,7 +439,7 @@ class GameDownloadViewModel(
         // Existing imported Cinderbox game/SMAPI are primary app assets,
         // not an authorization or a blanket blocker for another destination.
         val destination = M23CinderboxFirstPolicy.assess(
-            File(current.installDirectory), File(CinderboxPaths.ROOT_DIR))
+            File(current.installDirectory), installation.location(InstallationLocation.ROOT))
         val resume = try {
             downloadManager.canResume(File(current.installDirectory), current.selectedBranch,
                 current.selectedOs, current.verifyAfterDownload)
@@ -668,7 +666,7 @@ class GameDownloadViewModel(
         }
 
         // Cinderbox dir already exists — user clearly has it installed
-        if (CinderboxPaths.isInstalled()) {
+        if (installation.isLayoutConfigured()) {
             fileAccessDetector.setSetupCompleted(SETUP_TYPE_CINDERBOX)
             fileAccessDetector.setCinderboxMode(true)
             _state.value = _state.value.copy(isCinderboxSetup = true)
@@ -681,7 +679,7 @@ class GameDownloadViewModel(
     }
 
     fun onWizardChooseCinderbox() {
-        val dirExists = CinderboxPaths.isInstalled()
+        val dirExists = installation.isLayoutConfigured()
         if (dirExists) {
             // Already installed — jump to ready
             _wizardState.value = _wizardState.value.copy(
@@ -746,7 +744,7 @@ class GameDownloadViewModel(
     }
 
     fun checkCinderboxDirectory(): Boolean {
-        val exists = CinderboxPaths.isInstalled()
+        val exists = installation.isLayoutConfigured()
         if (exists) {
             _wizardState.value = _wizardState.value.copy(
                 currentStep = CinderboxWizardStep.READY,
