@@ -114,18 +114,53 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
 }
 
 @Composable
-internal fun WorkspaceCollectionsScreen() {
+internal fun WorkspaceCollectionsScreen(model: com.sdvsync.ui.viewmodels.ModBrowseViewModel,
+                                        onConfigure: () -> Unit, onOpenQueue: () -> Unit) {
     val context = LocalContext.current
-    WorkspaceToolsScreen(WorkspaceTab.COLLECTIONS,
-        "Browse curated mod collections on Nexus. Native collection management is not available yet.",
-        listOf(WorkspaceAction("Browse Nexus collections in browser") {
-            try {
-                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://www.nexusmods.com/games/stardewvalley/collections")))
-            } catch (_: android.content.ActivityNotFoundException) {
-                android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
-            } catch (_: SecurityException) {
-                android.widget.Toast.makeText(context, "Browser launch blocked", android.widget.Toast.LENGTH_SHORT).show()
+    val state by model.state.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(model) {
+        model.configureWorkspace(com.sdvsync.ui.viewmodels.CatalogSurface.COLLECTIONS)
+        model.setCatalogVisible(true)
+        onPauseOrDispose { model.setCatalogVisible(false) }
+    }
+    fun openCollection(url: String) {
+        try {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            android.widget.Toast.makeText(context, "Browser launch blocked", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().background(Dark.Background).testTag("cbwork05.collections"),
+        contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text("Collections", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
+            ModQueueActivity(onOpenQueue)
+            Text("Browse published Stardew Valley collections. Collection deployment is not supported; review each mod separately.", color = Dark.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!state.hasApiKey) Button(onClick = onConfigure) { Text("Configure Nexus") }
+                else Button(enabled = !state.collectionLoading, onClick = { model.loadCollections() },
+                    modifier = Modifier.testTag("cbwork05.collections.load")) { Text(if (state.collections.isEmpty()) "Load collections" else "Refresh") }
+                OutlinedButton(onClick = { openCollection("https://www.nexusmods.com/games/stardewvalley/collections") }) { Text("Nexus website") }
             }
-        }))
+            if (state.collectionLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.collectionError?.let { Text(androidx.compose.ui.res.stringResource(it.messageRes), color = MaterialTheme.colorScheme.error) }
+            if (state.collections.isNotEmpty()) Text("${state.collections.size} shown · ${state.collectionTotal} reported", color = Dark.Muted)
+            else if (state.collectionLoaded)
+                Text(if (state.collectionTotal == 0) "No published collections reported." else "No verified public collections in this page.", color = Dark.Muted)
+        }
+        items(state.collections, key = { it.slug }) { collection ->
+            val url = com.sdvsync.mods.api.nexusCollectionUrl(collection.slug)
+            if (url != null) ModsPanel(collection.name, collection.summary.ifBlank { "Published Nexus collection" }) {
+                Text(listOfNotNull(collection.modCount?.let { "$it mods" },
+                    "${collection.downloads} downloads").joinToString(" · "), color = Dark.Muted)
+                TextButton(onClick = { openCollection(url) }) { Text("View on Nexus") }
+            }
+        }
+        if (state.collectionHasMore) item {
+            OutlinedButton(enabled = !state.collectionLoading, onClick = { model.loadCollections(append = true) },
+                modifier = Modifier.fillMaxWidth()) { Text("Load more collections") }
+        }
+    }
 }

@@ -1043,7 +1043,8 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                 composable(tab.route) {
                     ApprovedDiscoverScreen(
                         workspaceTab = tab,
-                        browseViewModel = koinViewModel<ModBrowseViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-discover"),
+                        onOpenSearch = { navigateToPrimaryTab(WorkspaceTab.SEARCH.route) },
+                        browseViewModel = koinViewModel<ModBrowseViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-discover-${tab.name}"),
                         onBack = { mainNavController.popBackStack() },
                         onBrowseMods = { parentNavController.navigate("mods_browse") },
                         onOpenRemoteMod = { modId, source ->
@@ -1059,7 +1060,12 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                     )
                 }
             }
-            composable(WorkspaceTab.COLLECTIONS.route) { WorkspaceCollectionsScreen() }
+            composable(WorkspaceTab.COLLECTIONS.route) {
+                WorkspaceCollectionsScreen(
+                    model = koinViewModel<ModBrowseViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-discover-COLLECTIONS"),
+                    onConfigure = { parentNavController.navigate("mods_browse") },
+                    onOpenQueue = { parentNavController.navigate("download_queue") })
+            }
             composable(WorkspaceTab.CLOUD.route) {
                 WorkspaceToolsScreen(WorkspaceTab.CLOUD,
                     if (steamConnection == ConnectionState.LOGGED_IN) "Steam is connected. Select a save to review synchronization."

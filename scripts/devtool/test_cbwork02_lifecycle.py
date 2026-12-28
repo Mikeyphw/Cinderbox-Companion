@@ -11,7 +11,8 @@ class WorkspaceLifecycle(unittest.TestCase):
     def test_workplace_models_share_only_the_main_owner(self):
         main = self.read("MainActivity.kt").split("fun MainScreen(", 1)[1]
         self.assertEqual(main.count('key = "workspace-local"'), 3)
-        self.assertEqual(main.count('key = "workspace-discover"'), 1)
+        self.assertEqual(main.count('key = "workspace-discover-${tab.name}"'), 1)
+        self.assertIn('key = "workspace-discover-COLLECTIONS"', main)
         self.assertIn('getBackStackEntry("main")', main)
         self.assertIn('startDestination = startupRoute', main)
         self.assertNotIn("LaunchedEffect(Unit) { updateViewModel.checkForUpdate() }", main)

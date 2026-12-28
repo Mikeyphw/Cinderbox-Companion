@@ -66,6 +66,7 @@ import com.sdvsync.mods.api.NexusIdJumpPolicy
 import com.sdvsync.ui.components.CinderboxBrandTopBar
 import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.viewmodels.CatalogSurface
 import com.sdvsync.ui.viewmodels.BrowseCategory
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
 import com.sdvsync.ui.viewmodels.NexusErrorAction
@@ -151,11 +152,14 @@ fun ApprovedDiscoverScreen(
     browseViewModel: ModBrowseViewModel = koinViewModel(),
     onOpenOperationCenter: () -> Unit = {},
     onOpenExactNexusSelection: (String, String) -> Unit = { _, _ -> },
-    workspaceTab: WorkspaceTab? = null
+    workspaceTab: WorkspaceTab? = null,
+    onOpenSearch: () -> Unit = {}
 ) {
     val browse by browseViewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(browseViewModel) {
+        browseViewModel.configureWorkspace(workspaceTab?.let { CatalogSurface.valueOf(it.name) })
         browseViewModel.setCatalogVisible(workspaceTab != WorkspaceTab.SAVED)
+        if (workspaceTab == WorkspaceTab.SAVED) browseViewModel.refreshCatalogAccess()
         onPauseOrDispose { browseViewModel.setCatalogVisible(false) }
     }
     val ctx = LocalContext.current
@@ -217,12 +221,39 @@ fun ApprovedDiscoverScreen(
         if (workspaceTab == WorkspaceTab.SAVED) DiscoverFilter.SAVED else DiscoverFilter.ALL
     ) }
     var gridMode by rememberSaveable { mutableStateOf(true) }
+    var savedQuery by rememberSaveable { mutableStateOf("") }
+    var savedByName by rememberSaveable { mutableStateOf(false) }
+    var directoryQuery by rememberSaveable { mutableStateOf("") }
+    var directoryOpen by rememberSaveable { mutableStateOf(false) }
+    if (directoryOpen && workspaceTab == WorkspaceTab.CATEGORIES) {
+        ModalBottomSheet(onDismissRequest = { directoryOpen = false },
+            containerColor = Dark.Paper, contentColor = Dark.Ink) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Text("Nexus categories", style = MaterialTheme.typography.titleLarge)
+                OutlinedTextField(directoryQuery, { directoryQuery = it.take(64) },
+                    label = { Text("Find category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (browse.directoryLoading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                browse.directoryError?.let { Text(androidx.compose.ui.res.stringResource(it.messageRes), color = Dark.Warn) }
+                TextButton(onClick = browseViewModel::loadCategoryDirectory,
+                    enabled = browse.hasApiKey && !browse.directoryLoading) { Text("Refresh category directory") }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(browse.directory.filter { it.contains(directoryQuery, true) }, key = { it }) { category ->
+                        ModsChoice(category, browse.filters.categoryName == category) {
+                            browseViewModel.selectDirectoryCategory(category)
+                            directoryOpen = false
+                        }
+                    }
+                }
+            }
+        }
+    }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     // Source-bound local bookmark identity only; no remote mod route when offline.
     var offlineSavedId by rememberSaveable { mutableStateOf<String?>(null) }
     val bookmarkToggle: (ModCardData) -> Unit = { mod ->
-        val next = if (mod.id in savedIds) savedCards - mod.id
-                   else (savedCards + (mod.id to mod)).entries.toList().takeLast(256)
+        val latest = readSavedCards(bookmarks.getString("cards", null))
+        val next = if (mod.id in latest) latest - mod.id
+                   else (latest + (mod.id to mod)).entries.toList().takeLast(256)
                        .associate { it.key to it.value }
         bookmarks.edit().putString("cards", savedCardsJson(next.values)).apply()
         savedCards = next
@@ -231,7 +262,7 @@ fun ApprovedDiscoverScreen(
     // A saved card must be inspectable even without credentials. This sheet
     // shows ONLY bounded local bookmark metadata, never file/install claims.
     val offlineSavedCard = offlineSavedId?.let { savedCards[it] }
-    if (offlineSavedCard != null && !browse.hasApiKey) {
+    if (offlineSavedCard != null) {
         ModalBottomSheet(
             onDismissRequest = { offlineSavedId = null },
             containerColor = Dark.Paper, contentColor = Dark.Ink
@@ -256,7 +287,11 @@ fun ApprovedDiscoverScreen(
                 }
                 Text("Saved metadata only. Live details, files and downloads require Nexus access.",
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()
+                if (browse.hasApiKey) Button(onClick = {
+                    offlineSavedId = null
+                    onOpenRemoteMod(offlineSavedCard.modId, offlineSavedCard.sourceId)
+                }, modifier = Modifier.fillMaxWidth()) { Text("Open live Nexus details") }
+                else Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()
                     .testTag("nex.r4.configure-nexus")) { Text("Configure Nexus access") }
                 OutlinedButton(onClick = { offlineSavedId = null },
                     modifier = Modifier.fillMaxWidth().testTag("nex.r4.offline-close")) {
@@ -354,9 +389,14 @@ fun ApprovedDiscoverScreen(
     }
 
     // The Saved view is independent of the currently loaded Nexus category.
-    val cardsFromProvider = browse.mods.map { it.asCard() }
-    val browseCandidates = if (filter == DiscoverFilter.SAVED)
-        savedCards.values.toList() else cardsFromProvider
+    val cardsFromProvider = remember(browse.mods) { browse.mods.map { it.asCard() } }
+    val browseCandidates = if (filter == DiscoverFilter.SAVED) {
+        val matches = savedCards.values.toList().filter { card ->
+            listOf(card.name, card.author, card.categoryName.orEmpty(), card.modId)
+                .any { it.contains(savedQuery.trim(), ignoreCase = true) }
+        }
+        if (savedByName) matches.sortedBy { it.name.lowercase(java.util.Locale.ROOT) } else matches.reversed()
+    } else cardsFromProvider
     val visibleBrowse = browseCandidates.filter { mod ->
         when (filter) {
             DiscoverFilter.ALL -> true
@@ -386,13 +426,36 @@ fun ApprovedDiscoverScreen(
         }
         item { ModQueueActivity(onOpenQueue) }
         // Fast source-ID entry is independent of catalogue sorting and loaded pages.
-        item {
+        if (workspaceTab != WorkspaceTab.SAVED) item {
             OutlinedButton(onClick = { idLookupOpen = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("cbnx01.mods.open-by-id"),
                 shape = RoundedCornerShape(12.dp)) { Text("Open by Nexus ID") }
         }
-        if (workspaceTab != WorkspaceTab.SAVED) item {
+        if (workspaceTab == WorkspaceTab.SAVED) item {
+            OutlinedTextField(savedQuery, { savedQuery = it.take(120) }, singleLine = true,
+                label = { Text("Search saved mods") }, modifier = Modifier.fillMaxWidth().testTag("cbwork05.saved.search"))
+            TextButton(onClick = { savedByName = !savedByName }) { Text(if (savedByName) "Sort: Name" else "Sort: Recently saved") }
+        }
+        if (workspaceTab == WorkspaceTab.CATEGORIES) item {
+            Button(onClick = {
+                directoryOpen = true
+                if (browse.directory.isEmpty()) browseViewModel.loadCategoryDirectory()
+            }, enabled = browse.hasApiKey, modifier = Modifier.fillMaxWidth().testTag("cbwork05.categories.directory")) {
+                Text(browse.filters.categoryName.ifBlank { "Choose Nexus category" })
+            }
+            TextButton(onClick = {
+                draftCategory = browse.filters.categoryName
+                draftIncludeTag = browse.filters.includeTag
+                draftExcludeTag = browse.filters.excludeTag
+                draftDays = browse.filters.updatedWithinDays
+                draftDownloads = browse.filters.minDownloads
+                draftEndorsements = browse.filters.minEndorsements
+                draftSort = browse.filters.sort.name
+                filterOpen = true
+            }) { Text("Refine category results or enter exact name") }
+        }
+        if (workspaceTab == null || workspaceTab == WorkspaceTab.SEARCH) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -400,7 +463,7 @@ fun ApprovedDiscoverScreen(
                     onValueChange = { browseViewModel.search(it) },
                     enabled = browse.hasApiKey,
                     modifier = Modifier.weight(1f).testTag("cinderbox.mods.search"),
-                    placeholder = { Text("Search mods or authors…") },
+                    placeholder = { Text("Search mod names…") },
                     singleLine = true,
                     isError = browse.searchNeedsMoreCharacters,
                     supportingText = if (browse.searchNeedsMoreCharacters) {
@@ -423,7 +486,23 @@ fun ApprovedDiscoverScreen(
                 }
             }
         }
-        if (workspaceTab != WorkspaceTab.SAVED) item {
+        if (workspaceTab == WorkspaceTab.EXPLORE) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = onOpenSearch, modifier = Modifier.weight(1f)) { Text("Search mods") }
+                OutlinedButton(onClick = {
+                    val f = browse.filters
+                    draftCategory = f.categoryName
+                    draftIncludeTag = f.includeTag
+                    draftExcludeTag = f.excludeTag
+                    draftDays = f.updatedWithinDays
+                    draftDownloads = f.minDownloads
+                    draftEndorsements = f.minEndorsements
+                    draftSort = f.sort.name
+                    filterOpen = true
+                }, modifier = Modifier.weight(1f).testTag("cbwork05.explore.refine")) { Text("Refine Explore") }
+            }
+        }
+        if (workspaceTab == null || workspaceTab == WorkspaceTab.EXPLORE) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(BrowseCategory.TRENDING to "Trending",
                     BrowseCategory.LATEST to "New",
@@ -438,17 +517,20 @@ fun ApprovedDiscoverScreen(
                 }
             }
         }
-        item {
-            ModsPanel("Made for your farm",
-                "Explore visual packs, expansions and utilities. Compatibility requires evidence from the source.") {
-                Text("Expansions  ·  Quality of life  ·  Visuals", color = Dark.Forest,
-                    style = MaterialTheme.typography.labelMedium)
+        if (workspaceTab != WorkspaceTab.SAVED) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = browseViewModel::refreshInstalledSourceIds) {
+                    Text(if (browse.installedStatusKnown) "Refresh installed status" else "Check installed status")
+                }
+                TextButton(onClick = browseViewModel::retry, enabled = browse.hasApiKey && !browse.isLoading &&
+                    (workspaceTab != WorkspaceTab.SEARCH || browse.searchQuery.isNotBlank()) &&
+                    (workspaceTab != WorkspaceTab.CATEGORIES || browse.filters.categoryName.isNotBlank())) { Text("Refresh results") }
             }
         }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Browse mods", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                Text(if (workspaceTab == WorkspaceTab.SAVED) "Saved mods" else "Browse mods", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val resultsLabel = if (filter != DiscoverFilter.ALL) "${visibleBrowse.size} local"
                         else if (browse.totalResults > 0) "${visibleBrowse.size}/${browse.totalResults} matches"
@@ -499,12 +581,18 @@ fun ApprovedDiscoverScreen(
             }
         } else if (browse.searchNeedsMoreCharacters && filter != DiscoverFilter.SAVED) {
             item { ModsPanel("Keep typing", "Nexus search needs a longer query.") }
-        } else if (filter == DiscoverFilter.INSTALLED && (browse.installedStatusUnavailable || browse.installedSourceIds.isEmpty())) {
+        } else if (workspaceTab == WorkspaceTab.SEARCH && browse.searchQuery.isBlank() && filter != DiscoverFilter.SAVED) {
+            item { ModsPanel("Search Nexus Mods", "Enter a mod name to search the catalog.") }
+        } else if (workspaceTab == WorkspaceTab.CATEGORIES && browse.filters.categoryName.isBlank() && filter != DiscoverFilter.SAVED) {
+            item { ModsPanel("Choose a category", "Load the Nexus category directory or enter an exact category name.") }
+        } else if (filter == DiscoverFilter.INSTALLED && !browse.installedStatusKnown) {
             item { ModsPanel("Installed status unavailable", "Refresh local installed status to match downloaded mods with these listings.") {
                 TextButton(onClick = browseViewModel::refreshInstalledSourceIds) { Text("Refresh installed status") }
             } }
         } else if (visibleBrowse.isEmpty()) {
-            item { ModsPanel("No matching mods", "Try another filter, search, or category. No installed mods were changed.") }
+            item { ModsPanel(if (filter == DiscoverFilter.SAVED) "No saved mods match" else "No matching mods",
+                if (filter == DiscoverFilter.SAVED) "Save mods in Explore or Search, or change your local search."
+                else "Try another filter, search, or category.") }
         } else {
             val rows = if (gridMode) visibleBrowse.chunked(2) else visibleBrowse.map { listOf(it) }
             items(rows.size) { rowIndex ->
@@ -514,11 +602,11 @@ fun ApprovedDiscoverScreen(
                         RemoteModCard(mod = mod, saved = id in savedIds,
                             isInstalled = id in browse.installedSourceIds,
                             compact = !gridMode,
-                            offlineMetadataOnly = filter == DiscoverFilter.SAVED && !browse.hasApiKey,
+                            offlineMetadataOnly = filter == DiscoverFilter.SAVED,
                             modifier = Modifier.weight(1f),
                             onBookmark = { bookmarkToggle(mod) },
                             onOpen = {
-                                if (filter == DiscoverFilter.SAVED && !browse.hasApiKey)
+                                if (filter == DiscoverFilter.SAVED)
                                     offlineSavedId = id
                                 else onOpenRemoteMod(mod.modId, mod.sourceId)
                             })
@@ -545,7 +633,7 @@ fun ApprovedDiscoverScreen(
                 }
             }
         }
-        item {
+        if (workspaceTab != WorkspaceTab.SAVED) item {
             TextButton(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()) {
                 Text("Browse mod catalog")
             }
