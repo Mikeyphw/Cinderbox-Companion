@@ -12,6 +12,11 @@ import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
+import com.sdvsync.mods.ProfileWorkspacePolicy
+import com.sdvsync.mods.ProfileInstallPreference
+import com.sdvsync.mods.LocalModSearch
+import com.sdvsync.mods.LocalSearchField
+import kotlinx.coroutines.sync.withLock
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
 import com.sdvsync.mods.ConflictScan
@@ -93,7 +98,7 @@ data class ModHealthState(
 )
 
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
-enum class ModFilter { ALL, ENABLED, DISABLED, HAS_UPDATE }
+enum class ModFilter { ALL, ENABLED, DISABLED, HAS_UPDATE, HAS_CONFIG }
 
 data class ModManagerState(
     val installedMods: List<InstalledMod> = emptyList(),
@@ -133,6 +138,8 @@ data class ModManagerState(
     val sortOrder: ModSortOrder = ModSortOrder.NAME,
     val filter: ModFilter = ModFilter.ALL,
     val searchQuery: String = "",
+    val searchFields: Set<LocalSearchField> = setOf(LocalSearchField.NAME),
+    val updatableOnly: Boolean = false,
     val displayedMods: List<InstalledMod> = emptyList(),
     val groupMode: ModGroupMode = ModGroupMode.ALL,
     val selectionMode: Boolean = false,
@@ -143,7 +150,10 @@ data class ModManagerState(
     val isCheckingGameStatus: Boolean = false,
     val gameStatusForBulk: GameSessionObservation? = null,
     val profiles: List<ModProfile> = emptyList(),
-    val activeProfileName: String? = null,
+    val activeProfileName: String? = "Default",
+    val activeProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
+    val profileRecoveryPending: Boolean = false,
+    val autoEnableNewMods: Boolean = true,
     val isApplyingProfile: Boolean = false,
     val compatibilityIssues: List<ModCompatibilityIssue> = emptyList(),
     val profileMessage: String? = null,
@@ -170,7 +180,8 @@ data class AdvancedLoadoutState(
     val undo: ProfileSwitchReceipt?,
     val undoError: String?,
     val backups: List<ProfileConfigBackup>,
-    val backupError: String?
+    val backupError: String?,
+    val inventoryError: String? = null
 )
 
 data class PortableProfileReview(
@@ -182,6 +193,8 @@ data class PortableProfileReview(
     val nameTaken: Boolean
 )
 
+data class WorkspaceProfileReview(val source: ModProfile, val plan: LoadoutPlan, val activeId: String, val retainedMissingIds: Set<String> = emptySet())
+
 class ModManagerViewModel(
     private val context: Context,
     private val fileManager: ModFileManager,
@@ -191,6 +204,7 @@ class ModManagerViewModel(
 
     companion object {
         private const val TAG = "ModManagerVM"
+        private val workspaceProfileLock = kotlinx.coroutines.sync.Mutex()
     }
 
     private val pending = ModReviewQueue(context.filesDir)
@@ -204,10 +218,21 @@ class ModManagerViewModel(
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val _state = MutableStateFlow(ModManagerState())
+    private val _state = MutableStateFlow(ModManagerState(autoEnableNewMods = ProfileInstallPreference.autoEnable(context)))
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            try {
+                dataStore.ensureDefaultProfile()
+                dataStore.profileSelection.collect { selected ->
+                    val active = selected.profiles.single { it.id == selected.activeId }
+                    _state.update { it.copy(profiles = selected.profiles, activeProfileId = active.id,
+                        activeProfileName = active.name, profileRecoveryPending = selected.pending) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { _state.update { it.copy(profileMessage = "Profiles unreadable: ${e.message}") } }
+        }
         viewModelScope.launch {
             InstallationLayoutEvents.changed.collect { installationId ->
                 if (installationId != fileManager.installation.id) return@collect
@@ -913,6 +938,8 @@ class ModManagerViewModel(
                             // The installation is already committed. A metadata write failure
                             // must not falsely report an installation failure or retry the ZIP.
                             var metadataSaved = true
+                            try { dataStore.recordInstalledProfileMods(installedResult.mods) }
+                            catch (e: Exception) { metadataSaved = false; AppLogger.e(TAG, "Profile membership update failed", e) }
                             if (reviewReceipt.source != "local") {
                                 try {
                                     installedResult.mods.forEach { mod ->
@@ -1044,6 +1071,16 @@ class ModManagerViewModel(
 
     fun setSortOrder(order: ModSortOrder) {
         _state.update { it.copy(sortOrder = order, selectedModIds = emptySet(), bulkPreview = null) }
+        updateDisplayedMods()
+    }
+
+    fun setSearchFields(fields: Set<LocalSearchField>) {
+        _state.update { it.copy(searchFields = fields, selectedModIds = emptySet(), bulkPreview = null) }
+        updateDisplayedMods()
+    }
+
+    fun setUpdatableOnly(enabled: Boolean) {
+        _state.update { it.copy(updatableOnly = enabled, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
@@ -1268,14 +1305,15 @@ class ModManagerViewModel(
 
     suspend fun readAdvancedLoadouts(): AdvancedLoadoutState = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val profiles = dataStore.getProfiles()
-        val inventory = fileManager.observeProfileInventory()
+        val inventory = runCatching { fileManager.observeProfileInventory() }
         val saves = runCatching { localLoadoutSaves() }
         val receipt = runCatching { fileManager.previousLoadout() }
         val backups = runCatching { fileManager.profileConfigBackups() }
-        AdvancedLoadoutState(profiles, inventory, saves.getOrDefault(emptyList()),
-            dataStore.saveProfileBindings(), saves.exceptionOrNull()?.message,
+        AdvancedLoadoutState(profiles, inventory.getOrElse { _state.value.installedMods }, saves.getOrDefault(emptyList()),
+            runCatching { dataStore.saveProfileBindings() }.getOrDefault(emptyMap()), saves.exceptionOrNull()?.message,
             receipt.getOrNull(), receipt.exceptionOrNull()?.let { "Switch witness unreadable" },
-            backups.getOrDefault(emptyList()), backups.exceptionOrNull()?.let { "Private config backups unreadable" })
+            backups.getOrDefault(emptyList()), backups.exceptionOrNull()?.let { "Private config backups unreadable" },
+            inventory.exceptionOrNull()?.message)
     }
 
     suspend fun createCurrentAdvancedLoadout(name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -1366,7 +1404,7 @@ class ModManagerViewModel(
                 }
                 val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
                     else fileManager.installation.observeGameSession(context)
-                val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
+                val result = if (undo == null) applyWorkspaceProfile(WorkspaceProfileReview(plan.source, plan, dataStore.ensureDefaultProfile().activeId), stopped)
                 else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
                 loadInstalledMods()
                 result
@@ -1393,15 +1431,94 @@ class ModManagerViewModel(
     private fun loadProfiles() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val profiles = dataStore.getProfiles()
-                _state.update {
-                    it.copy(profiles = profiles, activeProfileName = detectActiveProfile(profiles))
+                workspaceProfileLock.withLock {
+                    val displayed = _state.value
+                    val initialIds = if (!displayed.isLoading && displayed.error == null)
+                        ProfileWorkspacePolicy.enabled(displayed.installedMods).takeIf { ids ->
+                            ids.all(AdvancedLoadoutPolicy::validId)
+                        } else null
+                    val selected = dataStore.ensureDefaultProfile(initialIds)
+                    if (selected.pending) {
+                        val current = fileManager.observeProfileInventory()
+                        dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(current))
+                    }
                 }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "M25 profile decode refused", e)
-                _state.update { it.copy(profileMessage = "Profiles unreadable; original stored data was kept") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                AppLogger.e(TAG, "Profile refresh refused", e)
+                _state.update { it.copy(profileMessage = "Profile refresh: ${e.message ?: "review storage"}") }
             }
         }
+    }
+
+    suspend fun previewWorkspaceProfile(profile: ModProfile): WorkspaceProfileReview = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val state = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(fileManager.observeProfileInventory()))
+        check(state.seeded) { "Default profile could not be initialized from this inventory" }
+        check(!state.pending)
+        check(state.profiles.singleOrNull { it.id == profile.id } == profile) { "Profile changed; retry" }
+        WorkspaceProfileReview(profile, fileManager.previewLoadout(profile, false, false), state.activeId)
+    }
+
+    suspend fun previewWorkspaceMembership(ids: Set<String>, enable: Boolean): WorkspaceProfileReview =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val observed = fileManager.observeProfileInventory()
+            val state = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(observed))
+            check(state.seeded) { "Default profile could not be initialized from this inventory" }
+            check(!state.pending)
+            val source = state.profiles.single { it.id == state.activeId }
+            val target = ProfileWorkspacePolicy.membership(source, observed, ids, enable)
+            val plan = fileManager.previewLoadout(target, false, false)
+            check(plan.preview.fingerprint == ModCompatibility.fingerprint(observed)) { "Inventory changed; retry" }
+            WorkspaceProfileReview(source, plan, state.activeId, AdvancedLoadoutPolicy.ids(source) - observed.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet())
+        }
+
+    suspend fun applyWorkspaceProfile(review: WorkspaceProfileReview, stopped: Boolean): Int =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            workspaceProfileLock.withLock {
+                val selection = dataStore.ensureDefaultProfile()
+                check(!selection.pending && selection.activeId == review.activeId)
+                check(selection.profiles.singleOrNull { it.id == review.source.id } == review.source)
+                val plan = review.plan
+                check(plan.canSwitch)
+                val current = fileManager.observeProfileInventory()
+                val before = ModCompatibility.fingerprint(current)
+                check(before == plan.preview.fingerprint)
+                val after = AdvancedLoadoutPolicy.afterFingerprint(current, plan.preview)
+                val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                    else fileManager.installation.observeGameSession(context)
+                check(com.sdvsync.mods.ModOrganization.permitsReviewedWrite(stopped, observation))
+                val target = review.source.copy(enabledModIds = plan.target.enabledModIds + review.retainedMissingIds, modifiedAt = System.currentTimeMillis())
+                dataStore.beginWorkspaceProfileTransition(review.source, target, before, after)
+                try {
+                    val count = fileManager.switchReviewedLoadout(plan, stopped, observation)
+                    val actual = ModCompatibility.fingerprint(fileManager.observeProfileInventory())
+                    check(actual == after) { "Profile postimage changed; inspect recovery" }
+                    dataStore.reconcileWorkspaceProfileTransition(actual)
+                    loadInstalledMods()
+                    count
+                } catch (failure: Exception) {
+                    runCatching { dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(fileManager.observeProfileInventory())) }
+                    throw failure
+                }
+            }
+        }
+
+    suspend fun createWorkspaceProfile(name: String, copyFrom: ModProfile? = null): ModProfile =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val profile = ModProfile(PortableProfileCodec.checkedName(name), copyFrom?.enabledModIds.orEmpty())
+            if (copyFrom == null) dataStore.saveProfile(profile)
+            else dataStore.duplicateProfile(copyFrom, profile)
+            profile
+        }
+
+    suspend fun renameWorkspaceProfile(profile: ModProfile, title: String) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { dataStore.renameWorkspaceProfile(profile, title) }
+
+    suspend fun setAutoEnableNewMods(enabled: Boolean) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        ProfileInstallPreference.setAutoEnable(context, enabled)
+        _state.update { it.copy(autoEnableNewMods = enabled) }
+        // Existing archive approvals remain byte/path-bound; regenerate any open review.
+        if (_state.value.hasPendingReview) refreshSafetyState()
     }
 
     fun saveCurrentAsProfile(name: String) {
@@ -1550,20 +1667,6 @@ class ModManagerViewModel(
         _state.update { it.copy(profileMessage = null) }
     }
 
-    private fun detectActiveProfile(profiles: List<ModProfile>): String? {
-        val currentEnabled = _state.value.installedMods
-            .filter { it.enabled }
-            .map { it.manifest.uniqueID }
-            .toSet()
-
-        val enabledCanonical = currentEnabled.map { it.lowercase(java.util.Locale.ROOT) }.toSet()
-        // Matching a loadout is informational, not proof that the user selected a profile.
-        return profiles.singleOrNull {
-            it.enabledModIds.map { id -> id.lowercase(java.util.Locale.ROOT) }.toSet() ==
-                enabledCanonical
-        }?.name
-    }
-
     private fun updateDisplayedMods() {
         _state.update { state ->
             var mods = state.installedMods
@@ -1573,19 +1676,13 @@ class ModManagerViewModel(
                 ModFilter.ALL -> mods
                 ModFilter.ENABLED -> mods.filter { it.enabled }
                 ModFilter.DISABLED -> mods.filter { !it.enabled }
-                ModFilter.HAS_UPDATE -> mods.filter { state.updates.containsKey(it.manifest.uniqueID) }
+                ModFilter.HAS_UPDATE -> mods.filter { mod -> state.updates.keys.any { it.equals(mod.manifest.uniqueID, true) } }
+                ModFilter.HAS_CONFIG -> mods.filter { it.hasConfig == true }
             }
 
-            // Search
-            if (state.searchQuery.isNotBlank()) {
-                val query = state.searchQuery.lowercase()
-                mods = mods.filter {
-                    it.manifest.name.lowercase().contains(query) ||
-                        it.manifest.author.lowercase().contains(query) ||
-                        it.manifest.uniqueID.lowercase().contains(query) ||
-                        it.folderName.lowercase().contains(query)
-                }
-            }
+            // Independent column selection and update filter, matching Stardrop's OR search.
+            if (state.updatableOnly) mods = mods.filter { mod -> state.updates.keys.any { it.equals(mod.manifest.uniqueID, true) } }
+            mods = mods.filter { LocalModSearch.matches(it, state.searchQuery, state.searchFields, state.installedMods) }
 
             // M25-03 R1 group/filter remains read-only and deterministic.
             val attention = state.updates.keys.map(ModSelectionPolicy::normalized).toSet()

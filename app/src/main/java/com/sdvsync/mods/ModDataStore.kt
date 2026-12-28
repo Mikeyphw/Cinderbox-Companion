@@ -2,6 +2,7 @@ package com.sdvsync.mods
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -37,6 +38,9 @@ class ModDataStore(private val context: Context) {
         private val IGNORED_UPDATE_VERSIONS_KEY = stringPreferencesKey("ignored_update_versions")
         private val MOD_METADATA_KEY = stringPreferencesKey("mod_metadata")
         private val PROFILES_KEY = stringPreferencesKey("mod_profiles")
+        private val ACTIVE_PROFILE_KEY = stringPreferencesKey("active_mod_profile_v1")
+        private val DEFAULT_SEEDED_KEY = stringPreferencesKey("default_profile_seeded_v1")
+        private val PROFILE_INTENT_KEY = stringPreferencesKey("profile_transition_v1")
         private val SAVE_PROFILE_KEY = stringPreferencesKey("cbmod14_save_profiles_v1")
         private val NEX_R1_FILTERS_KEY = stringPreferencesKey("nex_r1_catalog_filters")
         private val SAVE_MOD_ASSOCIATIONS_KEY = stringPreferencesKey("save_mod_associations")
@@ -212,10 +216,113 @@ class ModDataStore(private val context: Context) {
         .first()
 
     // ── M25-01 versioned, fail-closed mod profiles ──────────────────
-    suspend fun getProfiles(): List<ModProfile> = context.modDataStore.data
-        .map { prefs ->
-            prefs[PROFILES_KEY]?.let { PortableProfileCodec.decodeStored(it) } ?: emptyList()
-        }.first()
+    data class ProfileSelection(val profiles: List<ModProfile>, val activeId: String, val pending: Boolean, val seeded: Boolean)
+
+    private fun decodedProfiles(prefs: Preferences): List<ModProfile> =
+        prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
+
+    private fun selection(prefs: Preferences): ProfileSelection {
+        val profiles = decodedProfiles(prefs)
+        val default = profiles.firstOrNull { ProfileWorkspacePolicy.isDefault(it) }
+            ?: ProfileWorkspacePolicy.defaultProfile()
+        val all = listOf(default) + profiles.filter { it.id != default.id }
+        val active = all.singleOrNull { it.id == prefs[ACTIVE_PROFILE_KEY] } ?: default
+        return ProfileSelection(all, active.id, prefs[PROFILE_INTENT_KEY] != null, prefs[DEFAULT_SEEDED_KEY] == "yes")
+    }
+
+    val profileSelection = context.modDataStore.data.map(::selection)
+
+    /** Bootstrap without touching the Mods tree. Seed once from a readable inventory, never from a failed scan. */
+    suspend fun ensureDefaultProfile(enabled: Set<String>? = null): ProfileSelection {
+        val prefs = context.modDataStore.edit { values ->
+            val old = decodedProfiles(values)
+            val existing = old.firstOrNull { ProfileWorkspacePolicy.isDefault(it) }
+            var default = existing ?: ProfileWorkspacePolicy.defaultProfile()
+            if (existing != null && values[DEFAULT_SEEDED_KEY] == null) {
+                values[DEFAULT_SEEDED_KEY] = "yes" // preserve preexisting user Default
+            }
+            if (enabled != null && values[DEFAULT_SEEDED_KEY] != "yes" && enabled.size <= PortableProfileCodec.MAX_MODS && enabled.all(AdvancedLoadoutPolicy::validId)) {
+                default = default.copy(enabledModIds = enabled)
+                values[DEFAULT_SEEDED_KEY] = "yes"
+            }
+            // Persist a placeholder before storage is accessible, with a separate seed marker.
+            default = default.copy(name = "Default", isProtected = true)
+            if (existing == null || existing != default)
+                values[PROFILES_KEY] = PortableProfileCodec.encodeStored(listOf(default) + old.filter { it.id != default.id })
+            if (values[DEFAULT_SEEDED_KEY] == null) values[DEFAULT_SEEDED_KEY] = "pending"
+            if (values[ACTIVE_PROFILE_KEY] == null) values[ACTIVE_PROFILE_KEY] = default.id
+        }
+        return selection(prefs)
+    }
+
+    suspend fun getProfiles(): List<ModProfile> = ensureDefaultProfile().profiles
+
+    suspend fun renameWorkspaceProfile(source: ModProfile, title: String) {
+        val name = PortableProfileCodec.checkedName(title)
+        context.modDataStore.edit { prefs ->
+            check(prefs[PROFILE_INTENT_KEY] == null)
+            val profiles = decodedProfiles(prefs)
+            require(profiles.singleOrNull { it.id == source.id } == source)
+            require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source) && !name.equals("Default", true))
+            require(profiles.none { it.id != source.id && it.name.equals(name, true) })
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles.map {
+                if (it.id == source.id) it.copy(name = name, modifiedAt = System.currentTimeMillis()) else it
+            })
+        }
+    }
+
+    /** Persist intent before the folder transaction; selection advances only after verified postimage. */
+    suspend fun beginWorkspaceProfileTransition(source: ModProfile, target: ModProfile, before: String, after: String) {
+        context.modDataStore.edit { prefs ->
+            check(prefs[PROFILE_INTENT_KEY] == null) { "Resolve interrupted profile selection first" }
+            require(decodedProfiles(prefs).singleOrNull { it.id == source.id } == source) { "Profile changed; review again" }
+            require(target.id == source.id && target.name == source.name && target.isProtected == source.isProtected)
+            val encoded = PortableProfileCodec.encodeStored(listOf(target))
+            require(listOf(before, after).all { it.matches(Regex("[0-9a-f]{64}")) })
+            prefs[PROFILE_INTENT_KEY] = JSONObject().put("source", PortableProfileCodec.encodeStored(listOf(source)))
+                .put("target", encoded).put("before", before).put("after", after).toString()
+        }
+    }
+
+    /** Called only with fresh strict inventory after provider-bound filesystem recovery. */
+    suspend fun reconcileWorkspaceProfileTransition(fingerprint: String) {
+        context.modDataStore.edit { prefs ->
+            val raw = prefs[PROFILE_INTENT_KEY] ?: return@edit
+            val pending = JSONObject(raw)
+            val source = PortableProfileCodec.decodeStored(pending.getString("source")).single()
+            val target = PortableProfileCodec.decodeStored(pending.getString("target")).single()
+            val profiles = decodedProfiles(prefs)
+            check(profiles.singleOrNull { it.id == source.id } == source) { "Pending profile changed; inspect recovery" }
+            when (fingerprint) {
+                pending.getString("after") -> {
+                    prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles.map { if (it.id == target.id) target else it })
+                    prefs[ACTIVE_PROFILE_KEY] = target.id
+                    prefs[DEFAULT_SEEDED_KEY] = "yes"
+                }
+                pending.getString("before") -> Unit // files were rolled back; retain previous active profile
+                else -> error("Profile transition inventory changed; inspect recovery")
+            }
+            prefs.remove(PROFILE_INTENT_KEY)
+        }
+    }
+
+    /** New installations are already filesystem-verified. Persist their observed membership only. */
+    suspend fun recordInstalledProfileMods(mods: List<com.sdvsync.mods.models.InstalledMod>) {
+        ensureDefaultProfile()
+        context.modDataStore.edit { prefs ->
+            check(prefs[PROFILE_INTENT_KEY] == null) { "Pending profile transition" }
+            val state = selection(prefs)
+            val profile = state.profiles.single { it.id == state.activeId }
+            val ids = profile.enabledModIds.toMutableSet()
+            mods.forEach { mod ->
+                val id = PortableProfileCodec.canonicalId(mod.manifest.uniqueID)
+                if (mod.enabled) ids.add(id) else ids.remove(id)
+            }
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(decodedProfiles(prefs).map {
+                if (it.id == profile.id) it.copy(enabledModIds = ids, modifiedAt = System.currentTimeMillis()) else it
+            })
+        }
+    }
 
     /** Entire read/modify/write is one DataStore edit. Invalid old data is never erased. */
     suspend fun saveProfile(profile: ModProfile) {
@@ -223,7 +330,9 @@ class ModDataStore(private val context: Context) {
             val profiles = prefs[PROFILES_KEY]?.let {
                 PortableProfileCodec.decodeStored(it)
             }?.toMutableList() ?: mutableListOf()
+            check(prefs[PROFILE_INTENT_KEY] == null) { "Pending profile transition" }
             val name = PortableProfileCodec.checkedName(profile.name)
+            require(!name.equals("Default", true) || profiles.any { it.id == profile.id && ProfileWorkspacePolicy.isDefault(it) })
             require(profiles.none { it.id != profile.id && it.name.equals(name, ignoreCase = true) }) {
                 "Another profile already has this name"
             }
@@ -247,7 +356,8 @@ class ModDataStore(private val context: Context) {
             } ?: emptyList()
             val selected = profiles.firstOrNull { it.name.equals(name, ignoreCase = true) }
                 ?: return@edit
-            require(!selected.isProtected) { "Protected profile cannot be deleted" }
+            require(!selected.isProtected && !ProfileWorkspacePolicy.isDefault(selected) && selected.id != prefs[ACTIVE_PROFILE_KEY]) { "Switch away from the active profile before deleting it" }
+            check(prefs[PROFILE_INTENT_KEY] == null)
             prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(
                 profiles.filter { it.id != selected.id }
             )
@@ -259,7 +369,9 @@ class ModDataStore(private val context: Context) {
         context.modDataStore.edit { prefs ->
             val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
             require(profiles.singleOrNull { it.id == source.id } == source) { "Profile changed; review again" }
-            require(!source.isProtected) { "Protected profile cannot be changed" }
+            require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source)) { "Protected profile cannot be changed" }
+            check(prefs[PROFILE_INTENT_KEY] == null)
+            if (replacement == null) require(source.id != prefs[ACTIVE_PROFILE_KEY]) { "Switch away before deleting the active profile" }
             if (replacement != null) {
                 require(replacement.id == source.id && replacement.name == source.name &&
                     replacement.enabledModIds == source.enabledModIds && !replacement.isProtected)
@@ -275,7 +387,8 @@ class ModDataStore(private val context: Context) {
         context.modDataStore.edit { prefs ->
             val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
             require(profiles.singleOrNull { it.id == source.id } == source) { "Source profile changed; review again" }
-            require(copy.id != source.id && !copy.isProtected && profiles.none { it.id == copy.id ||
+            check(prefs[PROFILE_INTENT_KEY] == null)
+            require(copy.id != source.id && !copy.isProtected && !copy.name.equals("Default", true) && profiles.none { it.id == copy.id ||
                 it.name.equals(copy.name, true) }) { "Choose a new profile name" }
             prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles + copy)
         }

@@ -85,7 +85,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
     }
     LaunchedEffect(model) {
         try { refresh() } catch (c: CancellationException) { throw c }
-        catch (_: Exception) { failed = true; message = "Profiles or local inventory unavailable; retry." }
+        catch (e: Exception) { failed = true; message = "Profile storage unavailable: ${e.message ?: "retry"}" }
         finally { busy = false }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -142,6 +142,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                             selected?.let { profile ->
                                 item {
                                     Text("${profile.enabledModIds.size} selected IDs · ${if (profile.isProtected) "Protected" else "Saved"}")
+                                    data?.inventoryError?.let { Text("Mod changes unavailable: $it", color = MaterialTheme.colorScheme.error) }
                                     TextButton(enabled = !busy, onClick = {
                                         nameRequest = LoadoutNameRequest("Duplicate profile", "${profile.name.take(70)} copy",
                                             "The original and its save links remain unchanged.") { model.copyAdvancedLoadout(profile, profile, it) }
@@ -165,7 +166,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                         Text("Include installed required providers", modifier = Modifier.padding(top = 12.dp)) }
                                     Row { Checkbox(checked = omitMissing, onCheckedChange = { omitMissing = it }, enabled = !busy)
                                         Text("Explicitly omit missing root IDs from proposed copy", modifier = Modifier.padding(top = 12.dp)) }
-                                    Button(enabled = !busy, onClick = {
+                                    Button(enabled = !busy && data?.inventoryError == null, onClick = {
                                         run {
                                             val plan = model.previewAdvancedLoadout(profile, includeRequired, omitMissing)
                                             pendingPlan = plan to null
@@ -367,7 +368,7 @@ private fun ProfilePicker(label: String, profiles: List<ModProfile>, selected: S
 
 @Composable
 internal fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -> Unit, onCopy: (() -> Unit)?,
-                                onApply: (Boolean) -> Unit) {
+                                onApply: (Boolean) -> Unit, allowNoChanges: Boolean = false) {
     var stopped by remember(plan) { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.85f), shape = MaterialTheme.shapes.large) {
@@ -392,7 +393,7 @@ internal fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -
                 if (!undo && onCopy != null) TextButton(onClick = onCopy) { Text("Save proposed IDs as new profile") }
                 if (!plan.canSwitch) Text("Resolve blockers before switching.", color = MaterialTheme.colorScheme.error)
                 Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
-                Button(enabled = plan.canSwitch && stopped && plan.filesystemWitness != null && plan.preview.steps.isNotEmpty(), onClick = { onApply(stopped) },
+                Button(enabled = plan.canSwitch && stopped && (plan.filesystemWitness != null && plan.preview.steps.isNotEmpty() || allowNoChanges && plan.preview.steps.isEmpty() && plan.provider != null), onClick = { onApply(stopped) },
                     modifier = Modifier.fillMaxWidth().testTag("cbmod14.confirm-switch")) { Text(if (undo) "Undo reviewed switch" else "Apply reviewed switch") }
                 TextButton(onClick = onClose) { Text("Cancel") }
             }

@@ -204,7 +204,7 @@ class ModFileManager(
             val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
             require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
             val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
-            val relative = matches.singleOrNull()?.folderName ?: newName
+            val relative = matches.singleOrNull()?.folderName ?: if (ProfileInstallPreference.autoEnable(context)) newName else ModTreePaths.toggle(newName, false)
             val observation = remote?.inspect(relative)
             val target = if (remote == null) safeFolder(relative) else File(modsDir, relative)
             val exists = observation?.exists ?: target.exists()
@@ -301,12 +301,13 @@ class ModFileManager(
     private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?)
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
-    private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null): ReviewInventory {
+    private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false): ReviewInventory {
         val mods = mutableListOf<InstalledMod>()
         val problems = mutableListOf<String>()
+        val invalidIds = mutableSetOf<String>()
         val rows = remote?.reviewManifests() ?: ModTreePaths.reviewManifests(modsDir).map { candidate ->
             ArchiveWire.ManifestRow(candidate.file.relativeTo(modsDir).invariantSeparatorsPath,
-                candidate.validLayout, candidate.file.readText())
+                candidate.validLayout, candidate.file.readText(), ModConfigBytes.present(candidate.file.parentFile!!))
         }
         for (candidate in rows) {
             val relative = candidate.path
@@ -317,6 +318,7 @@ class ModFileManager(
                 require(identity == null || identity.lowercase(Locale.ROOT) !in incomingIds) {
                     "Incoming mod identity conflicts with an invalid or misplaced installed manifest: $relative"
                 }
+                identity?.lowercase(Locale.ROOT)?.let(invalidIds::add)
                 problems += relative
                 continue
             }
@@ -325,7 +327,10 @@ class ModFileManager(
             val folder = File(modsDir, path)
             mods += InstalledMod(manifest = manifest, folderName = path, folderPath = folder.absolutePath,
                 enabled = !ModTreePaths.disabled(path) && !folder.name.endsWith(DISABLED_SUFFIX),
-                installedAt = if (remote == null) File(modsDir, relative).lastModified() else 0L, fileSize = 0L)
+                installedAt = if (remote == null) File(modsDir, relative).lastModified() else 0L, fileSize = 0L, hasConfig = candidate.hasConfig)
+        }
+        if (rejectInvalidKnownIdentity) require(mods.none { it.manifest.uniqueID.lowercase(Locale.ROOT) in invalidIds }) {
+            "An invalid manifest conflicts with an installed mod identity. Check Mod health."
         }
         val warning = problems.takeIf { it.isNotEmpty() }?.let {
             "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
@@ -347,7 +352,7 @@ class ModFileManager(
         val enabled = !ModTreePaths.disabled(relative) && !folder.name.endsWith(DISABLED_SUFFIX)
         return InstalledMod(manifest = manifest, folderName = relative, folderPath = folder.absolutePath,
             enabled = enabled, installedAt = manifestFile.lastModified(),
-            fileSize = if (withSize) folder.walk().filter { it.isFile }.sumOf { it.length() } else 0L)
+            fileSize = if (withSize) folder.walk().filter { it.isFile }.sumOf { it.length() } else 0L, hasConfig = ModConfigBytes.present(folder))
     }
 
     private val profileSwitches get() = ProfileSwitchStore(context.noBackupFilesDir, modsDir)
@@ -370,8 +375,8 @@ class ModFileManager(
     }.getOrDefault(false)
 
     private fun profileInventory(provider: String): List<InstalledMod> {
-        val (_, backend) = profileFolderEngine(provider)
-        return (backend?.inventory()?.installed ?: scanBulkInventoryNoMigrations()).also(ModOrganization::validateInventory)
+        return scanInventoryForReview(emptySet(), archiveBackend(provider) as? PrivilegedArchiveBackend,
+            rejectInvalidKnownIdentity = true).mods.also(ModOrganization::validateInventory)
     }
 
     @Synchronized fun observeProfileInventory(): List<InstalledMod> {

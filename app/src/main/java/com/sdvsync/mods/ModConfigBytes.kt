@@ -12,6 +12,15 @@ import java.security.MessageDigest
 internal object ModConfigBytes {
     const val MAX = 1_048_576
     fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    /** Metadata only; inaccessible, ambiguous and unsafe entries are unknown, not absent. */
+    fun present(folder: File): Boolean? = runCatching {
+        val file = File(folder, "config.json")
+        when {
+            Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) -> true
+            Files.notExists(file.toPath(), NOFOLLOW_LINKS) -> false
+            else -> null
+        }
+    }.getOrNull()
     fun read(folder: File): ByteArray? {
         require(PlatformStoragePaths.inspect(folder).safe && Files.isDirectory(folder.toPath(), NOFOLLOW_LINKS))
         val candidates = requireNotNull(folder.listFiles()).filter { it.name.equals("config.json", true) }

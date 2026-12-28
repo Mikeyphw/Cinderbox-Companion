@@ -40,7 +40,7 @@ GROUP_TESTS = {
     'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py',
               'test_nex_r1_gate.py', 'test_nex_r4_gate.py'],
     'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py'],
-    'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py', 'test_cbfinal05_archive_backend.py', 'test_cbfinal05_privileged_transport.py', 'test_cbfinal05_removal.py', 'test_cbfinal067_profiles_recovery.py'],
+    'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py', 'test_cbfinal05_archive_backend.py', 'test_cbfinal05_privileged_transport.py', 'test_cbfinal05_removal.py', 'test_cbfinal067_profiles_recovery.py', 'test_cbfinal08_profile_workspace.py'],
     'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py'],
 }
 SENSITIVE_PATHS = ('.github/workflows/', 'scripts/ci/', 'scripts/devtool/ci_workflow_contract.py',

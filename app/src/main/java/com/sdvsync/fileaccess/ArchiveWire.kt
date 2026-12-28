@@ -30,7 +30,7 @@ internal object ArchiveWire {
         }
     }
     data class Node(val path: String, val directory: Boolean)
-    data class ManifestRow(val path: String, val valid: Boolean, val text: String)
+    data class ManifestRow(val path: String, val valid: Boolean, val text: String, val hasConfig: Boolean? = null)
     data class Target(val exists: Boolean, val nodes: List<Node>) {
         val files get() = nodes.filterNot { it.directory }.map { it.path }.toSet()
         fun validateMerge(source: File) {

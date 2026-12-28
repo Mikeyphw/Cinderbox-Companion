@@ -1,0 +1,127 @@
+package com.sdvsync.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.sdvsync.mods.models.ModProfile
+import com.sdvsync.ui.viewmodels.ModManagerViewModel
+import com.sdvsync.ui.viewmodels.WorkspaceProfileReview
+import kotlinx.coroutines.launch
+
+/** One persisted profile selector shared by all local workspace pages. */
+@Composable
+internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> Unit,
+    request: ProfileMembershipRequest? = null, onRequestConsumed: () -> Unit = {}, onBusyChanged: (Boolean) -> Unit = {}) {
+    val state by model.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var manage by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var review by remember { mutableStateOf<WorkspaceProfileReview?>(null) }
+    var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
+    var deleting by remember { mutableStateOf<ModProfile?>(null) }
+    fun act(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true; error = null
+        scope.launch {
+            try { action() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { error = e.message ?: "Profile operation refused" }
+            finally { busy = false }
+        }
+    }
+    LaunchedEffect(busy) { onBusyChanged(busy) }
+    LaunchedEffect(request) {
+        if (request != null) {
+            onRequestConsumed()
+            act { review = model.previewWorkspaceMembership(request.ids, request.enable) }
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.profileRecoveryPending,
+                    modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
+                    Text("Profile: ${state.activeProfileName ?: "Default"}")
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = "Switch profile")
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    state.profiles.forEach { profile ->
+                        DropdownMenuItem(text = { Text(profile.name + if (profile.id == state.activeProfileId) " (current)" else "") },
+                            onClick = { menu = false; act { review = model.previewWorkspaceProfile(profile) } })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Manage profiles") }, onClick = { menu = false; manage = true })
+                }
+            }
+            TextButton(onClick = { manage = true }, enabled = !busy, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Text("Manage") }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.profileRecoveryPending) Text("Interrupted profile selection. Refresh after recovering storage.", color = MaterialTheme.colorScheme.error)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+    if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
+        title = { Text("Manage profiles") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(state.profiles, key = { it.id }) { profile ->
+                        Text(profile.name + if (profile.id == state.activeProfileId) " · Current" else "",
+                            style = MaterialTheme.typography.titleSmall)
+                        Text("${profile.enabledModIds.size} enabled mods", style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(enabled = !busy, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Text("Copy") }
+                            TextButton(enabled = !busy && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Text("Rename") }
+                            TextButton(enabled = !busy && !profile.isProtected && profile.id != state.activeProfileId,
+                                onClick = { deleting = profile }) { Text("Delete") }
+                        }
+                    }
+                }
+                Row {
+                    TextButton(enabled = !busy, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
+                    TextButton(enabled = !busy, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(state.autoEnableNewMods, { value -> act { model.setAutoEnableNewMods(value) } }, enabled = !busy)
+                    Text("Automatically enable newly installed mods")
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        }, confirmButton = { TextButton(onClick = { manage = false }, enabled = !busy) { Text("Done") } })
+    edit?.let { action ->
+        var name by remember(action) { mutableStateOf(action.initial) }
+        AlertDialog(onDismissRequest = { edit = null }, title = { Text(action.title) },
+            text = { TextField(name, { name = it }, singleLine = true, label = { Text("Profile name") }) },
+            confirmButton = { TextButton(enabled = name.isNotBlank() && !busy, onClick = {
+                edit = null
+                act {
+                    if (action.rename) model.renameWorkspaceProfile(requireNotNull(action.profile), name)
+                    else model.createWorkspaceProfile(name, action.profile)
+                }
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancel") } })
+    }
+    deleting?.let { profile ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${profile.name}?") },
+            text = { Text("Installed mods are not deleted.") },
+            confirmButton = { TextButton(onClick = { deleting = null; act { model.deleteAdvancedLoadout(profile) } }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
+    }
+    review?.let { approved ->
+        LoadoutReviewDialog(approved.plan, false, onClose = { review = null }, onCopy = null,
+            onApply = { stopped -> review = null; act { model.applyWorkspaceProfile(approved, stopped) } },
+            allowNoChanges = true)
+    }
+}
+
+private data class ProfileNameAction(val title: String, val initial: String, val profile: ModProfile?, val rename: Boolean)
+internal data class ProfileMembershipRequest(val ids: Set<String>, val enable: Boolean)

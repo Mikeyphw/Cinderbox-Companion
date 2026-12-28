@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +24,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Switch
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -51,6 +58,8 @@ import com.sdvsync.ui.components.CinderboxBrandTopBar
 import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.mods.ModArchivePreview
+import com.sdvsync.mods.LocalSearchField
+import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModUpdateInsight
@@ -76,7 +85,8 @@ fun ApprovedModsScreen(
     onOpenOperationCenter: () -> Unit = {},
     workspaceTab: WorkspaceTab? = null,
     onOpenBackups: () -> Unit = onOpenAdvancedMods,
-    onFixAccess: () -> Unit = onOpenAdvancedMods
+    onFixAccess: () -> Unit = onOpenAdvancedMods,
+    onOpenNexusMod: (String) -> Unit = { onOpenDiscover() }
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
@@ -94,10 +104,9 @@ fun ApprovedModsScreen(
     var initialProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var advancedUpdates by rememberSaveable { mutableStateOf(false) }
     var initialUpdateId by rememberSaveable { mutableStateOf<String?>(null) }
-    if (advancedLoadouts && pane == ModsPane.PROFILES) {
+    if (advancedLoadouts) {
         AdvancedLoadoutsDialog(viewModel, { advancedLoadouts = false }, onOpenAdvancedMods,
-            embedded = workspaceTab != null, initialProfileId = initialProfileId)
-        if (workspaceTab != null) return
+            embedded = false, initialProfileId = initialProfileId)
     }
     if (advancedUpdates && pane == ModsPane.UPDATES) {
         AdvancedUpdatesDialog(viewModel, { advancedUpdates = false }, onOpenBackups,
@@ -111,6 +120,10 @@ fun ApprovedModsScreen(
     var showOrganization by rememberSaveable { mutableStateOf(false) }
     var organizationSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var groupMenuExpanded by remember { mutableStateOf(false) }
+    var actionMenu by remember { mutableStateOf(false) }
+    var filtersOpen by remember { mutableStateOf(false) }
+    var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
+    var profileBusy by remember { mutableStateOf(false) }
     val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             reviewOpen = true
@@ -147,7 +160,7 @@ fun ApprovedModsScreen(
     }
 
     val localScroll = rememberLazyListState()
-    val inventoryBusy = state.isLoading || state.isPreparingBulkPreview || state.isApplyingBulkSelection
+    val inventoryBusy = state.isLoading || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || state.profileRecoveryPending
     val installedMods = state.displayedMods
     val groupStart = remember(installedMods, state.groupMode) {
         if (state.groupMode == ModGroupMode.BY_AUTHOR)
@@ -159,9 +172,12 @@ fun ApprovedModsScreen(
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
-    LazyColumn(state = localScroll, modifier = Modifier.fillMaxSize().background(Dark.Background)
+    Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)) {
+    LocalProfileControls(viewModel, { initialProfileId = state.activeProfileId; advancedLoadouts = true },
+        request = membershipRequest, onRequestConsumed = { membershipRequest = null }, onBusyChanged = { profileBusy = it })
+    LazyColumn(state = localScroll, modifier = Modifier.weight(1f).fillMaxWidth().background(Dark.Background)
         .testTag("cinderbox.screen.mods"),
-        contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (workspaceTab == null)
             item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
         item {
@@ -174,33 +190,41 @@ fun ApprovedModsScreen(
         if (workspaceTab == null) item { ModQueueActivity(onOpenQueue) }
         when (pane) {
             ModsPane.INSTALLED -> {
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = onOpenAdvancedMods, modifier = Modifier.weight(1f)
-                            .testTag("cinderbox.mods.advanced")) { Text("Manage local mods") }
-                        TextButton(onClick = onOpenDiscover, modifier = Modifier.weight(1f)
-                            .testTag("cinderbox.mods.section.discover")) {
-                            Text("Discover", modifier = Modifier.testTag("cinderbox.mods.discover"))
-                        }
-                    }
-                }
                 if (state.error == null && !state.isLoading) item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = { importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
-                            enabled = !state.isImportingArchive && !state.isApplyingReview && !state.isPreparingReview &&
-                                !state.isApplyingBulkSelection,
-                            modifier = Modifier.weight(1f).testTag("cbwork04.library.import")) { Text("Import ZIP") }
-                        OutlinedButton(onClick = {
-                            organizationSelection = emptySet(); showOrganization = true
-                        }, enabled = !state.isApplyingBulkSelection && !state.isApplyingReview,
-                            modifier = Modifier.weight(1f).testTag("cbwork04.library.organize"), border = null) { Text("Organize") }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { reviewOpen = true; viewModel.openPendingReview() },
-                            enabled = !state.isImportingArchive && !state.isApplyingReview && !state.isApplyingBulkSelection,
-                            modifier = Modifier.weight(1f).testTag("cbwork04.library.review"), border = null) { Text("Review archive") }
-                        OutlinedButton(onClick = viewModel::loadInstalledMods, enabled = !inventoryBusy,
-                            modifier = Modifier.weight(1f), border = null) { Text("Refresh mods") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
+                            enabled = !inventoryBusy, singleLine = true, placeholder = { Text("Search installed mods") },
+                            modifier = Modifier.weight(1f).testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
+                        TextButton(onClick = { filtersOpen = true }, enabled = !inventoryBusy) { Text("Filters") }
+                        Box {
+                            TextButton(onClick = { actionMenu = true }) { Text("Actions") }
+                            DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
+                                DropdownMenuItem(text = { Text("Import ZIP") }, onClick = {
+                                    actionMenu = false; importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+                                }, enabled = !inventoryBusy && !state.isImportingArchive && !state.isApplyingReview && !state.isPreparingReview,
+                                    modifier = Modifier.testTag("cbwork04.library.import"))
+                                DropdownMenuItem(text = { Text("Review archive") }, onClick = { actionMenu = false; reviewOpen = true; viewModel.openPendingReview() },
+                                    enabled = !inventoryBusy && !state.isApplyingReview, modifier = Modifier.testTag("cbwork04.library.review"))
+                                DropdownMenuItem(text = { Text("Organize") }, onClick = { actionMenu = false; organizationSelection = emptySet(); showOrganization = true },
+                                    enabled = !inventoryBusy, modifier = Modifier.testTag("cbwork04.library.organize"))
+                                DropdownMenuItem(text = { Text("Refresh mods") }, onClick = { actionMenu = false; viewModel.loadInstalledMods() }, enabled = !inventoryBusy)
+                                DropdownMenuItem(text = { Text("Enable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), true) })
+                                DropdownMenuItem(text = { Text("Disable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), false) })
+                                DropdownMenuItem(text = { Text("Enable all installed mods") }, enabled = !inventoryBusy && state.installedMods.isNotEmpty(),
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), true) })
+                                DropdownMenuItem(text = { Text("Disable all installed mods") }, enabled = !inventoryBusy && state.installedMods.isNotEmpty(),
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), false) })
+                                DropdownMenuItem(text = { Text(if (state.selectionMode) "Exit selection" else "Select mods") },
+                                    onClick = { actionMenu = false; viewModel.setSelectionMode(!state.selectionMode) }, enabled = !inventoryBusy,
+                                    modifier = Modifier.testTag("cbwork04.library.selection"))
+                                DropdownMenuItem(text = { Text("Discover", modifier = Modifier.testTag("cinderbox.mods.discover")) }, onClick = { actionMenu = false; onOpenDiscover() },
+                                    modifier = Modifier.testTag("cinderbox.mods.section.discover"))
+                                DropdownMenuItem(text = { Text("Advanced tools") }, onClick = { actionMenu = false; onOpenAdvancedMods() },
+                                    modifier = Modifier.testTag("cinderbox.mods.advanced"))
+                            }
+                        }
                     }
                     if (state.isImportingArchive) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -218,48 +242,8 @@ fun ApprovedModsScreen(
                             TextButton(onClick = viewModel::clearProfileMessage) { Text("Dismiss") }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ModsSummary("INSTALLED", if (state.isLoading) "…" else state.installedMods.size.toString(), Modifier.weight(1f))
-                        ModsSummary("ENABLED", if (state.isLoading) "…" else state.installedMods.count { it.enabled }.toString(), Modifier.weight(1f))
-                        ModsSummary("UPDATES", if (state.isLoading) "…" else state.updates.size.toString(), Modifier.weight(1f))
-                    }
-                    TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
-                        enabled = !state.isApplyingBulkSelection, singleLine = true, label = { Text("Search installed mods") },
-                        modifier = Modifier.fillMaxWidth().testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(ModSortOrder.NAME to "Name", ModSortOrder.AUTHOR to "Author", ModSortOrder.STATUS to "Status")
-                            .forEach { (order, label) ->
-                                ModsSmallChip(label, state.sortOrder == order) {
-                                    if (!state.isApplyingBulkSelection) viewModel.setSortOrder(order)
-                                }
-                            }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(ModFilter.ALL to "All", ModFilter.ENABLED to "Enabled", ModFilter.DISABLED to "Disabled",
-                            ModFilter.HAS_UPDATE to "Updates").forEach { (filter, label) ->
-                            FilterChip(state.filter == filter, { viewModel.setFilter(filter) },
-                                enabled = !state.isApplyingBulkSelection, label = { Text(label) }, border = null)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            TextButton(onClick = { groupMenuExpanded = true }, enabled = !state.isApplyingBulkSelection) {
-                                Text("Group: ${state.groupMode.label}")
-                            }
-                            DropdownMenu(expanded = groupMenuExpanded, onDismissRequest = { groupMenuExpanded = false }) {
-                                ModGroupMode.entries.forEach { mode ->
-                                    DropdownMenuItem(text = { Text(mode.label) }, onClick = {
-                                        viewModel.setGroupMode(mode); groupMenuExpanded = false
-                                    })
-                                }
-                            }
-                        }
-                        TextButton(onClick = { viewModel.setSelectionMode(!state.selectionMode) },
-                            enabled = !inventoryBusy && state.error == null,
-                            modifier = Modifier.testTag("cbwork04.library.selection")) {
-                            Text(if (state.selectionMode) "Exit selection" else "Select mods")
-                        }
-                    }
+                    Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
+                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (state.selectionMode) {
                         Text("${state.selectedModIds.size} selected · ${installedMods.size} visible",
                             color = Dark.Ink, style = MaterialTheme.typography.bodySmall)
@@ -269,9 +253,9 @@ fun ApprovedModsScreen(
                                 onClick = viewModel::selectVisibleMods) { Text("Select visible") }
                             TextButton(enabled = !inventoryBusy, onClick = viewModel::clearModSelection) { Text("Clear") }
                             TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(),
-                                onClick = { viewModel.previewSelectedMods(true) }) { Text("Enable selected") }
+                                onClick = { membershipRequest = ProfileMembershipRequest(state.selectedModIds, true) }) { Text("Enable selected") }
                             TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(),
-                                onClick = { viewModel.previewSelectedMods(false) }) { Text("Disable selected") }
+                                onClick = { membershipRequest = ProfileMembershipRequest(state.selectedModIds, false) }) { Text("Disable selected") }
                             TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(), onClick = {
                                 organizationSelection = state.selectedModIds.toSet(); showOrganization = true
                             }) { Text("Move selected") }
@@ -328,6 +312,14 @@ fun ApprovedModsScreen(
                                                 } else if (duplicate) healthTab = 0
                                                 else onOpenInstalledMod(mod.manifest.uniqueID)
                                             })
+                                    }
+                                    if (!state.selectionMode) {
+                                        ProfileWorkspacePolicy.nexusId(mod)?.let { nexusId ->
+                                            TextButton(onClick = { onOpenNexusMod(nexusId) }) { Text("Nexus") }
+                                        }
+                                        Switch(checked = mod.enabled, enabled = !duplicate && !inventoryBusy,
+                                            onCheckedChange = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                            modifier = Modifier.testTag("cbfinal08.mod.toggle"))
                                     }
                                 }
                             }
@@ -387,6 +379,43 @@ fun ApprovedModsScreen(
             }
         }
     }
+    }
+    if (filtersOpen) AlertDialog(onDismissRequest = { filtersOpen = false },
+        title = { Text("Search & filters") },
+        text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+            Text("Search in", style = MaterialTheme.typography.titleSmall)
+            LocalSearchField.entries.forEach { field ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(field in state.searchFields, { checked ->
+                        viewModel.setSearchFields(if (checked) state.searchFields + field else state.searchFields - field)
+                    })
+                    Text(field.title)
+                }
+            }
+            Text("Show", style = MaterialTheme.typography.titleSmall)
+            listOf(ModFilter.ALL to "All mods", ModFilter.HAS_CONFIG to "With configs",
+                ModFilter.ENABLED to "Enabled", ModFilter.DISABLED to "Disabled").forEach { (filter, title) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(state.filter == filter, { viewModel.setFilter(filter) }); Text(title)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(state.updatableOnly, viewModel::setUpdatableOnly); Text("Only mods with updates")
+            }
+            Text("Sort", style = MaterialTheme.typography.titleSmall)
+            ModSortOrder.entries.forEach { order ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(state.sortOrder == order, { viewModel.setSortOrder(order) }); Text(order.name.lowercase().replaceFirstChar { it.uppercase() })
+                }
+            }
+            Text("Group / type", style = MaterialTheme.typography.titleSmall)
+            ModGroupMode.entries.forEach { mode ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(state.groupMode == mode, { viewModel.setGroupMode(mode) }); Text(mode.label)
+                }
+            }
+        } },
+        confirmButton = { TextButton(onClick = { filtersOpen = false }) { Text("Done") } })
 }
 
 @Composable

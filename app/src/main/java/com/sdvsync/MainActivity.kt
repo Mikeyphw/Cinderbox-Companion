@@ -1020,6 +1020,10 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                         workspaceTab = tab,
                         viewModel = koinViewModel<ModManagerViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-local"),
                         onOpenDiscover = { navigateToPrimaryTab(WorkspaceTab.EXPLORE.route) },
+                        onOpenNexusMod = { modId ->
+                            navigateToPrimaryTab(WorkspaceTab.EXPLORE.route)
+                            parentNavController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
+                        },
                         onOpenInstalledMod = { uniqueId ->
                             parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                         },
