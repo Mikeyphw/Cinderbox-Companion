@@ -68,7 +68,7 @@ class R48RealActivityDeviceTest {
      * the collector permits only this bounded diagnostic instead of raw logs.
      */
     private fun checkpoint(test: String, phase: String) {
-        require(test == "tabs" || test == "operations")
+        require(test == "tabs" || test == "operations" || test == "navigation")
         require(phase.matches(Regex("[a-z0-9_]{1,48}")))
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         ctx.openFileOutput("r48-checkpoint-$test.txt", Context.MODE_PRIVATE).use {
@@ -159,6 +159,7 @@ class R48RealActivityDeviceTest {
         rule.onNodeWithTag("cinderbox.screen.mods").assertDoesNotExist()
         tab(WorkspaceTab.EXPLORE).assertIsSelected()
         tab(WorkspaceTab.SAVED).performClick().assertIsSelected()
+        checkpoint("tabs", "remember_workspace_tabs")
         workspace(Workspace.LOCAL)
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
         tab(WorkspaceTab.PROFILES).performClick().assertIsSelected()
@@ -167,10 +168,12 @@ class R48RealActivityDeviceTest {
         workspace(Workspace.LOCAL)
         tab(WorkspaceTab.PROFILES).assertIsSelected()
         // The current workplace and tab are restored across activity recreation.
+        checkpoint("tabs", "recreate")
         rule.activityRule.scenario.recreate()
         rule.waitForIdle()
         tab(WorkspaceTab.PROFILES).assertIsSelected()
         // Every declared workspace tab is a reachable destination, not a disabled label.
+        checkpoint("tabs", "all_workspace_tabs")
         for (destination in WorkspaceTab.entries) {
             select(destination)
             for (other in WorkspaceTab.entries.filter { it.workspace != destination.workspace })
@@ -182,19 +185,35 @@ class R48RealActivityDeviceTest {
     }
 
     @Test fun realHomeShortcutsAndNestedBackNavigation() {
+        checkpoint("navigation", "enter_offline")
         enterOffline()
+        checkpoint("navigation", "library")
         select(WorkspaceTab.LIBRARY)
         overview()
+        checkpoint("navigation", "back_from_home")
         Espresso.pressBack()
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        checkpoint("navigation", "game")
+        select(WorkspaceTab.GAME_FILES)
+        // Switching via an overlay must not save Overview as part of the
+        // Game files stack, and returning to a live start tab must not
+        // accidentally restore that other workspace instead.
+        overview()
+        checkpoint("navigation", "switch_from_home")
+        select(WorkspaceTab.LIBRARY)
+        checkpoint("navigation", "restore_game")
         select(WorkspaceTab.GAME_FILES)
         rule.onNodeWithText("Stardew Valley").assertExists()
+        checkpoint("navigation", "home_shortcut")
         overview()
         rule.onNodeWithText("Installation health").performScrollTo().performClick()
+        checkpoint("navigation", "health")
         rule.onNodeWithText("Read-only checks. Detection is not cryptographic integrity verification.")
             .assertExists()
+        checkpoint("navigation", "back_from_health")
         Espresso.pressBack()
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+        checkpoint("navigation", "done")
     }
 
     @Test fun realPreLoginSettingsBackRequiresNoSteam() {

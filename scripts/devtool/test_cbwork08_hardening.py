@@ -42,6 +42,17 @@ class WorkspaceHardening(unittest.TestCase):
         self.assertIn("Dispatchers.IO", before)
         self.assertNotIn("scanModHealth()", before)
 
+    def test_workspace_restore_never_restores_root_or_global_overlay(self):
+        main = self.read("MainActivity.kt")
+        nav = main.split("val navigateToPrimaryTab:", 1)[1].split("val parentEntry", 1)[0]
+        self.assertIn("setOf(WorkspaceNavigationPolicy.OVERVIEW, WorkspaceNavigationPolicy.SETTINGS)", nav)
+        self.assertLess(nav.index("mainNavController.popBackStack()"),
+                        nav.index("mainNavController.navigate(route)"))
+        self.assertIn("targetTab != null && route == startupRoute", nav)
+        self.assertIn("mainNavController.popBackStack(startupRoute, inclusive = false, saveState = true)", nav)
+        self.assertLess(nav.index("route == startupRoute"), nav.index("restoreState = true"))
+        self.assertIn("popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }", nav)
+
     def test_native_workplaces_do_not_duplicate_global_queue_observation(self):
         for name in ("MyModsScreen", "ApprovedModsScreen"):
             ui = self.read(f"ui/screens/{name}.kt")

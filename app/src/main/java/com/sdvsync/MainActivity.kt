@@ -903,14 +903,32 @@ fun MainScreen(parentNavController: NavHostController) {
     var requestedBackupSave by rememberSaveable { mutableStateOf<String?>(null) }
     val navigateToPrimaryTab: (String) -> Unit = { requested ->
         WorkspaceNavigationPolicy.primaryRoute(requested)?.let { route ->
+            val targetTab = WorkspaceNavigationPolicy.tabForRoute(route)
+            if (targetTab != null) {
+                // Overview and Settings are overlays, not part of a workspace's
+                // saved stack. Otherwise restoring a tab can restore an overlay
+                // above it, even though the user explicitly selected the tab.
+                while (mainNavController.currentDestination?.route in
+                    setOf(WorkspaceNavigationPolicy.OVERVIEW, WorkspaceNavigationPolicy.SETTINGS)) {
+                    if (!mainNavController.popBackStack()) break
+                }
+            }
             if (route != mainNavController.currentDestination?.route) {
-                WorkspaceNavigationPolicy.tabForRoute(route)?.let(::rememberTab)
-                mainNavController.navigate(route) {
-                    if (WorkspaceNavigationPolicy.tabForRoute(route) != null) {
-                        popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }
-                        restoreState = true
+                targetTab?.let(::rememberTab)
+                if (targetTab != null && route == startupRoute) {
+                    // The root entry is already live. Navigation's saveState
+                    // also associates popped stacks with the non-inclusive
+                    // popUpTo destination, so restoring the root can bring
+                    // back a different workspace. Pop to the live root instead.
+                    mainNavController.popBackStack(startupRoute, inclusive = false, saveState = true)
+                } else {
+                    mainNavController.navigate(route) {
+                        if (targetTab != null) {
+                            popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }
+                            restoreState = true
+                        }
+                        launchSingleTop = true
                     }
-                    launchSingleTop = true
                 }
             }
         }

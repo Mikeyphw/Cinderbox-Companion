@@ -62,6 +62,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(
             r48_capture.validated_checkpoint(r48_capture.TESTS[3], b'expect_home'),
             'expect_home')
+        self.assertEqual(
+            r48_capture.validated_checkpoint(r48_capture.TESTS[1], b'switch_from_home'),
+            'switch_from_home')
+        self.assertEqual(
+            r48_capture.validated_checkpoint(r48_capture.TESTS[0], b'independent_discover'),
+            'independent_discover')
 
     def test_phase_diagnostics_never_leak_raw_paths_or_credentials(self):
         for secret in (b'/storage/emulated/0/private', b'access_token_123456',
