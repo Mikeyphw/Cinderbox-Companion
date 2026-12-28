@@ -48,7 +48,7 @@ fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
                         onClick = { expanded = false; onInstallations() })
                     DropdownMenuItem(text = { Text("Check app updates") },
                         onClick = { expanded = false; onCheckUpdates() })
-                    DropdownMenuItem(text = { Text("Operation history") },
+                    DropdownMenuItem(text = { Text("Operation center") },
                         modifier = Modifier.testTag("cbwork01.global.operations"),
                         onClick = { expanded = false; onOperations() })
                 }
@@ -56,6 +56,10 @@ fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
             TextButton(onClick = onQueue,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("cbwork01.global.downloads")) {
                 Text("Queue", color = Dark.Forest)
+            }
+            TextButton(onClick = onOperations, contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("cbwork07.global.activity")) {
+                Text("Activity", color = Dark.Forest)
             }
             TextButton(onClick = onSettings,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("cbwork01.global.settings")) {

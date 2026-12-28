@@ -1,5 +1,7 @@
 package com.sdvsync.ui.viewmodels
 
+import com.sdvsync.diagnostics.WorkspaceActivity
+import com.sdvsync.diagnostics.WorkspaceActivityKind
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -88,18 +90,21 @@ class BackupListViewModel(
         if (_state.value.isRestoring || _state.value.isLoading || _state.value.saveFolderName != saveFolderName) return
         _state.update { it.copy(isRestoring = true, restoreResult = null) }
         viewModelScope.launch(Dispatchers.IO) {
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SAVE_BACKUP)
             try {
-                requireStopped(stopped)
-                val current = saveFileManager.readLocalSave(saveFolderName)
-                check(current.isNotEmpty()) { "Local save is missing or unreadable" }
-                backupManager.backupSaveData(saveFolderName, current)
-                _state.update { it.copy(isRestoring = false, restoreResult = "Local backup created") }
-                loadBackups(saveFolderName)
-                loadWorkspaceIndex()
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                _state.update { it.copy(isRestoring = false, restoreResult = "Backup failed: ${e.message}") }
-            }
+                try {
+                    requireStopped(stopped)
+                    val current = saveFileManager.readLocalSave(saveFolderName)
+                    check(current.isNotEmpty()) { "Local save is missing or unreadable" }
+                    backupManager.backupSaveData(saveFolderName, current)
+                    _state.update { it.copy(isRestoring = false, restoreResult = "Local backup created") }
+                    loadBackups(saveFolderName)
+                    loadWorkspaceIndex()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    _state.update { it.copy(isRestoring = false, restoreResult = "Backup failed: ${e.message}") }
+                }
+            } finally { activity.close() }
         }
     }
 
@@ -143,63 +148,66 @@ class BackupListViewModel(
         _state.update { it.copy(isRestoring = true, restoreResult = null) }
 
         viewModelScope.launch(Dispatchers.IO) {
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SAVE_RESTORE)
             try {
-                if (stopped != null) requireStopped(stopped)
-                check(backupManager.recoverInterruptedLocalRestore()) {
-                    "Unresolved local save restore requires manual inspection"
-                }
-                require(backupManager.listBackups(saveFolderName).any {
-                    it.canonicalFile == backupDir.canonicalFile
-                }) { "Backup is not in the retained snapshots for this save" }
-                val backupFiles = mutableMapOf<String, ByteArray>()
-                backupDir.listFiles()?.forEach { file ->
-                    require(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath())) {
-                        "Backup contains unsafe files"
+                try {
+                    if (stopped != null) requireStopped(stopped)
+                    check(backupManager.recoverInterruptedLocalRestore()) {
+                        "Unresolved local save restore requires manual inspection"
                     }
-                    saveFileManager.requireSafeName(file.name)
-                    backupFiles[file.name] = file.readBytes()
-                }
-                check(backupFiles.isNotEmpty()) { "Backup is empty" }
-
-                val currentFiles = saveFileManager.readLocalSave(saveFolderName)
-                check(currentFiles.isNotEmpty()) {
-                    "Cannot safely restore to a missing or unreadable save; inspect it manually"
-                }
-                // SAF/root/Shizuku paths cannot use local rename transactions. Retain the
-                // original data and attempt compensating restore on write or verify failure.
-                backupManager.backupSaveData(saveFolderName, currentFiles)
-                AppLogger.d(TAG, "Preserved current save before restore")
-                val restored = runCatching {
-                    check(saveFileManager.writeLocalSave(saveFolderName, backupFiles)) { "Save write failed" }
-                    val readBack = saveFileManager.readLocalSave(saveFolderName)
-                    check(backupFiles.all { (name, data) ->
-                        readBack[name]?.contentEquals(data) == true
-                    }) { "Restored save did not verify against backup" }
-                }
-                if (restored.isFailure) {
-                    val rollback = runCatching {
-                        check(saveFileManager.writeLocalSave(saveFolderName, currentFiles)) {
-                            "Original save recovery write failed"
+                    require(backupManager.listBackups(saveFolderName).any {
+                        it.canonicalFile == backupDir.canonicalFile
+                    }) { "Backup is not in the retained snapshots for this save" }
+                    val backupFiles = mutableMapOf<String, ByteArray>()
+                    backupDir.listFiles()?.forEach { file ->
+                        require(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath())) {
+                            "Backup contains unsafe files"
                         }
-                        val recovered = saveFileManager.readLocalSave(saveFolderName)
-                        check(currentFiles.all { (name, data) ->
-                            recovered[name]?.contentEquals(data) == true
-                        }) { "Original save recovery did not verify" }
+                        saveFileManager.requireSafeName(file.name)
+                        backupFiles[file.name] = file.readBytes()
                     }
-                    _state.update { it.copy(isRestoring = false,
-                        restoreResult = if (rollback.isSuccess) "Restore failed; original save restored and verified"
-                        else "Restore failed; current-save snapshot retained. Manual recovery required") }
-                    return@launch
+                    check(backupFiles.isNotEmpty()) { "Backup is empty" }
+
+                    val currentFiles = saveFileManager.readLocalSave(saveFolderName)
+                    check(currentFiles.isNotEmpty()) {
+                        "Cannot safely restore to a missing or unreadable save; inspect it manually"
+                    }
+                    // SAF/root/Shizuku paths cannot use local rename transactions. Retain the
+                    // original data and attempt compensating restore on write or verify failure.
+                    backupManager.backupSaveData(saveFolderName, currentFiles)
+                    AppLogger.d(TAG, "Preserved current save before restore")
+                    val restored = runCatching {
+                        check(saveFileManager.writeLocalSave(saveFolderName, backupFiles)) { "Save write failed" }
+                        val readBack = saveFileManager.readLocalSave(saveFolderName)
+                        check(backupFiles.all { (name, data) ->
+                            readBack[name]?.contentEquals(data) == true
+                        }) { "Restored save did not verify against backup" }
+                    }
+                    if (restored.isFailure) {
+                        val rollback = runCatching {
+                            check(saveFileManager.writeLocalSave(saveFolderName, currentFiles)) {
+                                "Original save recovery write failed"
+                            }
+                            val recovered = saveFileManager.readLocalSave(saveFolderName)
+                            check(currentFiles.all { (name, data) ->
+                                recovered[name]?.contentEquals(data) == true
+                            }) { "Original save recovery did not verify" }
+                        }
+                        _state.update { it.copy(isRestoring = false,
+                            restoreResult = if (rollback.isSuccess) "Restore failed; original save restored and verified"
+                            else "Restore failed; current-save snapshot retained. Manual recovery required") }
+                        return@launch
+                    }
+                    _state.update { it.copy(isRestoring = false, restoreResult = "Restore complete and verified") }
+                    loadBackups(saveFolderName)
+                    if (stopped != null) loadWorkspaceIndex()
+                } catch (e: Exception) {
+                    AppLogger.e(TAG, "Restore failed", e)
+                    _state.update {
+                        it.copy(isRestoring = false, restoreResult = "Restore failed: ${e.message}")
+                    }
                 }
-                _state.update { it.copy(isRestoring = false, restoreResult = "Restore complete and verified") }
-                loadBackups(saveFolderName)
-                if (stopped != null) loadWorkspaceIndex()
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Restore failed", e)
-                _state.update {
-                    it.copy(isRestoring = false, restoreResult = "Restore failed: ${e.message}")
-                }
-            }
+            } finally { activity.close() }
         }
     }
 

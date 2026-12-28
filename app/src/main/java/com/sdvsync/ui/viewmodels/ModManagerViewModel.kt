@@ -1,5 +1,7 @@
 package com.sdvsync.ui.viewmodels
 
+import com.sdvsync.diagnostics.WorkspaceActivity
+import com.sdvsync.diagnostics.WorkspaceActivityKind
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -830,108 +832,111 @@ class ModManagerViewModel(
         reviewGeneration.incrementAndGet()
         _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
         viewModelScope.launch(Dispatchers.IO) {
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
             try {
-                check(!reviewedState.isPreparingReview) { "Review is still preparing" }
-                val reviewReceipt = requireNotNull(pending.headReceipt()) { "Review receipt is missing" }
-                check(reviewedState.matchesReceipt(reviewReceipt)) {
-                    "Review head changed; reopen it"
-                }
-                // Keep the exact receipt, filesystem install and durable journal transition
-                // in the synchronous queue lock. DataStore writes suspend, so perform them
-                // only after the committed receipt has been cleared and the lock released.
-                val installedResult = pending.withReceipt(reviewReceipt) {
-                    if (reviewReceipt.jobId.isNotBlank()) {
-                        val record = ModDownloadJournal(context).list().firstOrNull { it.id == reviewReceipt.jobId }
-                        check(record != null && record.source == reviewReceipt.source &&
-                            record.modId == reviewReceipt.modId && record.fileId == reviewReceipt.fileId &&
-                            record.status in setOf("REVIEW_REQUIRED", "BLOCKED")) {
-                            "Review outcome is uncertain; inspect Mods and operation history first"
-                        }
+                try {
+                    check(!reviewedState.isPreparingReview) { "Review is still preparing" }
+                    val reviewReceipt = requireNotNull(pending.headReceipt()) { "Review receipt is missing" }
+                    check(reviewedState.matchesReceipt(reviewReceipt)) {
+                        "Review head changed; reopen it"
                     }
-                    val archive = requireNotNull(pending.archiveForReview(reviewReceipt)) { "No pending mod" }
-                    val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
-                    // Exact update bindings are verified once under withVerified below.
-                    verifyDependencyFile(reviewReceipt, prior, verifyUpdate = false)
-                    check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
-                    check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
-                        "Choose how to replace every installed mod and review the destination"
-                    }
-                    val member = batchMembership(reviewReceipt)
-                    val approvedPolicy = reviewedState.pendingBatchPolicy
-                    if (member != null) {
-                        val currentPolicy = batchPolicies.read(member, reviewReceipt.sha256)
-                        check(approvedPolicy != null && approvedPolicy.membership.batchId == member.batchId &&
-                            approvedPolicy.membership.jobId == member.jobId && approvedPolicy.digest == reviewReceipt.sha256 &&
-                            approvedPolicy.revision == currentPolicy.revision) {
-                            "Batch policy changed; reopen the archive review"
-                        }
-                        val effective = currentPolicy.effectiveMode().takeUnless { it == "ASK" }?.let { ModReplacementMode.valueOf(it) }
-                        check(prior.replacementMode == (effective ?: ModReplacementMode.CLEAN_REPLACE) &&
-                            prior.category == currentPolicy.effectiveCategory() &&
-                            prior.replacementOverrides == currentPolicy.modModes.mapValues { ModReplacementMode.valueOf(it.value) }) {
-                            "Archive review does not match the batch policy"
-                        }
-                    } else check(approvedPolicy == null && prior.replacementOverrides.isEmpty()) { "Batch membership changed" }
-                    val result = synchronized(fileManager) {
-                        val updateStore = AdvancedUpdateStore(context)
-                        updateStore.withVerified(
-                            if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
-                                fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet()) else emptyList(),
-                            reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
-                        ) {
-                            if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
-                                prior.replacementMode, prior.category, prior.replacementOverrides)
-                            else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
-                        }
-                    }
-                    if (result is InstallResult.Success) {
+                    // Keep the exact receipt, filesystem install and durable journal transition
+                    // in the synchronous queue lock. DataStore writes suspend, so perform them
+                    // only after the committed receipt has been cleared and the lock released.
+                    val installedResult = pending.withReceipt(reviewReceipt) {
                         if (reviewReceipt.jobId.isNotBlank()) {
-                            check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",
-                                detail = "Approved and installed")) {
-                                "Installed archive requires manual state reconciliation"
+                            val record = ModDownloadJournal(context).list().firstOrNull { it.id == reviewReceipt.jobId }
+                            check(record != null && record.source == reviewReceipt.source &&
+                                record.modId == reviewReceipt.modId && record.fileId == reviewReceipt.fileId &&
+                                record.status in setOf("REVIEW_REQUIRED", "BLOCKED")) {
+                                "Review outcome is uncertain; inspect Mods and operation history first"
                             }
                         }
-                        pending.clear()
-                        ModReplacementChoices.forget(reviewReceipt.jobId)
-                    }
-                    result
-                }
-                when (installedResult) {
-                    is InstallResult.Success -> {
-                        // The installation is already committed. A metadata write failure
-                        // must not falsely report an installation failure or retry the ZIP.
-                        var metadataSaved = true
-                        if (reviewReceipt.source != "local") {
-                            try {
-                                installedResult.mods.forEach { mod ->
-                                    dataStore.setModMetadata(mod.manifest.uniqueID,
-                                        com.sdvsync.mods.ModMetadata(
-                                            installedFrom = "${reviewReceipt.source}:${reviewReceipt.modId}",
-                                            installedAt = System.currentTimeMillis()))
+                        val archive = requireNotNull(pending.archiveForReview(reviewReceipt)) { "No pending mod" }
+                        val prior = requireNotNull(reviewedState.pendingPreview) { "Cannot approve an invalid archive" }
+                        // Exact update bindings are verified once under withVerified below.
+                        verifyDependencyFile(reviewReceipt, prior, verifyUpdate = false)
+                        check(reviewReceipt.sha256.isBlank() || prior.sha256 == reviewReceipt.sha256) { "Archive checksum changed" }
+                        check(reviewedState.pendingPolicyReady && prior.replacementChoicesComplete(reviewedState.pendingReplacement)) {
+                            "Choose how to replace every installed mod and review the destination"
+                        }
+                        val member = batchMembership(reviewReceipt)
+                        val approvedPolicy = reviewedState.pendingBatchPolicy
+                        if (member != null) {
+                            val currentPolicy = batchPolicies.read(member, reviewReceipt.sha256)
+                            check(approvedPolicy != null && approvedPolicy.membership.batchId == member.batchId &&
+                                approvedPolicy.membership.jobId == member.jobId && approvedPolicy.digest == reviewReceipt.sha256 &&
+                                approvedPolicy.revision == currentPolicy.revision) {
+                                "Batch policy changed; reopen the archive review"
+                            }
+                            val effective = currentPolicy.effectiveMode().takeUnless { it == "ASK" }?.let { ModReplacementMode.valueOf(it) }
+                            check(prior.replacementMode == (effective ?: ModReplacementMode.CLEAN_REPLACE) &&
+                                prior.category == currentPolicy.effectiveCategory() &&
+                                prior.replacementOverrides == currentPolicy.modModes.mapValues { ModReplacementMode.valueOf(it.value) }) {
+                                "Archive review does not match the batch policy"
+                            }
+                        } else check(approvedPolicy == null && prior.replacementOverrides.isEmpty()) { "Batch membership changed" }
+                        val result = synchronized(fileManager) {
+                            val updateStore = AdvancedUpdateStore(context)
+                            updateStore.withVerified(
+                                if (updateStore.requiresReview(reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId))
+                                    fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet()) else emptyList(),
+                                reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
+                            ) {
+                                if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
+                                    prior.replacementMode, prior.category, prior.replacementOverrides)
+                                else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category)
+                            }
+                        }
+                        if (result is InstallResult.Success) {
+                            if (reviewReceipt.jobId.isNotBlank()) {
+                                check(ModDownloadJournal(context).update(reviewReceipt.jobId, "INSTALLED",
+                                    detail = "Approved and installed")) {
+                                    "Installed archive requires manual state reconciliation"
                                 }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (metadataError: Exception) {
-                                metadataSaved = false
-                                AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
                             }
+                            pending.clear()
+                            ModReplacementChoices.forget(reviewReceipt.jobId)
                         }
-                        _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null, pendingReplacement = null,
-                            importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
-                                if (metadataSaved) "" else " (source metadata could not be saved)") }
-                        // ModFileManager publishes the committed destination delta to all local owners.
+                        result
                     }
-                    is InstallResult.Error -> _state.update {
-                        it.copy(importMessage = "Installation rejected: ${installedResult.message}") }
+                    when (installedResult) {
+                        is InstallResult.Success -> {
+                            // The installation is already committed. A metadata write failure
+                            // must not falsely report an installation failure or retry the ZIP.
+                            var metadataSaved = true
+                            if (reviewReceipt.source != "local") {
+                                try {
+                                    installedResult.mods.forEach { mod ->
+                                        dataStore.setModMetadata(mod.manifest.uniqueID,
+                                            com.sdvsync.mods.ModMetadata(
+                                                installedFrom = "${reviewReceipt.source}:${reviewReceipt.modId}",
+                                                installedAt = System.currentTimeMillis()))
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (metadataError: Exception) {
+                                    metadataSaved = false
+                                    AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
+                                }
+                            }
+                            _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null, pendingReplacement = null,
+                                importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
+                                    if (metadataSaved) "" else " (source metadata could not be saved)") }
+                            // ModFileManager publishes the committed destination delta to all local owners.
+                        }
+                        is InstallResult.Error -> _state.update {
+                            it.copy(importMessage = "Installation rejected: ${installedResult.message}") }
+                    }
+                } catch (e: Exception) {
+                    AppLogger.e(TAG, "Reviewed mod installation failed", e)
+                    _state.update { it.copy(importMessage = "Installation failed: ${e.message}") }
+                } finally {
+                    _state.update { it.copy(isApplyingReview = false) }
+                    reviewAction.set(false)
+                    refreshSafetyState()
                 }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Reviewed mod installation failed", e)
-                _state.update { it.copy(importMessage = "Installation failed: ${e.message}") }
-            } finally {
-                _state.update { it.copy(isApplyingReview = false) }
-                reviewAction.set(false)
-                refreshSafetyState()
-            }
+            } finally { activity.close() }
         }
     }
 
@@ -977,29 +982,32 @@ class ModManagerViewModel(
         if (_state.value.isRestoringSnapshot) return
         _state.update { it.copy(isRestoringSnapshot = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                if (stopped != null) {
-                    val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
-                        else fileManager.installation.observeGameSession(context)
-                    check(stopped && observation != GameSessionObservation.RUNNING) { "Close the game before restoring" }
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_RESTORE)
+            try {
+                runCatching {
+                    if (stopped != null) {
+                        val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                            else fileManager.installation.observeGameSession(context)
+                        check(stopped && observation != GameSessionObservation.RUNNING) { "Close the game before restoring" }
+                    }
+                    fileManager.restoreSnapshot(id)
+                }.onSuccess { restored ->
+                    _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
+                    if (restored) {
+                        reviewGeneration.incrementAndGet()
+                        _state.update { it.copy(pendingPreview = null, pendingPolicyReady = false,
+                            isPreparingReview = false,
+                            pendingReviewError = if (it.hasPendingReview) "Installed files changed; refresh review" else null) }
+                        if (localInventoryVisible.get()) ensureLocalInventory()
+                    }
+                }.onFailure { error ->
+                    _state.update { it.copy(importMessage = "Restore failed: ${error.message}") }
                 }
-                fileManager.restoreSnapshot(id)
-            }.onSuccess { restored ->
-                _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
-                if (restored) {
-                    reviewGeneration.incrementAndGet()
-                    _state.update { it.copy(pendingPreview = null, pendingPolicyReady = false,
-                        isPreparingReview = false,
-                        pendingReviewError = if (it.hasPendingReview) "Installed files changed; refresh review" else null) }
-                    if (localInventoryVisible.get()) ensureLocalInventory()
-                }
-            }.onFailure { error ->
-                _state.update { it.copy(importMessage = "Restore failed: ${error.message}") }
-            }
-            _state.update { it.copy(isRestoringSnapshot = false) }
-            // Restored folder may invalidate the current review, but do not prepare an
-            // unrelated pending ZIP just because the Backups workspace was used.
-            refreshRetainedSnapshots()
+                _state.update { it.copy(isRestoringSnapshot = false) }
+                // Restored folder may invalidate the current review, but do not prepare an
+                // unrelated pending ZIP just because the Backups workspace was used.
+                refreshRetainedSnapshots()
+            } finally { activity.close() }
         }
     }
 
@@ -1142,25 +1150,28 @@ class ModManagerViewModel(
         organizationGeneration.incrementAndGet()
         _organization.update { it.copy(committing = true, loading = false, error = null, message = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            var count: Int? = null
-            var error: String? = null
-            var observation: GameSessionObservation? = null
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_BULK)
             try {
-                val observed = fileManager.installation.observeGameSession(context)
-                observation = observed
-                count = apply(observed)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
-            finally {
-                val refreshed = runCatching { fileManager.organizationInventory() }
-                val recovery = fileManager.organizationRecoveryPending()
-                _organization.update { it.copy(preview = null, committing = false,
-                    inventory = refreshed.getOrNull(), recoveryPending = recovery, observation = observation,
-                    message = count?.let { n -> if (n == 0) "Recovery completed" else "Completed $n reviewed folder changes. Undo is available." },
-                    error = error ?: refreshed.exceptionOrNull()?.message?.take(250)) }
-                organizationAction.set(false)
-                if (count != null) loadInstalledMods()
-            }
+                var count: Int? = null
+                var error: String? = null
+                var observation: GameSessionObservation? = null
+                try {
+                    val observed = fileManager.installation.observeGameSession(context)
+                    observation = observed
+                    count = apply(observed)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
+                finally {
+                    val refreshed = runCatching { fileManager.organizationInventory() }
+                    val recovery = fileManager.organizationRecoveryPending()
+                    _organization.update { it.copy(preview = null, committing = false,
+                        inventory = refreshed.getOrNull(), recoveryPending = recovery, observation = observation,
+                        message = count?.let { n -> if (n == 0) "Recovery completed" else "Completed $n reviewed folder changes. Undo is available." },
+                        error = error ?: refreshed.exceptionOrNull()?.message?.take(250)) }
+                    organizationAction.set(false)
+                    if (count != null) loadInstalledMods()
+                }
+            } finally { activity.close() }
         }
     }
 
@@ -1184,21 +1195,24 @@ class ModManagerViewModel(
         if (!stopped || _state.value.bulkPreview !== approved || !organizationAction.compareAndSet(false, true)) return
         _state.update { it.copy(isApplyingBulkSelection = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            var committed = false
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_BULK)
             try {
-                val observation = fileManager.installation.observeGameSession(context)
-                check(_state.value.bulkPreview === approved) { "Bulk review changed" }
-                val count = fileManager.commitReviewedSelection(approved, stopped, observation)
-                committed = true
-                _state.update { it.copy(profileMessage = "Changed $count mod folders. Undo in Organize.") }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (e: Exception) {
-                _state.update { it.copy(profileMessage = e.message?.take(250) ?: "Bulk action refused") }
-            } finally {
-                _state.update { it.copy(isApplyingBulkSelection = false, bulkPreview = null, gameStatusForBulk = null) }
-                organizationAction.set(false)
-                if (committed) loadInstalledMods()
-            }
+                var committed = false
+                try {
+                    val observation = fileManager.installation.observeGameSession(context)
+                    check(_state.value.bulkPreview === approved) { "Bulk review changed" }
+                    val count = fileManager.commitReviewedSelection(approved, stopped, observation)
+                    committed = true
+                    _state.update { it.copy(profileMessage = "Changed $count mod folders. Undo in Organize.") }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (e: Exception) {
+                    _state.update { it.copy(profileMessage = e.message?.take(250) ?: "Bulk action refused") }
+                } finally {
+                    _state.update { it.copy(isApplyingBulkSelection = false, bulkPreview = null, gameStatusForBulk = null) }
+                    organizationAction.set(false)
+                    if (committed) loadInstalledMods()
+                }
+            } finally { activity.close() }
         }
     }
 
@@ -1318,15 +1332,18 @@ class ModManagerViewModel(
 
     suspend fun switchAdvancedLoadout(plan: LoadoutPlan, stopped: Boolean, undo: ProfileSwitchReceipt? = null): Int =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            if (undo == null) check(dataStore.getProfiles().singleOrNull { it.id == plan.source.id } == plan.source) {
-                "Saved profile changed; review again"
-            }
-            val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
-                else fileManager.installation.observeGameSession(context)
-            val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
-            else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
-            loadInstalledMods()
-            result
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_PROFILE)
+            try {
+                if (undo == null) check(dataStore.getProfiles().singleOrNull { it.id == plan.source.id } == plan.source) {
+                    "Saved profile changed; review again"
+                }
+                val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                    else fileManager.installation.observeGameSession(context)
+                val result = if (undo == null) fileManager.switchReviewedLoadout(plan, stopped, observation)
+                else fileManager.undoReviewedLoadout(undo, plan, stopped, observation)
+                loadInstalledMods()
+                result
+            } finally { activity.close() }
         }
 
     suspend fun captureAdvancedConfigs(profile: ModProfile): ProfileConfigBackup = kotlinx.coroutines.withContext(Dispatchers.IO) {

@@ -54,7 +54,9 @@ fun ModDownloadsScreen(
     onReview: () -> Unit,
     onOpenMod: (String) -> Unit,
     onOpenOperations: () -> Unit,
-    selectedJobId: String? = null
+    selectedJobId: String? = null,
+    openDependencyQueue: Boolean = false,
+    onDependencyQueueOpened: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
@@ -82,6 +84,14 @@ fun ModDownloadsScreen(
     var healthOpen by remember { mutableStateOf(false) }
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
     var healthTab by remember { mutableStateOf(0) }
+    LaunchedEffect(openDependencyQueue) {
+        if (openDependencyQueue) {
+            healthArchive = null
+            healthTab = 2
+            healthOpen = true
+            onDependencyQueueOpened()
+        }
+    }
     if (healthOpen) ModHealthDialog(reviewModel, healthTab, healthArchive) {
         healthOpen = false; healthArchive = null
     }
@@ -141,8 +151,8 @@ fun ModDownloadsScreen(
     }
     // ZIP previews can be expensive. Do not re-preview on each persisted byte update.
     var autoRequestedHead by remember(reviewHead) { mutableStateOf(false) }
-    LaunchedEffect(reviewHead, reviewState.isPreparingReview, reviewState.isApplyingReview) {
-        if (reviewCount > 0 && !autoRequestedHead && !previewMatchesCurrentArchive &&
+    LaunchedEffect(reviewHead, reviewState.isPreparingReview, reviewState.isApplyingReview, healthOpen, openDependencyQueue) {
+        if (!healthOpen && !openDependencyQueue && reviewCount > 0 && !autoRequestedHead && !previewMatchesCurrentArchive &&
             !reviewState.isPreparingReview && !reviewState.isApplyingReview) {
             autoRequestedHead = true
             reviewModel.refreshSafetyState()

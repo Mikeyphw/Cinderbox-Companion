@@ -37,7 +37,7 @@ GROUP_SCRIPTS = {
 GROUP_TESTS = {
     'downloads': ['test_cbnx01_nxm_ingress.py', 'test_ux08a_gate.py'],
     'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py'],
-    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py'],
+    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py'],
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py'],
     'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py'],
 }

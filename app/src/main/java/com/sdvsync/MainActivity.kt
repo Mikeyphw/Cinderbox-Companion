@@ -93,6 +93,7 @@ import com.sdvsync.ui.screens.ModDownloadsScreen
 import com.sdvsync.ui.screens.ApprovedModsScreen
 import com.sdvsync.ui.screens.ApprovedDiscoverScreen
 import com.sdvsync.ui.screens.OperationCenterScreen
+import com.sdvsync.diagnostics.OperationDestination
 import com.sdvsync.ui.screens.SaveViewerScreen
 import com.sdvsync.ui.screens.SettingsScreen
 import com.sdvsync.ui.screens.ApprovedMoreScreen
@@ -526,17 +527,17 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
         composable("operation_center") {
             OperationCenterScreen(
                 onBack = { navController.popBackStack() },
-                onOpenHealth = { navController.navigate("installation_health") },
-                onOpenSyncLog = { navController.navigate("sync_log") },
-                onOpenTab = { tab ->
-                    if (tab == "download_queue") {
-                        navController.navigate("download_queue")
+                onOpenDestination = { destination ->
+                    if (destination.tab == null) {
+                        navController.navigate(destination.route) { launchSingleTop = true }
+                        if (destination == OperationDestination.DEPENDENCIES)
+                            navController.currentBackStackEntry?.savedStateHandle?.set("openDependencyQueue", true)
                     } else {
-                    // Work from both pre-login and authenticated Settings without Steam auth.
-                    navController.popBackStack("main", inclusive = false).let { hadMain ->
-                        if (!hadMain) navController.navigate("main")
-                    }
-                    navController.currentBackStackEntry?.savedStateHandle?.set("switchToTab", tab)
+                        // Work from both pre-login and authenticated Settings without Steam auth.
+                        navController.popBackStack("main", inclusive = false).let { hadMain ->
+                            if (!hadMain) navController.navigate("main")
+                        }
+                        navController.currentBackStackEntry?.savedStateHandle?.set("switchToTab", destination.tab.route)
                     }
                 }
             )
@@ -612,13 +613,16 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
 
         // UX-08A: explicit, read-only secondary screens; no permission requests
         // or transfer modifications occur on navigation.
-        composable("download_queue") {
+        composable("download_queue") { entry ->
+            val openDependencyQueue by entry.savedStateHandle.getStateFlow("openDependencyQueue", false).collectAsState()
             ModDownloadsScreen(
                 onBack = { navController.popBackStack() },
                 onReview = { navController.navigate("mods_advanced") },
                 onOpenMod = { modId -> navController.navigate("mod_detail/${Uri.encode(modId)}/nexus") },
                 onOpenOperations = { navController.navigate("operation_center") },
-                selectedJobId = highlightedDownloadJobId
+                selectedJobId = highlightedDownloadJobId,
+                openDependencyQueue = openDependencyQueue,
+                onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false }
             )
         }
         composable("file_access_overview") {

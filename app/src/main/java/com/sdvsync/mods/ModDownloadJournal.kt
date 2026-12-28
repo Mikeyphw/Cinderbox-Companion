@@ -120,6 +120,14 @@ class ModDownloadJournal(private val context: Context) {
 
     fun list(): List<ModDownloadRecord> = synchronized(lock) { parse().toList() }
 
+    /** Status-only observer: malformed storage is unavailable, not an empty queue. */
+    fun statusSnapshot(): List<String> = synchronized(lock) {
+        val raw = JSONArray(prefs.getString(KEY, "[]"))
+        val rows = parse()
+        check(raw.length() == rows.size) { "Download journal is unavailable" }
+        rows.map { it.status }
+    }
+
     /** Dependency bindings and journal admission share an exact-file exclusion boundary. */
     internal fun <T> withDependencyBinding(action: (List<ModDownloadRecord>) -> T): T = synchronized(lock) {
         check(runCatching { JSONArray(prefs.getString(KEY, "[]")) }.isSuccess) { "Download journal is unavailable" }
