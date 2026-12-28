@@ -159,6 +159,8 @@ class CbNx02DownloadUxDeviceTest {
                         ModManagerViewModel(context, manager, ModDataStore(context), SmapiUpdateChecker(OkHttpClient())) as T
                 }
                 vm = ViewModelProvider(store, factory)[ModManagerViewModel::class.java]
+                assertFalse(vm.state.value.isPreparingReview)
+                vm.refreshSafetyState()
             }
             val broken = await { it.pendingJobId == first && it.canDiscardReviewed && it.pendingReviewError != null }
             assertFalse(broken.canInstallReviewed)
@@ -171,6 +173,26 @@ class CbNx02DownloadUxDeviceTest {
             await { !it.isPreparingReview && !it.isApplyingReview && it.importMessage?.startsWith("Cannot discard:") == true }
             assertEquals(second, queue.headReceipt()?.jobId)
             assertEquals("REVIEW_REQUIRED", journal.list().single { it.id == second }.status)
+            // Open the local library once, leave it, then commit one reviewed mod
+            // through the shared file manager as Downloads would.
+            instrumentation.runOnMainSync { vm.setLocalInventoryVisible(true) }
+            await { !it.isLoading && it.error == null }
+            instrumentation.runOnMainSync { vm.setLocalInventoryVisible(false) }
+            val malformed = File(root, "Mods/Unrelated/manifest.json")
+            malformed.parentFile!!.mkdirs()
+            malformed.writeText("""{"UniqueID":"Test.Unrelated"}""")
+            val preview = manager.previewFromZip(valid)
+            val result = manager.installFromZip(valid, preview.approvalKey)
+            assertTrue(result is com.sdvsync.mods.models.InstallResult.Success)
+            await { it.installedMods.any { mod -> mod.manifest.uniqueID == "Test.ReviewHotfix" } }
+            instrumentation.runOnMainSync { vm.setLocalInventoryVisible(true) }
+            // If entry re-runs the strict full inventory, the unrelated invalid
+            // manifest will cause an error; a cached delta leaves Library usable.
+            Thread.sleep(300)
+            assertNull(vm.state.value.error)
+            assertFalse(vm.state.value.isLoading)
+            instrumentation.runOnMainSync { vm.loadInstalledMods() }
+            await { !it.isLoading && it.error != null }
         } finally {
             instrumentation.runOnMainSync { store.clear() }
             base.deleteSharedPreferences("${suffix}_cinderbox_mod_download_journal_v1")

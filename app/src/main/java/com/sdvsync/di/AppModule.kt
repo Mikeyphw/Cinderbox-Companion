@@ -118,7 +118,7 @@ val appModule = module {
     viewModel { SyncLogViewModel(get()) }
     viewModel { GameDownloadViewModel(androidContext(), get(), get(), get(), get(), get(), get()) }
     viewModel { ModManagerViewModel(androidContext(), get(), get(), get()) }
-    viewModel { ModBrowseViewModel(get(), get(), get()) }
+    viewModel { ModBrowseViewModel(get(), get(), get(), get()) }
     viewModel { (modId: String, source: String) -> ModDetailViewModel(get(), get(), get(), modId, source) }
     viewModel { (uniqueId: String) -> InstalledModDetailViewModel(get(), get(), get(), get(), uniqueId) }
     viewModel { BackupListViewModel(androidContext(), get(), get(), get()) }

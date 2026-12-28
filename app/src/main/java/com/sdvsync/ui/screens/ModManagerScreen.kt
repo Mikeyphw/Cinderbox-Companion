@@ -65,6 +65,7 @@ fun ModManagerScreen(
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
         viewModel.setLocalInventoryVisible(true)
+        viewModel.refreshSafetyState()
         onPauseOrDispose { viewModel.setLocalInventoryVisible(false) }
     }
     val context = LocalContext.current

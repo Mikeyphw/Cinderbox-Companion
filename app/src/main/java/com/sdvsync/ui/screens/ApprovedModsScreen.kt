@@ -155,9 +155,8 @@ fun ApprovedDiscoverScreen(
 ) {
     val browse by browseViewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(browseViewModel) {
-        browseViewModel.refreshCatalogAccess()
-        browseViewModel.refreshInstalledSourceIds()
-        onPauseOrDispose {}
+        browseViewModel.setCatalogVisible(workspaceTab != WorkspaceTab.SAVED)
+        onPauseOrDispose { browseViewModel.setCatalogVisible(false) }
     }
     val ctx = LocalContext.current
     // Persist only public provider/mod identifiers, never account data or API keys.
@@ -328,7 +327,10 @@ fun ApprovedDiscoverScreen(
                 }
                 Text("Only on loaded results", color = Dark.Muted)
                 DiscoverFilter.entries.forEach { option ->
-                    ModsChoice(option.label, filter == option) { filter = option }
+                    ModsChoice(option.label, filter == option) {
+                        filter = option
+                        if (option == DiscoverFilter.INSTALLED) browseViewModel.refreshInstalledSourceIds()
+                    }
                 }
                 OutlinedButton(onClick = {
                     draftCategory = ""; draftIncludeTag = ""; draftExcludeTag = ""
@@ -497,9 +499,9 @@ fun ApprovedDiscoverScreen(
             }
         } else if (browse.searchNeedsMoreCharacters && filter != DiscoverFilter.SAVED) {
             item { ModsPanel("Keep typing", "Nexus search needs a longer query.") }
-        } else if (filter == DiscoverFilter.INSTALLED && browse.installedStatusUnavailable) {
-            item { ModsPanel("Installed status unavailable", "Local inventory could not be inspected. Browse all results or retry installed status.") {
-                TextButton(onClick = browseViewModel::refreshInstalledSourceIds) { Text("Retry installed status") }
+        } else if (filter == DiscoverFilter.INSTALLED && (browse.installedStatusUnavailable || browse.installedSourceIds.isEmpty())) {
+            item { ModsPanel("Installed status unavailable", "Refresh local installed status to match downloaded mods with these listings.") {
+                TextButton(onClick = browseViewModel::refreshInstalledSourceIds) { Text("Refresh installed status") }
             } }
         } else if (visibleBrowse.isEmpty()) {
             item { ModsPanel("No matching mods", "Try another filter, search, or category. No installed mods were changed.") }

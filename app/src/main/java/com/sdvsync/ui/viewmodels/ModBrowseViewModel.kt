@@ -1,6 +1,7 @@
 package com.sdvsync.ui.viewmodels
 
 import androidx.annotation.StringRes
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.R
@@ -97,19 +98,29 @@ internal fun searchNeedsMoreCharacters(query: String): Boolean {
 class ModBrowseViewModel(
     private val nexusSource: NexusModSource,
     private val dataStore: ModDataStore,
-    private val fileManager: ModFileManager
+    private val fileManager: ModFileManager,
+    private val savedState: SavedStateHandle = SavedStateHandle()
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "ModBrowseVM"
     }
 
-    private val _state = MutableStateFlow(ModBrowseState())
+    private val _state = MutableStateFlow(ModBrowseState(
+        searchQuery = savedState.get<String>("catalogQuery").orEmpty(),
+        category = savedState.get<String>("catalogCategory")?.let { name ->
+            BrowseCategory.entries.firstOrNull { it.name == name }
+        } ?: BrowseCategory.TRENDING
+    ))
     val state: StateFlow<ModBrowseState> = _state.asStateFlow()
 
+    private var installedBadgeJob: Job? = null
     private var browseJob: Job? = null
     private val requestGate = BrowseRequestGate()
     private var initialized = false
+    private var catalogVisible = false
+    private var catalogRequested = false
+    private var lastApiKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -119,6 +130,16 @@ class ModBrowseViewModel(
             _state.update { it.copy(filters = saved) }
             checkApiKey()
         }
+        viewModelScope.launch {
+            var revision = fileManager.inventoryChanges.value.revision
+            fileManager.inventoryChanges.collect { change ->
+                if (change.revision != revision) {
+                    revision = change.revision
+                    installedBadgeJob?.cancel()
+                    _state.update { it.copy(installedSourceIds = emptySet(), installedStatusUnavailable = true) }
+                }
+            }
+        }
     }
 
     private fun checkApiKey() {
@@ -126,23 +147,34 @@ class ModBrowseViewModel(
         refreshCatalogAccess()
     }
 
-    /** The legacy configuration screen is a different route. Recheck its saved key on return. */
+    fun setCatalogVisible(visible: Boolean) {
+        catalogVisible = visible
+        if (visible) refreshCatalogAccess()
+    }
+
+    /** Key presence is local; only an active online tab initiates a catalog request. */
     fun refreshCatalogAccess() {
         if (!initialized) return
-        val hasApiKey = runCatching { !dataStore.getNexusApiKey().isNullOrBlank() }.getOrDefault(false)
+        val key = runCatching { dataStore.getNexusApiKey()?.takeIf { it.isNotBlank() } }.getOrNull()
+        val hasApiKey = key != null
         val current = _state.value
-        if (current.hasApiKey == hasApiKey) return
-        _state.update { it.copy(hasApiKey = hasApiKey) }
+        val keyChanged = lastApiKey != key || current.hasApiKey != hasApiKey
+        lastApiKey = key
+        if (keyChanged) {
+            catalogRequested = false
+            _state.update { it.copy(hasApiKey = hasApiKey) }
+        }
         if (hasApiKey) {
-            requestCatalog(current.searchQuery, current.filters, current.category, debounce = false)
-        } else {
+            if (catalogVisible && (!catalogRequested || keyChanged))
+                requestCatalog(current.searchQuery, current.filters, current.category, debounce = false)
+        } else if (keyChanged) {
+            catalogRequested = false
             beginBrowseRequest()
             _state.update { it.copy(mods = emptyList(), totalResults = 0, page = 0, hasMore = false,
                 isLoading = false, isLoadingMore = false, error = null, loadMoreError = null) }
         }
     }
 
-    private var installedBadgeJob: Job? = null
 
     /** Optional local enrichment. Broken or inaccessible Mods cannot stop browsing. */
     fun refreshInstalledSourceIds() {
@@ -171,6 +203,7 @@ class ModBrowseViewModel(
                 val valid = nexusSource.validateApiKey(normalizedKey)
                 if (valid) {
                     dataStore.setNexusApiKey(normalizedKey)
+                    lastApiKey = normalizedKey
                     _state.update { it.copy(hasApiKey = true, isValidatingKey = false) }
                     loadCategory(BrowseCategory.TRENDING)
                 } else {
@@ -199,6 +232,10 @@ class ModBrowseViewModel(
     }
 
     fun removeApiKey() {
+        catalogRequested = false
+        lastApiKey = null
+        savedState.remove<String>("catalogQuery")
+        savedState.remove<String>("catalogCategory")
         requestGate.next()
         browseJob?.cancel()
         browseJob = null
@@ -261,6 +298,9 @@ class ModBrowseViewModel(
         category: BrowseCategory,
         debounce: Boolean
     ) {
+        catalogRequested = true
+        savedState["catalogQuery"] = query
+        savedState["catalogCategory"] = category.name
         val normalized = query.trim()
         val needsMore = searchNeedsMoreCharacters(query)
         val generation = beginBrowseRequest()

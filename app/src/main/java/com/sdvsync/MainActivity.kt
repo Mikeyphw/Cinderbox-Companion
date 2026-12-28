@@ -449,6 +449,14 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
         }
     }
 
+    // Explicit legacy Steam routes also unlock saved-session recovery.
+    val steamAuthenticator: SteamAuthenticator = org.koin.compose.koinInject()
+    LifecycleResumeEffect(currentRoute) {
+        if (currentRoute in setOf("saves_advanced", "game_setup_advanced", "steam_diagnostics"))
+            steamAuthenticator.activateWorkspace()
+        onPauseOrDispose {}
+    }
+
     // All navigation destinations, including Steam and Advanced Mods, must respect
     // the actual phone status bar on Android edge-to-edge. Consume once here.
     NavHost(
@@ -868,15 +876,11 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
     val migrationViewModel: CinderboxMigrationViewModel = koinViewModel()
     val migrationState by migrationViewModel.state.collectAsState()
 
-    LaunchedEffect(Unit) { updateViewModel.checkForUpdate() }
-    LifecycleResumeEffect(Unit) {
-        migrationViewModel.check()
-        onPauseOrDispose {}
-    }
 
     val steamClientManager: SteamClientManager = org.koin.compose.koinInject()
     val steamConnection by steamClientManager.connectionState.collectAsState()
     val mainNavController = rememberNavController()
+    val workspaceOwner = remember(parentNavController) { parentNavController.getBackStackEntry("main") }
 
     val context = LocalContext.current
     val workspacePrefs = remember(context) { context.getSharedPreferences("workspace_navigation_v1", Context.MODE_PRIVATE) }
@@ -893,6 +897,13 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
     val mainBackStackEntry by mainNavController.currentBackStackEntryAsState()
     val mainCurrentRoute = mainBackStackEntry?.destination?.route
     val activeTab = WorkspaceNavigationPolicy.tabForRoute(mainCurrentRoute)
+    val steamAuthenticator: SteamAuthenticator = org.koin.compose.koinInject()
+    LifecycleResumeEffect(activeTab?.workspace) {
+        if (activeTab?.workspace == Workspace.STEAM) steamAuthenticator.activateWorkspace()
+        if (activeTab?.workspace == Workspace.LOCAL || activeTab?.workspace == Workspace.STEAM)
+            migrationViewModel.check()
+        onPauseOrDispose {}
+    }
     fun rememberTab(tab: WorkspaceTab) {
         when (tab.workspace) {
             Workspace.LOCAL -> lastLocal = tab.route
@@ -951,10 +962,11 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             onSettings = { navigateToPrimaryTab("settings") },
             onOverview = { navigateToPrimaryTab("home") },
             onOperations = { parentNavController.navigate("operation_center") { launchSingleTop = true } },
-            onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } })
+            onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } },
+            onCheckUpdates = updateViewModel::checkForUpdate)
         NavHost(
             navController = mainNavController,
-            startDestination = "mods",
+            startDestination = startupRoute,
             modifier = Modifier
                 .weight(1f)
                 .testTag("cinderbox.shell.content")
@@ -1009,6 +1021,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                 composable(tab.route) {
                     ApprovedModsScreen(
                         workspaceTab = tab,
+                        viewModel = koinViewModel<ModManagerViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-local"),
                         onOpenDiscover = { navigateToPrimaryTab(WorkspaceTab.EXPLORE.route) },
                         onOpenInstalledMod = { uniqueId ->
                             parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
@@ -1022,13 +1035,14 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                     )
                 }
             }
-            composable(WorkspaceTab.HEALTH.route) { WorkspaceHealthScreen() }
-            composable(WorkspaceTab.MOD_BACKUPS.route) { WorkspaceModBackupsScreen() }
+            composable(WorkspaceTab.HEALTH.route) { WorkspaceHealthScreen(koinViewModel<ModManagerViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-local")) }
+            composable(WorkspaceTab.MOD_BACKUPS.route) { WorkspaceModBackupsScreen(koinViewModel<ModManagerViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-local")) }
 
             listOf(WorkspaceTab.EXPLORE, WorkspaceTab.SEARCH, WorkspaceTab.CATEGORIES, WorkspaceTab.SAVED).forEach { tab ->
                 composable(tab.route) {
                     ApprovedDiscoverScreen(
                         workspaceTab = tab,
+                        browseViewModel = koinViewModel<ModBrowseViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-discover"),
                         onBack = { mainNavController.popBackStack() },
                         onBrowseMods = { parentNavController.navigate("mods_browse") },
                         onOpenRemoteMod = { modId, source ->

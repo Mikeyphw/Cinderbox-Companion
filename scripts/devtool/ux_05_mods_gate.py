@@ -36,7 +36,7 @@ def check(root:Path=ROOT)->dict:
     assert 'onOpenInstalledMod = { uniqueId ->' in main
     assert 'parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")' in main
     assert 'composable("mods_browse")' in main and 'route = "installed_mod/{uniqueId}"' in main
-    assert 'startDestination = "mods"' in main and 'startDestination = "main"' in main
+    assert 'startDestination = startupRoute' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.mods' in view and 'cinderbox.mods.sections' in view
     for label in ('My Mods','Discover','Installed','Updates','Profiles',
                   'Browse mod catalog','No installed mods found',

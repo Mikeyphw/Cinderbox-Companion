@@ -9,6 +9,9 @@ import com.sdvsync.mods.models.InstallResult
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.util.ZipBudget
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.nio.file.Files
 import java.security.DigestInputStream
@@ -42,6 +45,15 @@ class ModFileManager(
     private var isolatedBulkReview: Pair<ModBulkPreview, BulkFolderReview>? = null
     private var organizationReview: Pair<OrganizationPreview, BulkFolderReview>? = null
 
+    /** Display-cache notification only. Never used as an installation approval. */
+    data class InventoryChange(val revision: Long, val installed: List<InstalledMod>? = null)
+    private val _inventoryChanges = MutableStateFlow(InventoryChange(0))
+    val inventoryChanges = _inventoryChanges.asStateFlow()
+
+    private fun publishInventoryChange(installed: List<InstalledMod>? = null) {
+        _inventoryChanges.update { InventoryChange(it.revision + 1, installed) }
+    }
+
     fun isModsDirAccessible(): Boolean = modsDir.exists() && modsDir.isDirectory && modsDir.canRead()
 
     /** Independent observation, even when strict inventory or recovery fails. */
@@ -65,7 +77,7 @@ class ModFileManager(
         check(inventory.none { it.folderName == snapshot.folder && !it.manifest.uniqueID.equals(manifest.uniqueID, true) }) { "Snapshot target belongs to another mod" }
         val target = safeFolder(snapshot.folder)
         check(!target.exists() || inventory.any { it.folderName == snapshot.folder }) { "Snapshot target is not a mod" }
-        return safety.restore(id)
+        return safety.restore(id).also { if (it) publishInventoryChange() }
     }
 
     /** A read-only review of all destination changes. ZIP extraction uses existing budgets. */
@@ -281,7 +293,7 @@ class ModFileManager(
         }
         return profileTransactions.apply(preview.steps.map {
             ProfileFolderMove(it.fromFolder, it.toFolder)
-        })
+        }).also { if (it > 0) publishInventoryChange() }
     }
 
     private val profileSwitches get() = ProfileSwitchStore(context.noBackupFilesDir, modsDir)
@@ -298,6 +310,7 @@ class ModFileManager(
                 !Files.exists(to.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Profile rename collision" }
         }
         return profileTransactions.apply(preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) })
+            .also { if (it > 0) publishInventoryChange() }
     }
 
     @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int {
@@ -443,6 +456,7 @@ class ModFileManager(
         organizationReview = null
         isolatedBulkReview = null
         check(bulkTransactions.recoverOrganization()) { "Recovery could not be verified; inspect original and destination folders manually" }
+        publishInventoryChange()
     }
 
     @Synchronized fun organizationInventory(): OrganizationInventory {
@@ -515,7 +529,7 @@ class ModFileManager(
         }
         if (approved.request.action == OrganizationAction.UNDO)
             ModOrganization.validateUndo(held.second.kind, held.second.moves, current)
-        return bulkTransactions.applyOrganization(held.second, fingerprint)
+        return bulkTransactions.applyOrganization(held.second, fingerprint).also { if (it > 0) publishInventoryChange() }
     }
 
     @Synchronized fun commitReviewedSelection(approved: ModBulkPreview, stopped: Boolean,
@@ -534,7 +548,7 @@ class ModFileManager(
             held.second.moves == now.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }) {
             "Mod inventory or intended operation changed since review"
         }
-        return bulkTransactions.applyOrganization(held.second, now.inventoryFingerprint)
+        return bulkTransactions.applyOrganization(held.second, now.inventoryFingerprint).also { if (it > 0) publishInventoryChange() }
     }
 
     @Synchronized fun enableMod(folderName: String): Boolean {
@@ -565,7 +579,7 @@ class ModFileManager(
         if (target.exists()) return false
         val source = safeFolder(from)
         check(File(source, "manifest.json").isFile) { "Not a mod folder" }
-        return source.renameTo(target)
+        return source.renameTo(target).also { if (it) publishInventoryChange() }
     }
 
     /** Remove one validated mod folder, never an arbitrary path. */
@@ -585,6 +599,7 @@ class ModFileManager(
             check(folder.renameTo(held)) { "Cannot stage mod removal" }
             check(held.deleteRecursively()) { "Could not finish mod removal" }
             safety.complete()
+            publishInventoryChange()
             AppLogger.i(TAG, "Removed $folderName; retained snapshot ${snapshot.id}")
             return true
         } catch (failure: Exception) {
@@ -622,8 +637,15 @@ class ModFileManager(
             val count = batchTransactions.install(entries, snapshot = { target ->
                 check(safety.snapshot(target) != null) { "Unable to retain pre-install mod snapshot" }
             }, expectedExistingDigest = currentReview.existingDigest)
-            check(count == entries.size) { "Incomplete mod batch installation" }
-            val installed = entries.mapNotNull { parseMod(safeFolder(it.targetName)) }
+            // The transaction has committed: even an unreadable postimage must invalidate display state.
+            val installed = try {
+                check(count == entries.size) { "Incomplete mod batch installation" }
+                entries.mapNotNull { parseMod(safeFolder(it.targetName)) }
+            } catch (failure: Exception) {
+                publishInventoryChange()
+                throw failure
+            }
+            publishInventoryChange(installed.takeIf { it.size == entries.size })
             AppLogger.i(TAG, "Installed mod archive as an atomic batch ($count mods)")
             return InstallResult.Success(installed)
         } catch (e: Exception) {

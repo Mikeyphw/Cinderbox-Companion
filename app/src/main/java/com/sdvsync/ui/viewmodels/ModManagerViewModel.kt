@@ -191,6 +191,10 @@ class ModManagerViewModel(
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
     private val dependencyQueue = DependencyQueue(context)
     private val inventoryGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val inventoryLock = Any()
+    private var inventoryRevision = -1L
+    private var inventoryEpoch = 0L
+    private var inventoryLoading = false
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -198,10 +202,19 @@ class ModManagerViewModel(
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
     init {
-        refreshSafetyState()
         viewModelScope.launch {
             CinderboxLayoutEvents.changed.collect {
-                if (localInventoryVisible.get()) loadInstalledMods()
+                synchronized(inventoryLock) {
+                    inventoryEpoch++
+                    inventoryRevision = -1L
+                }
+                ensureLocalInventory()
+            }
+        }
+        viewModelScope.launch {
+            fileManager.inventoryChanges.collect { change ->
+                reconcileInventoryChange(change)
+                ensureLocalInventory()
             }
         }
     }
@@ -355,16 +368,47 @@ class ModManagerViewModel(
     /** Downloads uses the review state only; local inventory is loaded on local screen entry. */
     fun setLocalInventoryVisible(visible: Boolean) {
         localInventoryVisible.set(visible)
-        if (visible) loadInstalledMods()
+        if (visible) {
+            ensureLocalInventory()
+            loadProfiles()
+        }
+    }
+
+    private fun reconcileInventoryChange(change: ModFileManager.InventoryChange) {
+        synchronized(inventoryLock) {
+            // StateFlow may conflate commits. Only apply a consecutive, complete delta.
+            if (!inventoryLoading && change.revision == inventoryRevision + 1 &&
+                inventoryRevision >= 0 && change.installed != null &&
+                !_state.value.isLoading && _state.value.error == null) {
+                applyInstalledResults(change.installed)
+                inventoryRevision = change.revision
+            }
+        }
+    }
+
+    private fun ensureLocalInventory() {
+        synchronized(inventoryLock) {
+            if (localInventoryVisible.get() && !inventoryLoading &&
+                inventoryRevision != fileManager.inventoryChanges.value.revision) loadInstalledMods()
+        }
     }
 
     fun loadInstalledMods() {
+        val epoch = synchronized(inventoryLock) {
+            if (inventoryLoading) return
+            inventoryLoading = true
+            inventoryEpoch
+        }
         val generation = inventoryGeneration.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
+            var observedRevision = fileManager.inventoryChanges.value.revision
             if (generation != inventoryGeneration.get()) return@launch
             _state.update { it.copy(isLoading = true, error = null) }
             try {
-                val mods = fileManager.listInstalledMods()
+                val (mods, revision) = synchronized(fileManager) {
+                    fileManager.listInstalledMods() to fileManager.inventoryChanges.value.revision
+                }
+                observedRevision = revision
                 if (generation != inventoryGeneration.get()) return@launch
                 // Publish local inventory before reading optional update metadata.
                 _state.update {
@@ -405,6 +449,14 @@ class ModManagerViewModel(
                 _state.update {
                     if (generation == inventoryGeneration.get()) it.copy(isLoading = false, error = e.message ?: "Failed to load mods") else it
                 }
+            } finally {
+                synchronized(inventoryLock) {
+                    inventoryRevision = if (epoch == inventoryEpoch) observedRevision else -1L
+                    inventoryLoading = false
+                }
+                // Consume a single concurrent install delta rather than rewalking the library.
+                reconcileInventoryChange(fileManager.inventoryChanges.value)
+                ensureLocalInventory()
             }
         }
     }
@@ -727,7 +779,7 @@ class ModManagerViewModel(
     }
 
     private fun applyInstalledResults(installed: List<InstalledMod>) {
-        if (!localInventoryVisible.get() || _state.value.isLoading || _state.value.error != null) return
+        if (_state.value.isLoading || _state.value.error != null) return
         val folders = installed.map { it.folderName }.toSet()
         _state.update { state ->
             val mods = (state.installedMods.filterNot { it.folderName in folders } + installed)
@@ -839,7 +891,7 @@ class ModManagerViewModel(
                         _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null, pendingReplacement = null,
                             importMessage = "Installed: ${installedResult.mods.joinToString { m -> m.manifest.name }}" +
                                 if (metadataSaved) "" else " (source metadata could not be saved)") }
-                        applyInstalledResults(installedResult.mods)
+                        // ModFileManager publishes the committed destination delta to all local owners.
                     }
                     is InstallResult.Error -> _state.update {
                         it.copy(importMessage = "Installation rejected: ${installedResult.message}") }
@@ -897,11 +949,11 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { fileManager.restoreSnapshot(id) }.onSuccess { restored ->
                 _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
-                loadInstalledMods()
+                if (localInventoryVisible.get()) ensureLocalInventory()
             }.onFailure { error ->
                 _state.update { it.copy(importMessage = "Restore failed: ${error.message}") }
             }
-            refreshSafetyState()
+            if (_state.value.hasPendingReview) refreshSafetyState() else refreshRetainedSnapshots()
         }
     }
 

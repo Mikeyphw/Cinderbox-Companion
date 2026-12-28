@@ -107,6 +107,15 @@ class SteamAuthenticator(
     @Volatile
     private var wasLoggedIn = false
 
+    // A saved credential is not itself permission to cold-start Steam while browsing mods.
+    @Volatile private var workspaceActivated = false
+
+    fun activateWorkspace() {
+        if (BuildConfig.CBNX_LAB) return
+        workspaceActivated = true
+        requestSavedSessionRecovery("steam_workspace")
+    }
+
     @Volatile
     private var isUserDisconnect = false
 
@@ -147,6 +156,7 @@ class SteamAuthenticator(
     @Synchronized
     private fun requestSavedSessionRecovery(reason: String) {
         if (BuildConfig.CBNX_LAB) return
+        if (!workspaceActivated && !wasLoggedIn) return
         if (isUserDisconnect || !sessionStore.hasSession() || clientManager.isLoggedIn) return
         if (autoReconnectJob?.isActive == true) {
             reconnectWakeups.trySend(Unit)

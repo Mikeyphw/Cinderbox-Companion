@@ -22,7 +22,7 @@ import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
                     onSelect: (Workspace) -> Unit, onQueue: () -> Unit,
                     onSettings: () -> Unit, onOverview: () -> Unit,
-                    onOperations: () -> Unit, onInstallations: () -> Unit) {
+                    onOperations: () -> Unit, onInstallations: () -> Unit, onCheckUpdates: () -> Unit = {}) {
     var expanded by remember { mutableStateOf(false) }
     Surface(color = Dark.Paper, modifier = Modifier.fillMaxWidth().testTag("cbwork01.shell.top")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -46,6 +46,8 @@ fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
                     DropdownMenuItem(text = { Text("Game installations") },
                         modifier = Modifier.testTag("cbwork01.global.installations"),
                         onClick = { expanded = false; onInstallations() })
+                    DropdownMenuItem(text = { Text("Check app updates") },
+                        onClick = { expanded = false; onCheckUpdates() })
                     DropdownMenuItem(text = { Text("Operation history") },
                         modifier = Modifier.testTag("cbwork01.global.operations"),
                         onClick = { expanded = false; onOperations() })
