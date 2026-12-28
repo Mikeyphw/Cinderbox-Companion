@@ -79,7 +79,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
-      - name: Compile and test production Android debug on exact source
+      - name: Compile, lint and test production Android debug on exact source
         shell: bash
         env:
           HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
@@ -88,4 +88,4 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           sdkmanager --install 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0'
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

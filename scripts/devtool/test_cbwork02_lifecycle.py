@@ -9,11 +9,15 @@ class WorkspaceLifecycle(unittest.TestCase):
         return (ROOT / path).read_text()
 
     def test_workplace_models_share_only_the_main_owner(self):
-        main = self.read("MainActivity.kt").split("fun MainScreen(", 1)[1]
+        activity = self.read("MainActivity.kt")
+        main = activity.split("fun MainScreen(", 1)[1]
         self.assertEqual(main.count('key = "workspace-local"'), 3)
         self.assertEqual(main.count('key = "workspace-discover-${tab.name}"'), 1)
         self.assertIn('key = "workspace-discover-COLLECTIONS"', main)
-        self.assertIn('getBackStackEntry("main")', main)
+        self.assertIn('composable("main") { entry ->\n            MainScreen(parentNavController = navController, workspaceOwner = entry)', activity)
+        self.assertIn("workspaceOwner: NavBackStackEntry", main)
+        self.assertNotIn('getBackStackEntry("main")', main)
+        self.assertEqual(main.count("viewModelStoreOwner = workspaceOwner"), 8)
         self.assertIn('startDestination = startupRoute', main)
         self.assertNotIn("LaunchedEffect(Unit) { updateViewModel.checkForUpdate() }", main)
 
