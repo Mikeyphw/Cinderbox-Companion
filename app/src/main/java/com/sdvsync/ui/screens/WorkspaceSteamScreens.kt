@@ -79,11 +79,11 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
         item {
             Text(if (name == null) "Save backups" else name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (name != null) OutlinedButton(enabled = !detail.isRestoring, onClick = { selected = null }) { Text("All saves") }
+                if (name != null) OutlinedButton(enabled = !detail.isRestoring, onClick = { selected = null }, border = null) { Text("All saves") }
                 OutlinedButton(enabled = !index.loading && !detail.isRestoring, onClick = {
                     model.loadWorkspaceIndex()
                     name?.let(model::loadBackups)
-                }) { Text("Refresh") }
+                }, border = null) { Text("Refresh") }
                 if (name == null) TextButton(onClick = onOpenSaves) { Text("Local saves") }
             }
             if (index.loading || (matches && (detail.isLoading || detail.isRestoring))) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -166,7 +166,7 @@ internal fun WorkspaceSteamAccountScreen(onConnect: () -> Unit, onOpenCloud: () 
                     Text("Connect Steam")
                 }
                 if (remembered || loggedIn || connection == ConnectionState.CONNECTING || connection == ConnectionState.CONNECTED)
-                    OutlinedButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.account.logout")) {
+                    OutlinedButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.account.logout"), border = null) {
                         Text("Disconnect and forget session")
                     }
             }

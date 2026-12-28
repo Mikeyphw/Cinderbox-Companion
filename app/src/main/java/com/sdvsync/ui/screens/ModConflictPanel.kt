@@ -66,7 +66,7 @@ internal fun ModConflictPanel(model: ModManagerViewModel, state: ModHealthState,
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Findings", "File owners", "Log evidence").forEachIndexed { index, label ->
                 FilterChip(selected = tab == index, onClick = { tab = index; search = "" },
-                    modifier = Modifier.weight(1f), label = { Text(label) })
+                    modifier = Modifier.weight(1f), label = { Text(label) }, border = null)
             }
         }
         OutlinedTextField(search, { search = it }, singleLine = true, label = { Text("Search mods, paths or targets") },
@@ -74,7 +74,7 @@ internal fun ModConflictPanel(model: ModManagerViewModel, state: ModHealthState,
         if (copied) Text("Copied inspection paths and guidance.", style = MaterialTheme.typography.bodySmall)
         if (tab == 2) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = onImportLog, enabled = !state.importingLog) { Text("Open SMAPI log") }
+                OutlinedButton(onClick = onImportLog, enabled = !state.importingLog, border = null) { Text("Open SMAPI log") }
                 TextButton(onClick = model::clearSmapiLog, enabled = state.log != null && !state.importingLog) { Text("Clear log") }
             }
             if (state.importingLog) LinearProgressIndicator(Modifier.fillMaxWidth())

@@ -285,7 +285,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                                     selected = state.selectedBranch == branch.name,
                                     onClick = { viewModel.selectBranch(branch.name) },
                                     label = { Text(branch.name) },
-                                    colors = filterChipColors
+                                    colors = filterChipColors, border = null
                                 )
                             }
                         }
@@ -380,7 +380,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                                 selected = state.selectedOs == os,
                                 onClick = { viewModel.selectOs(os) },
                                 label = { Text(label) },
-                                colors = filterChipColors
+                                colors = filterChipColors, border = null
                             )
                         }
                     }

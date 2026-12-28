@@ -218,7 +218,14 @@ class ModFileManager(
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
-        if (!modsDir.exists()) return emptyList()
+        if (!modsDir.exists()) {
+            val parent = modsDir.parentFile
+            check(parent != null && parent.isDirectory && parent.canRead() &&
+                java.nio.file.Files.notExists(modsDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                "Cannot read the Cinderbox Mods directory. Grant direct file access and retry."
+            }
+            return emptyList()
+        }
 
         // Preserve legacy .disabled migration without moving the containing category.
         check(safety.recover()) { "An interrupted mod operation needs recovery" }

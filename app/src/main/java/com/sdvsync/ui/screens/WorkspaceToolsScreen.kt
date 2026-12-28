@@ -33,7 +33,7 @@ internal fun WorkspaceToolsScreen(tab: WorkspaceTab, description: String, action
         Text(tab.title, style = MaterialTheme.typography.headlineMedium, color = Dark.Ink)
         Text(description, color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
         actions.forEach { action ->
-            OutlinedButton(onClick = action.onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            OutlinedButton(onClick = action.onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), border = null) {
                 Text(action.title)
             }
         }
@@ -89,8 +89,8 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = model::refreshRetainedSnapshots,
                     enabled = !state.isLoadingSnapshots && !state.isRestoringSnapshot,
-                    modifier = Modifier.weight(1f)) { Text("Refresh") }
-                OutlinedButton(onClick = { showConfigs = true }, modifier = Modifier.weight(1f)) { Text("Config backups") }
+                    modifier = Modifier.weight(1f), border = null) { Text("Refresh") }
+                OutlinedButton(onClick = { showConfigs = true }, modifier = Modifier.weight(1f), border = null) { Text("Config backups") }
             }
             if (state.isLoadingSnapshots || state.isRestoringSnapshot) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.snapshotError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -141,7 +141,7 @@ internal fun WorkspaceCollectionsScreen(model: com.sdvsync.ui.viewmodels.ModBrow
                 if (!state.hasApiKey) Button(onClick = onConfigure) { Text("Configure Nexus") }
                 else Button(enabled = !state.collectionLoading, onClick = { model.loadCollections() },
                     modifier = Modifier.testTag("cbwork05.collections.load")) { Text(if (state.collections.isEmpty()) "Load collections" else "Refresh") }
-                OutlinedButton(onClick = { openCollection("https://www.nexusmods.com/games/stardewvalley/collections") }) { Text("Nexus website") }
+                OutlinedButton(onClick = { openCollection("https://www.nexusmods.com/games/stardewvalley/collections") }, border = null) { Text("Nexus website") }
             }
             if (state.collectionLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.collectionError?.let { Text(androidx.compose.ui.res.stringResource(it.messageRes), color = MaterialTheme.colorScheme.error) }
@@ -159,7 +159,7 @@ internal fun WorkspaceCollectionsScreen(model: com.sdvsync.ui.viewmodels.ModBrow
         }
         if (state.collectionHasMore) item {
             OutlinedButton(enabled = !state.collectionLoading, onClick = { model.loadCollections(append = true) },
-                modifier = Modifier.fillMaxWidth()) { Text("Load more collections") }
+                modifier = Modifier.fillMaxWidth(), border = null) { Text("Load more collections") }
         }
     }
 }

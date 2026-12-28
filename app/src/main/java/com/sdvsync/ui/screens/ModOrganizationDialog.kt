@@ -81,7 +81,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                     StoppedGameConfirmation(stopped, { stopped = it }, !busy)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = model::dismissOrganizationPreview, enabled = !busy,
-                            modifier = Modifier.weight(1f)) { Text("Back") }
+                            modifier = Modifier.weight(1f), border = null) { Text("Back") }
                         Button(onClick = { model.confirmOrganization(preview, stopped) },
                             enabled = stopped && !busy && !BuildConfig.CBNX_LAB,
                             modifier = Modifier.weight(1f).testTag("cbmod10.apply")) { Text("Apply changes") }
@@ -89,9 +89,9 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                 } else if (inventory != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Move mods") }
-                        else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Move mods") }
+                        else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f), border = null) { Text("Move mods") }
                         if (tab == 1) Button(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { Text("Categories") }
-                        else OutlinedButton(onClick = { tab = 1 }, modifier = Modifier.weight(1f)) { Text("Categories") }
+                        else OutlinedButton(onClick = { tab = 1 }, modifier = Modifier.weight(1f), border = null) { Text("Categories") }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(categoryLabel(category), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -147,10 +147,10 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                             model.previewOrganization(OrganizationRequest(OrganizationAction.RENAME_CATEGORY,
                                 sourceCategory = category, destinationCategory = path))
                         }, enabled = category.isNotEmpty() && validName && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.rename-preview")) { Text("Review rename category") }
+                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.rename-preview"), border = null) { Text("Review rename category") }
                         OutlinedButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.REMOVE_EMPTY_CATEGORY,
                             sourceCategory = category)) }, enabled = category.isNotEmpty() && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.remove-preview")) { Text("Review remove empty category") }
+                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.remove-preview"), border = null) { Text("Review remove empty category") }
                         Spacer(Modifier.weight(1f))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -244,7 +244,7 @@ internal fun ReviewedBulkDialog(preview: ModBulkPreview, model: ModManagerViewMo
                 if (preview.productionInventory) StoppedGameConfirmation(stopped, { stopped = it }, !checking && !applying)
                 else Text("Live bulk apply is not enabled in the isolated fixture/lab.", style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = model::dismissBulkPreview, enabled = !applying, modifier = Modifier.weight(1f)) { Text("Close preview") }
+                    OutlinedButton(onClick = model::dismissBulkPreview, enabled = !applying, modifier = Modifier.weight(1f), border = null) { Text("Close preview") }
                     if (preview.productionInventory) Button(onClick = { model.confirmReviewedSelection(preview, stopped) },
                         enabled = stopped && !checking && !applying && observation != GameSessionObservation.RUNNING &&
                             preview.blockers.isEmpty() && preview.steps.isNotEmpty() && preview.filesystemWitness != null && !BuildConfig.CBNX_LAB,

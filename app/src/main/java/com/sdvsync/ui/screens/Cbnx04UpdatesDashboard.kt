@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -53,7 +52,7 @@ internal fun Cbnx04UpdatesDashboard(
             else -> {
                 for (entry in dashboard.entries) {
                     Surface(shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = null,
                         modifier = Modifier.fillMaxWidth().testTag("cbnx04d.updates.item")) {
                         Column(Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -87,7 +86,7 @@ internal fun Cbnx04UpdatesDashboard(
                                 }
                             }
                             if (entry.nexusModId != null) {
-                                OutlinedButton(onClick = { onOpenNexusMod(entry.nexusModId) }) {
+                                OutlinedButton(onClick = { onOpenNexusMod(entry.nexusModId) }, border = null) {
                                     Text("View Nexus mod")
                                 }
                             }

@@ -2,6 +2,7 @@ package com.sdvsync.fileaccess
 
 import android.content.Context
 import com.sdvsync.BuildConfig
+import com.sdvsync.saves.SaveFileManager
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.edit
@@ -25,7 +26,7 @@ class FileAccessDetector(private val context: Context) {
     /** Default order prioritizes the user-granted SAF tree over global/privileged access. */
     fun detectBestStrategy(): FileAccessStrategy {
         if (BuildConfig.CBNX_LAB) return ManualFileAccess()
-        SAFFileAccess.createInstance(context)?.let {
+        SAFFileAccess.createInstance(context)?.takeIf { safMatchesActiveInstallation(it) }?.let {
             AppLogger.d(TAG, "detectBestStrategy: selected ${it.name}")
             return it
         }
@@ -48,6 +49,13 @@ class FileAccessDetector(private val context: Context) {
     fun resolveStrategy(): FileAccessStrategy {
         if (BuildConfig.CBNX_LAB) return ManualFileAccess()
         val preferred = getPreferredStrategy() ?: return detectBestStrategy()
+        // A staging tree is only used when explicitly chosen. Never remap a Cinderbox
+        // save operation to an unrelated live installation's persisted SAF tree.
+        if (preferred.equals("saf", true) || preferred.equals("saf (staging)", true)) {
+            val saf = SAFFileAccess.createInstance(context)
+            if (saf != null && (safMatchesActiveInstallation(saf) || saf.basePath == SAFFileAccess.STAGING_BASE_PATH)) return saf
+            return detectBestStrategy()
+        }
         val available = availableMethods()
         if (available.any { it.equals(preferred, ignoreCase = true) }) {
             AppLogger.d(TAG, "resolveStrategy: using preferred '$preferred'")
@@ -56,6 +64,13 @@ class FileAccessDetector(private val context: Context) {
         AppLogger.d(TAG, "resolveStrategy: preferred '$preferred' not available, auto-detecting")
         return detectBestStrategy()
     }
+
+    private fun safMatchesActiveInstallation(saf: SAFFileAccess): Boolean =
+        SafSaveTreePolicy.usableAutomatically(when (saf.basePath) {
+            SaveFileManager.CINDERBOX_SAVE_PATH -> SafSaveTreePolicy.Destination.CINDERBOX
+            SaveFileManager.SDV_SAVE_PATH -> SafSaveTreePolicy.Destination.OFFICIAL
+            else -> SafSaveTreePolicy.Destination.STAGING
+        }, isCinderboxMode())
 
     /**
      * Get a specific strategy by name.
@@ -68,7 +83,9 @@ class FileAccessDetector(private val context: Context) {
         }
         "shizuku" -> ShizukuFileAccess()
         "all files" -> AllFilesAccess()
-        "saf", "saf (staging)" -> SAFFileAccess.createInstance(context) ?: ManualFileAccess()
+        "saf", "saf (staging)" -> SAFFileAccess.createInstance(context)
+            ?.takeIf { safMatchesActiveInstallation(it) || it.basePath == SAFFileAccess.STAGING_BASE_PATH }
+            ?: detectBestStrategy()
         "manual" -> ManualFileAccess()
         else -> detectBestStrategy()
     }
@@ -117,6 +134,13 @@ class FileAccessDetector(private val context: Context) {
     fun isAllFilesUsable(): Boolean = !BuildConfig.CBNX_LAB && (AllFilesAccess.isAvailable() ||
         (isCinderboxMode() && AllFilesAccess.isPermissionGranted()))
 
+    fun hasObservedAllFilesAccess(): Boolean {
+        if (!isAllFilesUsable()) return false
+        val path = if (isCinderboxMode()) SaveFileManager.CINDERBOX_SAVE_PATH else SaveFileManager.SDV_SAVE_PATH
+        val folder = java.io.File(path)
+        return folder.isDirectory && folder.canRead() && folder.list() != null
+    }
+
     fun isCinderboxMigrationDontAsk(): Boolean = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         .getBoolean(KEY_LAYOUT_DONT_ASK, false)
 
@@ -157,7 +181,9 @@ class FileAccessDetector(private val context: Context) {
         if (Build.VERSION.SDK_INT < 30) return false
         if (!cinderboxMode) return false
         if (Environment.isExternalStorageManager()) return false
-        if (resolveStrategy() is RootFileAccess || resolveStrategy() is ShizukuFileAccess) return false
+        val strategy = resolveStrategy()
+        if (strategy is RootFileAccess || strategy is ShizukuFileAccess ||
+            (strategy is SAFFileAccess && safMatchesActiveInstallation(strategy))) return false
         return true
     }
 }

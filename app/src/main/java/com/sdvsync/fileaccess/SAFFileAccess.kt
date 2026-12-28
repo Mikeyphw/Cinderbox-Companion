@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
+import com.sdvsync.cinderbox.CinderboxPaths
 import androidx.documentfile.provider.DocumentFile
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.saves.SaveFileManager
@@ -49,7 +51,17 @@ class SAFFileAccess(
          */
         fun isStaging(context: Context): Boolean {
             val uri = getPersistedUri(context) ?: return false
-            return !uri.toString().contains("com.chucklefish.stardewvalley")
+            return logicalBase(uri) == STAGING_BASE_PATH
+        }
+
+        /** Only exact primary-storage Saves trees identify a live installation. */
+        private fun logicalBase(uri: Uri): String {
+            val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            return when (SafSaveTreePolicy.classify(uri.authority, id)) {
+                SafSaveTreePolicy.Destination.CINDERBOX -> CinderboxPaths.SAVES_DIR
+                SafSaveTreePolicy.Destination.OFFICIAL -> SaveFileManager.SDV_SAVE_PATH
+                SafSaveTreePolicy.Destination.STAGING -> STAGING_BASE_PATH
+            }
         }
 
         /** Persist a tree URI grant across app restarts. */
@@ -97,7 +109,7 @@ class SAFFileAccess(
         /** Create an instance if available, null otherwise. Auto-detects staging vs direct. */
         fun createInstance(context: Context): SAFFileAccess? {
             val uri = getPersistedUri(context) ?: return null
-            val basePath = if (isStaging(context)) STAGING_BASE_PATH else SaveFileManager.SDV_SAVE_PATH
+            val basePath = logicalBase(uri)
             return SAFFileAccess(context, uri, basePath)
         }
     }
@@ -148,14 +160,26 @@ class SAFFileAccess(
         resolveDocument(file) != null
     }
 
+    /** Unlike DocumentFile.listFiles(), a failed provider query cannot look like an empty tree. */
+    private fun listChildren(doc: DocumentFile, directories: Boolean): List<String>? {
+        if (!doc.isDirectory || !doc.canRead()) return null
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getDocumentId(doc.uri))
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        return context.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0) ?: continue
+                    val isDirectory = cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (name.isNotEmpty() && isDirectory == directories) add(name)
+                }
+            }
+        }
+    }
+
     override suspend fun listDirectories(dir: File): List<String>? = withContext(Dispatchers.IO) {
         try {
             val doc = resolveDocument(dir) ?: return@withContext null
-            doc.listFiles()
-                .filter { it.isDirectory }
-                .map { it.name ?: "" }
-                .filter { it.isNotEmpty() }
-                .ifEmpty { null }
+            listChildren(doc, directories = true)
         } catch (e: Exception) {
             AppLogger.e(TAG, "listDirectories failed: ${dir.absolutePath}", e)
             null
@@ -165,11 +189,7 @@ class SAFFileAccess(
     override suspend fun listFiles(dir: File): List<String>? = withContext(Dispatchers.IO) {
         try {
             val doc = resolveDocument(dir) ?: return@withContext null
-            doc.listFiles()
-                .filter { it.isFile }
-                .map { it.name ?: "" }
-                .filter { it.isNotEmpty() }
-                .ifEmpty { null }
+            listChildren(doc, directories = false)
         } catch (e: Exception) {
             AppLogger.e(TAG, "listFiles failed: ${dir.absolutePath}", e)
             null

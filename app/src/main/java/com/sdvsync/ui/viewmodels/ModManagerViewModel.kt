@@ -376,6 +376,10 @@ class ModManagerViewModel(
     fun setLocalInventoryVisible(visible: Boolean) {
         localInventoryVisible.set(visible)
         if (visible) {
+            // Retry a failed scan on re-entry (e.g. after returning from permissions).
+            synchronized(inventoryLock) {
+                if (_state.value.error != null && !inventoryLoading) inventoryRevision = -1L
+            }
             ensureLocalInventory()
             loadProfiles()
         }

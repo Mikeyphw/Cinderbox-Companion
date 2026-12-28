@@ -3,7 +3,6 @@ package com.sdvsync.ui.screens
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.testTag
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark

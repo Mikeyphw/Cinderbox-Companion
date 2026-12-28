@@ -199,7 +199,6 @@ class ShizukuFileAccess : FileAccessStrategy {
             val entries = requireService().listDirectory(dir.absolutePath)
             entries.filter { it.startsWith("D|") }
                 .map { it.removePrefix("D|") }
-                .ifEmpty { null }
         } catch (e: Exception) {
             AppLogger.e(TAG, "listDirectories failed: ${dir.absolutePath}", e)
             null
@@ -211,7 +210,6 @@ class ShizukuFileAccess : FileAccessStrategy {
             val entries = requireService().listDirectory(dir.absolutePath)
             entries.filter { it.startsWith("F|") }
                 .map { it.removePrefix("F|") }
-                .ifEmpty { null }
         } catch (e: Exception) {
             AppLogger.e(TAG, "listFiles failed: ${dir.absolutePath}", e)
             null

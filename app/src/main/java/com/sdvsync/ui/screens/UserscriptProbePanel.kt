@@ -89,7 +89,7 @@ internal fun UserscriptProbePanel() {
                         state = probe.snapshot()
                         busy = false
                     }
-                }, modifier = Modifier.testTag("cbusf02.start")) {
+                }, modifier = Modifier.testTag("cbusf02.start"), border = null) {
                     Text(if (state.listening) "Restart test" else "Start test")
                 }
                 TextButton(enabled = !busy && (state.listening || hasTrust), onClick = {
@@ -109,10 +109,10 @@ internal fun UserscriptProbePanel() {
                     state = probe.snapshot()
                     busy = false
                 }
-            }, modifier = Modifier.testTag("cbusf03.start-registration")) { Text("Start batch registration") }
+            }, modifier = Modifier.testTag("cbusf03.start-registration"), border = null) { Text("Start batch registration") }
             if (nexus != null && manager != null) {
                 OutlinedButton(enabled = !busy && counts != null && !hasTrust && !state.remembered, onClick = { confirmDownloads = true },
-                    modifier = Modifier.testTag("cbusf04.start-downloads")) { Text("Start batch download window") }
+                    modifier = Modifier.testTag("cbusf04.start-downloads"), border = null) { Text("Start batch download window") }
                 Button(enabled = !busy && counts != null && (!state.remembered || !hasTrust), onClick = { confirmRemembered = true },
                     modifier = Modifier.testTag("cbusf09.direct")) {
                     Text(if (hasTrust) "Restore direct connection" else "Enable direct connection")

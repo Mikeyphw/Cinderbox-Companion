@@ -125,11 +125,11 @@ fun OperationCenterScreen(
                 style = MaterialTheme.typography.bodySmall)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val refreshAction: @Composable (Modifier) -> Unit = { modifier ->
-                    OutlinedButton(onClick = { refresh++ }, modifier = modifier) { Text("Refresh checks") }
+                    OutlinedButton(onClick = { refresh++ }, modifier = modifier, border = null) { Text("Refresh checks") }
                 }
                 val exportAction: @Composable (Modifier) -> Unit = { modifier ->
                     OutlinedButton(onClick = { export.launch("cinderbox-operation-status.json") },
-                        enabled = evidence != null, modifier = modifier) { Text("Export report") }
+                        enabled = evidence != null, modifier = modifier, border = null) { Text("Export report") }
                 }
                 if (WorkspaceLayoutPolicy.stackActions(maxWidth.value, LocalDensity.current.fontScale)) {
                     Column(Modifier.fillMaxWidth()) {
@@ -142,18 +142,18 @@ fun OperationCenterScreen(
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(selected = areaFilter == "ALL", onClick = { areaFilter = "ALL" }, label = { Text("All workspaces") })
+                FilterChip(selected = areaFilter == "ALL", onClick = { areaFilter = "ALL" }, label = { Text("All workspaces") }, border = null)
                 OperationArea.entries.forEach { area ->
                     FilterChip(selected = areaFilter == area.name, onClick = { areaFilter = area.name },
-                        label = { Text(area.title) }, modifier = Modifier.testTag("cbwork07.area.${area.name}"))
+                        label = { Text(area.title) }, modifier = Modifier.testTag("cbwork07.area.${area.name}"), border = null)
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("All statuses") })
+                FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("All statuses") }, border = null)
                 listOf(CenterStatus.ACTION_REQUIRED to "Attention", CenterStatus.ACTIVE to "Active",
                     CenterStatus.COMPLETED to "History", CenterStatus.IDLE to "Idle").forEach { (status, label) ->
                     FilterChip(selected = statusFilter == status.name, onClick = { statusFilter = status.name },
-                        label = { Text(label) }, modifier = Modifier.testTag("cbwork07.status.${status.name}"))
+                        label = { Text(label) }, modifier = Modifier.testTag("cbwork07.status.${status.name}"), border = null)
                 }
             }
             Spacer(Modifier.height(8.dp))

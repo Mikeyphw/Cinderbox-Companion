@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -146,7 +145,7 @@ fun ApprovedMoreContent(
         }
 
         Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, Dark.Line),
+            border = null,
             modifier = Modifier.fillMaxWidth().testTag("cinderbox.more.steam")) {
             Column(Modifier.background(Brush.linearGradient(listOf(Dark.Paper, Dark.Paper2)))
                 .padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -173,7 +172,7 @@ fun ApprovedMoreContent(
 
         MoreSection("Appearance")
         Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -188,7 +187,7 @@ fun ApprovedMoreContent(
 
         MoreSection("Connections & permissions")
         Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 MoreActionRow(Icons.Outlined.Key, "Nexus Mods",
                     "API key and mod browsing authorization",
@@ -214,7 +213,7 @@ fun ApprovedMoreContent(
 
         MoreSection("Preferences")
         Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 MoreActionRow(Icons.Outlined.Notifications, "Notifications",
                     "Download, update and recovery alerts", "Configure",
@@ -227,7 +226,7 @@ fun ApprovedMoreContent(
 
         MoreSection("Help & app")
         Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 MoreActionRow(Icons.Outlined.HelpOutline, "Help & safety",
                     "Guides and important cautions", tag = "cinderbox.more.help", onClick = onOpenHelp)

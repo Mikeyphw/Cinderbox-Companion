@@ -1,7 +1,6 @@
 package com.sdvsync.ui.screens
 
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -216,7 +215,7 @@ fun ApprovedModDetailContent(
                 item {
                     Surface(Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.result"),
                         color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Dark.Line)) {
+                        border = null) {
                         Column(Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Requested Nexus file #$requestedFileId", color = Dark.Ink,
@@ -232,13 +231,13 @@ fun ApprovedModDetailContent(
                                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                                 OutlinedButton(onClick = { onDownloadForReview(selectedFile.fileId) },
                                     enabled = !downloadBusy, modifier = Modifier.fillMaxWidth()
-                                        .testTag("cbnx01.id-lookup.download")) {
+                                        .testTag("cbnx01.id-lookup.download"), border = null) {
                                     Text(if (ModDownloadPreferences.requiresApproval(context)) "Download exact file for review" else "Download exact file")
                                 }
                                 NexusBrowserHandoff.createUrl(mod.modId, selectedFile.fileId)?.let { url ->
                                     OutlinedButton(onClick = { onBrowserHandoff(url) },
                                         modifier = Modifier.fillMaxWidth()
-                                            .testTag("cbnx01.id-lookup.browser")) {
+                                            .testTag("cbnx01.id-lookup.browser"), border = null) {
                                         Text("Open exact file in Iceraven")
                                     }
                                 }
@@ -290,7 +289,7 @@ fun ApprovedModDetailContent(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Surface(Modifier.weight(1f),color=Dark.Paper,
-                        shape=RoundedCornerShape(18.dp),border=BorderStroke(1.dp,Dark.Line)) {
+                        shape=RoundedCornerShape(18.dp),border = null) {
                         Column(Modifier.padding(14.dp)) {
                             Text("DOWNLOADS",color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
                             Text(displayDownloads(mod.downloads),color=Dark.Ink,style=MaterialTheme.typography.titleLarge)
@@ -298,7 +297,7 @@ fun ApprovedModDetailContent(
                         }
                     }
                     Surface(Modifier.weight(1f),color=Dark.Paper,
-                        shape=RoundedCornerShape(18.dp),border=BorderStroke(1.dp,Dark.Line)) {
+                        shape=RoundedCornerShape(18.dp),border = null) {
                         Column(Modifier.padding(14.dp)) {
                             Text("CATEGORY",color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
                             Text(mod.categoryName ?: "Unspecified",color=Dark.Ink,
@@ -323,7 +322,7 @@ fun ApprovedModDetailContent(
             }
             item {
                 Surface(Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.compatibility"),
-                    color=Dark.Paper,shape=RoundedCornerShape(18.dp),border=BorderStroke(1.dp,Dark.Line)) {
+                    color=Dark.Paper,shape=RoundedCornerShape(18.dp),border = null) {
                     Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text(when(requirements.overall) {
                             RequirementVerdict.BLOCKED -> "Blocked by local requirements"
@@ -348,14 +347,14 @@ fun ApprovedModDetailContent(
                 Text("Files & versions", color = Dark.Ink,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 Surface(Modifier.fillMaxWidth(), color = Dark.Paper,
-                    shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Dark.Line)) {
+                    shape = RoundedCornerShape(18.dp), border = null) {
                     Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(if (files.isEmpty()) "No file list loaded" else "${files.size} provider files",
                             color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
-                        OutlinedTextField(value = fileIdQuery,
+                        TextField(value = fileIdQuery,
                             onValueChange = { fileIdQuery = it.take(24) },
                             label = { Text("Find exact file ID") }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("cbnx01.detail.file-id-filter"))
+                            modifier = Modifier.fillMaxWidth().testTag("cbnx01.detail.file-id-filter"), colors = com.sdvsync.ui.components.flatFieldColors())
                         if (fileIdQuery.isNotBlank() && visibleFiles.isEmpty()) {
                             Text("No provider file matches ID ${fileIdQuery.trim()}. " +
                                 "Other files are hidden, not substituted.",
@@ -408,14 +407,14 @@ fun ApprovedModDetailContent(
                                         onClick = { onDownloadForReview(file.fileId) },
                                         enabled = !busy,
                                         modifier = Modifier.fillMaxWidth()
-                                            .testTag("nex.r5.download-for-review")
+                                            .testTag("nex.r5.download-for-review"), border = null
                                     ) { Text(if (ModDownloadPreferences.requiresApproval(context)) "Download for review" else "Download and install") }
                                     // Explicit browser-assisted path preserves the selected file ID.
                                     NexusBrowserHandoff.createUrl(mod.modId, file.fileId)?.let { handoff ->
                                         OutlinedButton(
                                             onClick = { onBrowserHandoff(handoff) },
                                             modifier = Modifier.fillMaxWidth()
-                                                .testTag("cbnx01.browser-handoff")
+                                                .testTag("cbnx01.browser-handoff"), border = null
                                         ) { Text("Browser + NXM") }
                                     }
                                     HorizontalDivider(color = Dark.Line)
@@ -438,12 +437,12 @@ fun ApprovedModDetailContent(
                         downloadErrorUrl?.let { fallback ->
                             if (NexusModPageLinks.safeExternalHttps(fallback) != null)
                                 OutlinedButton(onClick = { onBrowserHandoff(fallback) },
-                                    modifier = Modifier.fillMaxWidth()) { Text("Open selected file in Iceraven") }
+                                    modifier = Modifier.fillMaxWidth(), border = null) { Text("Open selected file in Iceraven") }
                         }
                         Text(if (ModDownloadPreferences.requiresApproval(context)) "A download is staged for mandatory review; it never silently installs." else "Validated downloads install automatically. Unsafe archives remain for review.",
                             color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                         OutlinedButton(onClick = onReviewFiles,
-                            modifier = Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.files")) {
+                            modifier = Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.files"), border = null) {
                             Text("More file download options")
                         }
                     }
@@ -458,7 +457,7 @@ fun ApprovedModDetailContent(
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                 NexusModPageLinks.forTab(mod.modId, "images")?.let { url ->
                     OutlinedButton(onClick = { onOpenExternal(url) },
-                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.images")) {
+                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.images"), border = null) {
                         Text("View images on Nexus")
                     }
                 }
@@ -478,7 +477,7 @@ fun ApprovedModDetailContent(
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                 NexusModPageLinks.forTab(mod.modId, "posts")?.let { url ->
                     OutlinedButton(onClick = { onOpenExternal(url) },
-                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.open-posts")) {
+                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.open-posts"), border = null) {
                         Text("Read posts on Nexus")
                     }
                 }

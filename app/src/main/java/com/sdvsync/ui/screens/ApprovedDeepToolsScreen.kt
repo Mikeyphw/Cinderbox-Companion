@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -110,7 +109,7 @@ fun ApprovedGameDeepContent(
             onBack = onBack
         )
         Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 if (smapi) {
                     DeepToolsFinding("SMAPI discovery", observation.smapiDiscovery,
@@ -142,8 +141,8 @@ fun ApprovedGameDeepContent(
         Button(onClick = onOpenInstallationHealth, modifier = Modifier.fillMaxWidth()
             .testTag("cinderbox.deep-tools.health")) { Text("Inspect installation health") }
         OutlinedButton(onClick = onReviewAdvancedSetup, modifier = Modifier.fillMaxWidth()
-            .testTag("cinderbox.deep-tools.advanced")) { Text("Review advanced setup") }
-        OutlinedButton(onClick = onOpenOperations, modifier = Modifier.fillMaxWidth()) {
+            .testTag("cinderbox.deep-tools.advanced"), border = null) { Text("Review advanced setup") }
+        OutlinedButton(onClick = onOpenOperations, modifier = Modifier.fillMaxWidth(), border = null) {
             Text("Open Operation center")
         }
     }
@@ -182,7 +181,7 @@ fun ApprovedProfileDetailContent(
             "Read-only saved loadout. Nothing is applied just by opening this screen.", onBack)
         if (profile == null) {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-                border = BorderStroke(1.dp, Dark.Line)) {
+                border = null) {
                 Column(Modifier.padding(15.dp)) {
                     Text(if (isLoading) "Loading profile" else "Profile unavailable",
                         color = Dark.Ink)
@@ -192,7 +191,7 @@ fun ApprovedProfileDetailContent(
             }
         } else {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-                border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+                border = null, modifier = Modifier.fillMaxWidth()) {
                 Column {
                     DeepToolsFinding("Saved profile", profile.name, "Local profile metadata")
                     DeepToolsFinding("Desired enabled mods", profile.enabledModIds.size.toString(),
@@ -218,7 +217,7 @@ fun ApprovedProfileDetailContent(
             } else {
                 val identifiers = profile.enabledModIds.sorted()
                 Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-                    border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+                    border = null, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         identifiers.take(40).forEach { id ->
                             Text("• " + id, color = Dark.Ink,
