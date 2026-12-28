@@ -25,6 +25,8 @@ data class InstalledModDetailState(
     val isLoading: Boolean = true,
     val showRemoveDialog: Boolean = false,
     val removed: Boolean = false,
+    val backupMode: Boolean = false,
+    val backupMessage: String? = null,
     val removalReview: ModFileManager.RemovalReview? = null,
     val removalBusy: Boolean = false,
     val removalError: String? = null,
@@ -92,16 +94,20 @@ class InstalledModDetailViewModel(
         }
     }
 
-    fun showRemoveDialog() {
+    fun showRemoveDialog() = showSnapshotAction(false)
+
+    fun showBackupDialog() = showSnapshotAction(true)
+
+    private fun showSnapshotAction(backup: Boolean) {
         val mod = _state.value.mod ?: return
         if (_state.value.removalBusy) return
-        _state.update { it.copy(showRemoveDialog = true, removalReview = null, removalBusy = true, removalError = null) }
+        _state.update { it.copy(backupMode = backup, backupMessage = null, showRemoveDialog = true, removalReview = null, removalBusy = true, removalError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
                 _state.update { it.copy(removalReview = review, removalBusy = false) }
             } catch (e: Exception) {
-                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Removal review failed") }
+                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Mod review failed") }
             }
         }
     }
@@ -110,9 +116,22 @@ class InstalledModDetailViewModel(
         if (!_state.value.removalBusy) _state.update { it.copy(showRemoveDialog = false, removalReview = null) }
     }
 
+    fun confirmBackup(stopped: Boolean) {
+        val review = _state.value.removalReview ?: return
+        if (!stopped || _state.value.removalBusy || !_state.value.backupMode) return
+        _state.update { it.copy(removalBusy = true, removalReview = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { fileManager.createReviewedSnapshot(review, stopped) }
+                .onSuccess { snapshot -> _state.update { it.copy(removalBusy = false, showRemoveDialog = false,
+                    backupMessage = "Backup retained: ${snapshot.id.take(8)}") } }
+                .onFailure { error -> _state.update { it.copy(removalBusy = false,
+                    removalError = error.message ?: "Backup failed; review again") } }
+        }
+    }
+
     fun confirmRemove(stopped: Boolean) {
         val review = _state.value.removalReview ?: return
-        if (!stopped || _state.value.removalBusy) return
+        if (!stopped || _state.value.removalBusy || _state.value.backupMode) return
         _state.update { it.copy(removalBusy = true, removalReview = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {

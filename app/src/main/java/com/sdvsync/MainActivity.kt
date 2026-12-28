@@ -545,7 +545,8 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
         composable("game_setup_advanced") {
             GameDownloadScreen(
                 onBack = { navController.popBackStack() },
-                onOpenInstallationHealth = { navController.navigate("installation_health") }
+                onOpenInstallationHealth = { navController.navigate("installation_health") },
+                onFixAccess = { navController.navigate("file_access_overview") }
             )
         }
 

@@ -12,7 +12,7 @@ class AdvancedLoadoutContract(unittest.TestCase):
     def test_missing_undo_witness_rejected(self):
         def read(path):
             s = (gate.ROOT / path).read_text()
-            return s.replace('receipt.status(current) == "UNDO_AVAILABLE"','true') if path.endswith('ModFileManager.kt') else s
+            return s.replace('undo.status(current) == "UNDO_AVAILABLE"','true') if path.endswith('ModFileManager.kt') else s
         with self.assertRaises(AssertionError): gate.check(reader=read)
     def test_unexpected_download_rejected(self):
         def read(path):

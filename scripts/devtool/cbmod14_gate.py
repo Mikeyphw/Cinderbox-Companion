@@ -18,9 +18,9 @@ def check(root=ROOT, reader=None):
     for marker in ('includeRequired', 'omitMissing', 'it.isRequired', 'contentPackFor', 'dependency cycle', 'afterFingerprint'):
         assert marker in policy, marker
     assert 'ProfileSwitchStore(context.noBackupFilesDir, modsDir)' in manager and 'ProfileConfigVault(context.noBackupFilesDir, modsDir)' in manager
-    assert 'profileSwitches.prepare(current, fresh)' in manager and 'applyReviewedLoadoutMoves(fresh.preview)' in manager
-    assert 'profileTransactions.apply(preview.steps.map' in manager
-    assert 'receipt.status(current) == "UNDO_AVAILABLE"' in manager
+    assert 'profileSwitches.prepare(current, fresh)' in manager and 'applyOrganization(physical, fresh.preview.fingerprint)' in manager
+    assert 'physicalWitness(physical) == plan.filesystemWitness' in manager
+    assert 'undo.status(current) == "UNDO_AVAILABLE"' in manager
     assert 'ModOrganization.permitsReviewedWrite(stopped, observation)' in manager
     assert 'StandardCopyOption.ATOMIC_MOVE' in switch and 'modsRoot.canonicalPath' in switch
     for marker in ('MAX_BACKUPS', 'MAX_FILE', 'MAX_TOTAL', 'NOFOLLOW_LINKS', 'PlatformStoragePaths.inspect',

@@ -99,6 +99,22 @@ object CinderboxDownloadDestination {
         }
     }
 
+    /** Explicit, temporary write probe. A privileged read is not a write grant.
+     * Never probe an ancestor when the actual destination is ambiguous. */
+    fun checkDirectWriteAccess(): StorageCheck {
+        val target = destination
+        val parent = requireNotNull(target.parentFile)
+        val assessment = inspect(target)
+        if (assessment.code !in setOf(Code.READY_NEW_INSTALL, Code.EMPTY_GAME_DIRECTORY_PRESENT,
+                Code.EXISTING_GAME_PROTECTED)) return StorageCheck(false, assessment.explanation)
+        return when (LocalFolderReadPolicy.state(target)) {
+            LocalFolderState.READABLE -> StoragePreflight.check(target)
+            LocalFolderState.MISSING -> if (LocalFolderReadPolicy.state(parent) == LocalFolderState.READABLE)
+                StoragePreflight.check(parent) else StorageCheck(false, "GameFiles parent cannot be inspected")
+            else -> StorageCheck(false, "GameFiles access cannot be verified safely")
+        }
+    }
+
     /**
      * The sole exception to an absent target is finalizing our own M24 promotion,
      * which must be proven by the private checkpoint and token in the caller.

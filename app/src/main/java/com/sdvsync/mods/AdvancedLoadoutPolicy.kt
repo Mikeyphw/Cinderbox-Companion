@@ -7,7 +7,8 @@ import java.util.Locale
 data class LoadoutComparison(val onlyLeft: Set<String>, val onlyRight: Set<String>, val common: Int)
 data class LoadoutPlan(val source: ModProfile, val target: ModProfile, val included: Set<String>,
                        val omitted: Set<String>, val missing: Set<String>, val ambiguous: Set<String>,
-                       val issues: List<String>, val preview: ModProfilePreview) {
+                       val issues: List<String>, val preview: ModProfilePreview,
+                       val provider: String? = null, val filesystemWitness: String? = null) {
     val canSwitch: Boolean get() = missing.isEmpty() && ambiguous.isEmpty() && issues.isEmpty() && preview.blockers.isEmpty()
 }
 

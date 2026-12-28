@@ -107,6 +107,7 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
             val metadata = Properties().apply {
                 setProperty("folder", relative)
                 setProperty("created_at", System.currentTimeMillis().toString())
+                if (expectedHash != null) setProperty("sha256", expectedHash)
             }
             File(staging, "snapshot.properties").outputStream().use { metadata.store(it, "Mod snapshot") }
             check(staging.renameTo(destination)) { "Cannot commit retained mod snapshot" }
@@ -180,6 +181,22 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
         if (!stage.renameTo(target)) return false
         complete()
         return true
+    }
+
+    fun snapshotSource(id: String): BatchSnapshotSource {
+        val snapshot = list().single { it.id == id }
+        val source = File(backupRoot, "${snapshot.id}/files")
+        ensureNoLinks(source)
+        check(source.isDirectory && File(source, "manifest.json").isFile)
+        val hash = DirectBatchPhysicalBackend(modsDir).treeHash(source)
+        val metadata = File(source.parentFile, "snapshot.properties")
+        check(Files.isRegularFile(metadata.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) && metadata.length() in 1..16384L)
+        val props = Properties().apply {
+            Files.newInputStream(metadata.toPath(), java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { load(it) }
+        }
+        check(props.getProperty("folder") == snapshot.folder)
+        props.getProperty("sha256")?.let { check(it == hash) { "Retained snapshot checksum changed" } }
+        return BatchSnapshotSource(snapshot.folder, source, hash)
     }
 
     fun snapshotManifest(id: String): File? {

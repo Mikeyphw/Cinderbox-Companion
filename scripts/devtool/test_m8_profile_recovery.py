@@ -17,17 +17,17 @@ class M8ProfileSafety(unittest.TestCase):
  def test_all_mod_operations_recover_pending_profile(self):
   src=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
   for signature in ('restoreSnapshot(id: String)', 'prepareArchivePlan(zipFile: File,',
-                    'listInstalledMods(): List<InstalledMod>', 'applyProfileSafely(profile: ModProfile',
+                    'listInstalledMods(): List<InstalledMod>',
                     'enableMod(folderName: String)', 'disableMod(folderName: String)',
                     'removeMod(folderName: String)'):
    block=src.split(signature,1)[1].split('\n    }',1)[0]
-   self.assertIn('profileTransactions.recover()',block,signature)
+   self.assertIn('recoverProfileTransactions()',block,signature)
   for entry in ('previewFromZip(zipFile: File,', 'installFromZip(zipFile: File, approvedReviewKey'):
    block=src.split(entry,1)[1].split('\n    }',1)[0]
    self.assertIn('prepareArchivePlan(',block,entry)
-  self.assertIn('return profileTransactions.apply(preview.steps.map {',src)
-  self.assertIn('preview.fingerprint == expectedFingerprint',src)
-  self.assertIn('preview.blockers.isEmpty()',src)
+  self.assertIn('profileTransactions.recover()',src)
+  self.assertIn('profileFolderEngine(provider).first.recoverOrganization()',src)
+  self.assertIn('physicalWitness(physical) == plan.filesystemWitness',src)
  def test_android_tests_cover_crashes_and_ambiguity(self):
   tests=read('app/src/test/java/com/sdvsync/mods/ModProfileTransactionTest.kt')
   for name in ('journalBeforeAnyRenameRollsBackAndClears',
@@ -42,7 +42,7 @@ class M8ProfileSafety(unittest.TestCase):
    self.assertIn('test_m8_*.py',read(name))
  def test_m7_contract_strengthened_not_skipped(self):
   old=read('scripts/devtool/test_m7_mod_compatibility.py')
-  self.assertIn('profileTransactions.apply(',old)
+  self.assertIn('applyOrganization(physical, fresh.preview.fingerprint)',old)
   self.assertIn('target.renameTo(source)',old)
-  self.assertIn('preview.blockers.isEmpty()',old)
+  self.assertIn('plan.canSwitch && stopped && plan.filesystemWitness != null',old)
 if __name__=='__main__':unittest.main()

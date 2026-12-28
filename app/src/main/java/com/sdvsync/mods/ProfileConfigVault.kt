@@ -18,7 +18,9 @@ data class ProfileConfigItem(val uniqueId: String, val version: String, val dige
 data class ProfileConfigBackup(val id: String, val profileId: String, val label: String,
                                val createdAt: Long, val items: List<ProfileConfigItem>)
 data class ProfileConfigReview(val snapshotId: String, val profileId: String, val item: ProfileConfigItem,
-                               val folder: String, val currentDigest: String?)
+                               val folder: String, val currentDigest: String?,
+                               val provider: String? = null, val storageBinding: String? = null,
+                               val existingDigest: String? = null)
 
 /** Private immutable root config.json backups only. Never portable profile content. */
 internal class ProfileConfigVault(private val privateRoot: File, private val modsRoot: File) {
@@ -123,7 +125,10 @@ internal class ProfileConfigVault(private val privateRoot: File, private val mod
             if (exists(stage)) { stage.listFiles()?.forEach { it.delete() }; stage.delete() }
         }
     }
-    fun capture(profile: ModProfile, mods: List<InstalledMod>): ProfileConfigBackup {
+    fun capture(profile: ModProfile, mods: List<InstalledMod>): ProfileConfigBackup =
+        captureWith(profile, mods) { mod -> ModConfigBytes.read(config(mod).parentFile!!) }
+
+    fun captureWith(profile: ModProfile, mods: List<InstalledMod>, read: (InstalledMod) -> ByteArray?): ProfileConfigBackup {
         val ids = AdvancedLoadoutPolicy.ids(profile)
         require(ids.size <= 512)
         val groups = mods.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
@@ -131,10 +136,8 @@ internal class ProfileConfigVault(private val privateRoot: File, private val mod
         var total = 0
         for (id in ids.sorted()) {
             val mod = requireNotNull(groups[id]?.singleOrNull()) { "Profile contains a missing or duplicate mod: $id" }
-            val file = config(mod)
-            if (!exists(file)) continue
-            check(items.size < MAX_FILES && file.length() <= MAX_TOTAL - total) { "Config backup limit exceeded" }
-            val bytes = readBytes(file, minOf(MAX_FILE, MAX_TOTAL - total))
+            val bytes = read(mod) ?: continue
+            check(items.size < MAX_FILES && bytes.size <= minOf(MAX_FILE, MAX_TOTAL - total)) { "Config backup limit exceeded" }
             total += bytes.size
             val version = mod.manifest.version
             require(version.length in 1..128 && version.none(Char::isISOControl))
@@ -143,17 +146,34 @@ internal class ProfileConfigVault(private val privateRoot: File, private val mod
         require(items.isNotEmpty()) { "No existing root config.json files in this profile" }
         return publish(profile.id, profile.name, items)
     }
-    fun preview(snapshotId: String, uid: String, mods: List<InstalledMod>): ProfileConfigReview {
+    fun preview(snapshotId: String, uid: String, mods: List<InstalledMod>): ProfileConfigReview =
+        previewWith(snapshotId, uid, mods) { mod -> ModConfigBytes.read(config(mod).parentFile!!) }
+
+    fun previewWith(snapshotId: String, uid: String, mods: List<InstalledMod>, read: (InstalledMod) -> ByteArray?): ProfileConfigReview {
         val dir = directory(snapshotId); val backup = metadata(dir)
         val item = backup.items.single { it.uniqueId == uid }
         val index = backup.items.indexOf(item)
         check(sha(readBytes(File(dir,"$index.bin"))) == item.digest) { "Backup content checksum changed" }
         val mod = mods.single { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) == uid }
         check(mod.manifest.version == item.version) { "Backup belongs to a different installed version" }
-        val destination = config(mod)
-        val digest = if (exists(destination)) sha(readBytes(destination)) else null
+        val digest = read(mod)?.let(::sha)
         return ProfileConfigReview(snapshotId, backup.profileId, item, mod.folderName, digest)
     }
+    fun reviewedBytes(review: ProfileConfigReview): ByteArray {
+        val dir = directory(review.snapshotId)
+        val backup = metadata(dir)
+        require(backup.profileId == review.profileId && review.item in backup.items)
+        return readBytes(File(dir, "${backup.items.indexOf(review.item)}.bin")).also {
+            check(sha(it) == review.item.digest) { "Config backup changed" }
+        }
+    }
+
+    fun retainBeforeRestore(review: ProfileConfigReview, bytes: ByteArray?) {
+        check(bytes?.let(::sha) == review.currentDigest) { "Current config changed" }
+        if (bytes != null) publish(review.profileId, "Before config restore",
+            listOf(review.item.copy(digest = sha(bytes), bytes = bytes.size) to bytes))
+    }
+
     /** One explicitly approved file, with a separate retained preimage before replacement. */
     fun restore(review: ProfileConfigReview, mods: List<InstalledMod>) {
         check(preview(review.snapshotId, review.item.uniqueId, mods) == review) { "Config changed; review again" }

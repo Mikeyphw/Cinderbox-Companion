@@ -7,14 +7,14 @@ def read(path):return effective_ci_source(ROOT,path)
 class M7ProfileSafetyTest(unittest.TestCase):
  def test_profile_apply_uses_guarded_transaction(self):
   s=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-  self.assertIn('fileManager.applyProfileSafely(profile, approvedFingerprint)',s)
+  self.assertIn('switchAdvancedLoadout(plan, stopped)',s)
   self.assertNotIn('fileManager.enableMod(mod.folderName)',s)
   self.assertNotIn('fileManager.disableMod(mod.folderName)',s)
  def test_source_guard_and_rollback(self):
   s=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  for term in ('@Synchronized fun applyProfileSafely', 'expectedFingerprint',
-               'preview.blockers.isEmpty()', 'Files.isSymbolicLink(from.toPath())',
-               'safeFolder(step.fromFolder)', 'profileTransactions.apply(',
+  for term in ('@Synchronized fun switchReviewedLoadout', 'plan.filesystemWitness',
+               'fresh.canSwitch', 'physicalProfileReview(fresh, provider',
+               'applyOrganization(physical, fresh.preview.fingerprint)',
                'profileTransactions.recover()'):
    self.assertIn(term,s)
   transaction=read('app/src/main/java/com/sdvsync/mods/ModProfileTransaction.kt')
@@ -25,8 +25,9 @@ class M7ProfileSafetyTest(unittest.TestCase):
  def test_review_and_dependency_audit_visible(self):
   s=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
   self.assertIn('Mod compatibility audit',s)
-  self.assertIn('preview.blockers.isEmpty()',s)
-  self.assertIn('viewModel.applyProfile(profile, preview.fingerprint)',s)
+  dialog=read('app/src/main/java/com/sdvsync/ui/screens/AdvancedLoadoutsDialog.kt')
+  self.assertIn('plan.canSwitch && stopped && plan.filesystemWitness != null',dialog)
+  self.assertIn('viewModel.applyProfile(profile, reviewed, stopped)',s)
   m=read('app/src/main/java/com/sdvsync/mods/ModCompatibility.kt')
   self.assertIn('manifest.dependencies.filter { it.isRequired }',m)
   self.assertIn('manifest.contentPackFor',m)

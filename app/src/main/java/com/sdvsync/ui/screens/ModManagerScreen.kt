@@ -156,13 +156,11 @@ fun ModManagerScreen(
             }, confirmButton = { TextButton(onClick = { showSnapshots = false }) { Text("Close") } })
     }
     restoreConfirm?.let { snapshot ->
-        AlertDialog(onDismissRequest = { restoreConfirm = null },
-            title = { Text("Restore mod snapshot?") },
-            text = { Text("This replaces the current ${snapshot.folder} folder. A backup of the current version is created first.") },
-            confirmButton = { TextButton(onClick = {
-                viewModel.restoreRetainedSnapshot(snapshot.id); restoreConfirm = null
-            }) { Text("Restore") } },
-            dismissButton = { TextButton(onClick = { restoreConfirm = null }) { Text("Cancel") } })
+        ReviewedModSnapshotDialog(viewModel, snapshot, onClose = { restoreConfirm = null },
+            onConfirm = { review, stopped ->
+                viewModel.restoreRetainedSnapshot(review, stopped)
+                restoreConfirm = null
+            })
     }
 
     // CB-MOD10: same exact byte witness, now explicitly reviewed for production.
@@ -586,35 +584,22 @@ fun ModManagerScreen(
 
     // M7: show exact requested renames and dependency blockers before confirmation.
     showApplyProfileConfirm?.let { profile ->
-        val preview = remember(profile, state.installedMods) { viewModel.previewProfile(profile) }
-        StardewDialog(
-            onDismissRequest = { showApplyProfileConfirm = null },
-            title = stringResource(R.string.profiles_apply_confirm_title),
-            text = buildString {
-                append("Profile: ${profile.name}\n")
-                append("${preview.steps.size} folder changes proposed\n")
-                preview.steps.take(12).forEach {
-                    append("${if (it.enable) "Enable" else "Disable"}: ${it.name}\n")
-                }
-                preview.issues.take(8).forEach {
-                    append("${if (it.blocking) "BLOCKED" else "CHECK"}: ${it.message}\n")
-                }
-                if (preview.blockers.isNotEmpty()) append("Fix blockers before applying this profile.")
-            },
-            confirmButton = {
-                StardewButton(onClick = {
-                    showApplyProfileConfirm = null
-                    viewModel.applyProfile(profile, preview.fingerprint)
-                }, enabled = preview.blockers.isEmpty() && !state.isApplyingProfile) {
-                    Text(stringResource(R.string.sync_confirm_continue))
-                }
-            },
-            dismissButton = {
-                StardewOutlinedButton(onClick = { showApplyProfileConfirm = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        )
+        var plan by remember(profile) { mutableStateOf<com.sdvsync.mods.LoadoutPlan?>(null) }
+        var error by remember(profile) { mutableStateOf<String?>(null) }
+        LaunchedEffect(profile) {
+            runCatching { viewModel.previewAdvancedLoadout(profile, false, false) }
+                .onSuccess { plan = it }.onFailure { error = it.message ?: "Profile review failed" }
+        }
+        val reviewed = plan
+        if (reviewed != null) LoadoutReviewDialog(reviewed, false,
+            onClose = { showApplyProfileConfirm = null }, onCopy = null, onApply = { stopped ->
+                showApplyProfileConfirm = null
+                viewModel.applyProfile(profile, reviewed, stopped)
+            })
+        else AlertDialog(onDismissRequest = { showApplyProfileConfirm = null },
+            title = { Text("Review profile") },
+            text = { if (error == null) CircularProgressIndicator() else Text(error.orEmpty()) },
+            confirmButton = { TextButton(onClick = { showApplyProfileConfirm = null }) { Text("Close") } })
     }
 
     state.pendingPortableProfile?.let { preview ->

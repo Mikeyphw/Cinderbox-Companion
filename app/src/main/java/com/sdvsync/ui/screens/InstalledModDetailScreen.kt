@@ -293,6 +293,8 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
                         }
                     }
                     Spacer(Modifier.height(12.dp))
+                    Button(onClick = viewModel::showBackupDialog, modifier = Modifier.fillMaxWidth()) { Text("Back up mod") }
+                    state.backupMessage?.let { Text(it) }
                     StardewButton(
                         onClick = { viewModel.showRemoveDialog() },
                         variant = StardewButtonVariant.Danger,
@@ -390,14 +392,14 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
             var stopped by remember(review) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { viewModel.dismissRemoveDialog() },
-                title = { Text("Remove ${mod.manifest.name}?") },
+                title = { Text(if (state.backupMode) "Back up ${mod.manifest.name}?" else "Remove ${mod.manifest.name}?") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.removalBusy) CircularProgressIndicator()
                         state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (review != null) {
                             Text("${review.folder} · ${review.version}")
-                            Text("Access: ${review.provider}. A verified snapshot will be retained before removal.")
+                            Text("Access: ${review.provider}. " + if (state.backupMode) "A verified snapshot will be retained." else "A verified snapshot will be retained before removal.")
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = stopped, onCheckedChange = { stopped = it })
                                 Text("Cinderbox and Stardew Valley are fully closed")
@@ -407,8 +409,8 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
                 },
                 confirmButton = {
                     if (review != null) Button(enabled = stopped && !state.removalBusy,
-                        onClick = { viewModel.confirmRemove(stopped) }) { Text("Remove") }
-                    else if (!state.removalBusy) TextButton(onClick = viewModel::showRemoveDialog) { Text("Review again") }
+                        onClick = { if (state.backupMode) viewModel.confirmBackup(stopped) else viewModel.confirmRemove(stopped) }) { Text(if (state.backupMode) "Back up" else "Remove") }
+                    else if (!state.removalBusy) TextButton(onClick = { if (state.backupMode) viewModel.showBackupDialog() else viewModel.showRemoveDialog() }) { Text("Review again") }
                 },
                 dismissButton = {
                     TextButton(enabled = !state.removalBusy, onClick = viewModel::dismissRemoveDialog) { Text("Cancel") }
