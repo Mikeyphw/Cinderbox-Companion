@@ -19,7 +19,8 @@ object AdvancedLoadoutPolicy {
         val a = ids(left); val b = ids(right)
         return LoadoutComparison(a - b, b - a, (a intersect b).size)
     }
-    fun validId(id: String) = id.matches(Regex("[a-z0-9_.-]{1,128}"))
+    private val idPattern = Regex("[a-z0-9_.-]{1,128}")
+    fun validId(id: String) = idPattern.matches(id)
     fun validSaveName(name: String) = name.length in 1..255 && name != "." && name != ".." &&
         !name.startsWith(".") && name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
 
@@ -27,7 +28,7 @@ object AdvancedLoadoutPolicy {
      * IDs and block switching; optional dependencies are intentionally left alone. */
     fun plan(profile: ModProfile, mods: List<InstalledMod>, includeRequired: Boolean, omitMissing: Boolean): LoadoutPlan {
         val original = ids(profile)
-        require(original.size <= 512 && original.all(::validId))
+        require(original.all(::validId))
         val groups = mods.groupBy { key(it.manifest.uniqueID) }
         val omitted = if (omitMissing) original.filter { groups[it].isNullOrEmpty() }.toSet() else emptySet()
         val selected = (original - omitted).toMutableSet()
@@ -48,7 +49,6 @@ object AdvancedLoadoutPolicy {
                 if (!validId(dep)) { problems += "$id has an invalid required dependency ID"; continue }
                 required += dep
                 if (includeRequired && dep !in selected) {
-                    if (selected.size >= 512) { problems += "Loadout exceeds 512 mod IDs"; continue }
                     selected += dep
                     pending.addLast(dep)
                 }

@@ -24,7 +24,7 @@ def main():
     assert 'sourceHashes' in a and 'rootWitness' in a and 'inventoryFingerprint' in a
     assert 'ProfileFolderMove' in a and 'PlatformStoragePaths.inspect' in a
     assert 'LinkOption.NOFOLLOW_LINKS' in a and 'Files.isSymbolicLink' in a
-    assert 'MAX_STEPS = 512' in a and 'MAX_BYTES' in a
+    assert 'MAX_STEPS = ModTreePaths.MAX_MOD_FOLDERS' in a and 'MAX_BYTES' in a
     assert 'MANUAL_REVIEW_REQUIRED' in a
     assert 'usedTokens.add(review.identity)' in a
     for bad in ('enableMod(', 'disableMod(', 'Runtime.getRuntime(', 'ProcessBuilder(',
@@ -33,7 +33,7 @@ def main():
     cases = re.findall(r'@Test fun (\w+)\(', b)
     assert len(cases) >= 11 and len(cases) == len(set(cases)), cases
     for key in ('processDeathAfterJournal', 'collisionAfterPartial', 'modifiedMovedFolder',
-                'staleMetadata', 'rootSymlink', 'all512', 'zeroAndTooMany'):
+                'staleMetadata', 'rootSymlink', 'moreThan512', 'zeroAndTooMany'):
         assert any(x.startswith(key) for x in cases), key
     if POLICY.is_file():
         text = POLICY.read_text()

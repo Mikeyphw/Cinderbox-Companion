@@ -80,7 +80,7 @@ class ModBulkTransactionTest {
             f.folder("alpha"); f.folder(".beta")
             val tx = f.manager()
             assertTrue(runCatching { tx.review(emptyList(), fingerprint) }.isFailure)
-            assertTrue(runCatching { tx.review(List(513) { ProfileFolderMove("alpha", ".alpha") }, fingerprint) }.isFailure)
+            assertTrue(runCatching { tx.review(List(ModTreePaths.MAX_MOD_FOLDERS + 1) { ProfileFolderMove("alpha", ".alpha") }, fingerprint) }.isFailure)
             assertTrue(runCatching { tx.review(listOf(ProfileFolderMove("alpha", ".alpha"),
                 ProfileFolderMove("alpha", ".alpha")), fingerprint) }.isFailure)
             assertTrue(runCatching { tx.review(listOf(ProfileFolderMove("alpha", ".beta")), fingerprint) }.isFailure)
@@ -91,15 +91,65 @@ class ModBulkTransactionTest {
         } finally { f.clean() }
     }
 
-    @Test fun all512MovesCanBePreflightedWithoutChangingFolders() {
+    @Test fun moreThan512MovesCanBePreflightedWithoutChangingFolders() {
         val f = fixture()
         try {
-            val many = (0 until 512).map { i ->
+            val many = (0 until 600).map { i ->
                 f.folder("mod$i"); ProfileFolderMove("mod$i", ".mod$i") }
             val review = f.manager().review(many, fingerprint)
-            assertEquals(512, review.moves.size)
-            assertEquals(512, review.sourceHashes.size)
-            assertFalse(File(f.mods, ".mod511").exists())
+            assertEquals(600, review.moves.size)
+            assertEquals(600, review.sourceHashes.size)
+            assertFalse(File(f.mods, ".mod599").exists())
+        } finally { f.clean() }
+    }
+
+    @Test fun largePrivilegedJournalCanRecoverAndRetainUndoAcrossRestart() {
+        val f = fixture()
+        try {
+            val batch = (0 until 1500).map { ProfileFolderMove("mod$it", ".mod$it") }
+            val paths = batch.map { it.from }.toMutableSet()
+            val digest = "a".repeat(64)
+            var failCommit = true
+            var refuseRollback = true
+            val backend = object : FolderTransactionBackend {
+                override val id = "ROOT"
+                override fun rootIdentity() = f.mods.canonicalPath to "fixture-root"
+                override fun review(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview {
+                    check(moves.all { it.from in paths && it.to !in paths })
+                    return FolderPhysicalReview(f.mods.canonicalPath, "fixture-root", digest, moves.map { digest })
+                }
+                override fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) {
+                    check(moves.size == batch.size && ModTreePaths.disjoint(moves.flatMap { listOf(it.from, it.to) }))
+                }
+                override fun commit(review: BulkFolderReview) {
+                    for (move in if (failCommit) review.moves.take(750) else review.moves) {
+                        check(paths.remove(move.from)); check(paths.add(move.to))
+                    }
+                    check(!failCommit)
+                }
+                override fun rollback(moves: List<ProfileFolderMove>, hashes: List<String>, kind: BulkMoveKind, rootKey: String): Boolean {
+                    if (refuseRollback) return false
+                    check(rootKey == "fixture-root" && hashes == moves.map { digest })
+                    moves.forEach { if (paths.remove(it.to)) paths.add(it.from) }
+                    return moves.all { it.from in paths && it.to !in paths }
+                }
+                override fun inventory() = OrganizationInventory(emptyList(), emptyList(), false, id)
+            }
+            val first = ModBulkTransaction(f.privateRoot, f.mods, backend)
+            assertTrue(runCatching { first.applyOrganization(first.review(batch, fingerprint), fingerprint) }.isFailure)
+            assertTrue(first.hasPendingRecovery())
+            assertEquals(750, paths.count { it.startsWith(".") })
+            refuseRollback = false
+            failCommit = false
+            val fresh = ModBulkTransaction(f.privateRoot, f.mods, backend)
+            assertTrue(fresh.recoverOrganization())
+            assertEquals(batch.map { it.from }.toSet(), paths)
+            assertEquals(batch.size, fresh.applyOrganization(fresh.review(batch, fingerprint), fingerprint))
+            val inverse = ModBulkTransaction(f.privateRoot, f.mods, backend)
+            val undo = inverse.reviewUndo(fingerprint)
+            assertEquals(batch.size, undo.moves.size)
+            assertEquals(batch.size, inverse.applyOrganization(undo, fingerprint))
+            assertEquals(batch.map { it.from }.toSet(), paths)
         } finally { f.clean() }
     }
 

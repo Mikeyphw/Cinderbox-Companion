@@ -90,8 +90,9 @@ class ModSelectionPolicyTest {
 
     @Test fun emptyAndOversizeSelectionNeverProduceExecutablePlan() {
         assertTrue(ModSelectionPolicy.preview(listOf(mod("A")), emptySet(),false).blockers.isNotEmpty())
-        val mods = (0..512).map { mod("M$it") }
-        assertTrue(ModSelectionPolicy.preview(mods,setOf("M0"),false).blockers.any {
-            it.message.contains("512") })
+        val mods = (0..1500).map { mod("M$it") }
+        assertTrue(ModSelectionPolicy.preview(mods, mods.map { it.manifest.uniqueID }.toSet(), false).blockers.isEmpty())
+        assertTrue(ModSelectionPolicy.preview(mods,setOf("M0"),false, maxInventory = 1500).blockers.any {
+            it.message.contains("1500") })
     }
 }

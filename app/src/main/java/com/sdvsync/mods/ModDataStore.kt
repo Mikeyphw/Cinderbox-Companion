@@ -241,7 +241,7 @@ class ModDataStore(private val context: Context) {
             if (existing != null && values[DEFAULT_SEEDED_KEY] == null) {
                 values[DEFAULT_SEEDED_KEY] = "yes" // preserve preexisting user Default
             }
-            if (enabled != null && values[DEFAULT_SEEDED_KEY] != "yes" && enabled.size <= PortableProfileCodec.MAX_MODS && enabled.all(AdvancedLoadoutPolicy::validId)) {
+            if (enabled != null && values[DEFAULT_SEEDED_KEY] != "yes" && enabled.all(AdvancedLoadoutPolicy::validId)) {
                 default = default.copy(enabledModIds = enabled)
                 values[DEFAULT_SEEDED_KEY] = "yes"
             }

@@ -353,7 +353,7 @@ fun ModManagerScreen(
                                 @OptIn(ExperimentalLayoutApi::class)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { viewModel.selectVisibleMods() },
-                                        enabled = state.displayedMods.size <= 512) { Text("Select visible") }
+                                        enabled = state.displayedMods.size <= com.sdvsync.mods.ModSelectionPolicy.MAX_SELECTION) { Text("Select visible") }
                                     TextButton(onClick = { viewModel.clearModSelection() }) {
                                         Text("Clear selection")
                                     }

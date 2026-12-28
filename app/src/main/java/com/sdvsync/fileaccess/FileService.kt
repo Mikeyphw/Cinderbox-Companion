@@ -68,8 +68,23 @@ class FileService : IFileService.Stub() {
         catch (_: Exception) { throw RemoteException("Local manifest unavailable") }
 
     override fun transactModFolders(request: ByteArray): ByteArray =
-        try { PrivilegedModFolderWorker.execute(request) }
+        try {
+            require(request.size in 1..PrivilegedModFolderWorker.LEGACY_MAX_REQUEST)
+            PrivilegedModFolderWorker.execute(request).also {
+                require(it.size <= PrivilegedModFolderWorker.LEGACY_MAX_RESPONSE)
+            }
+        }
         catch (_: Exception) { throw RemoteException("Folder transaction refused or unresolved") }
+
+    override fun transactModFoldersStream(request: android.os.ParcelFileDescriptor, response: android.os.ParcelFileDescriptor) {
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(request).use { input ->
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(response).use { output ->
+                    PrivilegedModFolderWorker.executeFramed(java.io.DataInputStream(input), java.io.DataOutputStream(output))
+                }
+            }
+        } catch (_: Exception) { throw RemoteException("Folder transaction refused or unresolved") }
+    }
 
     override fun transactModArchive(request: android.os.ParcelFileDescriptor, response: android.os.ParcelFileDescriptor) {
         try {

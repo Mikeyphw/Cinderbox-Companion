@@ -526,7 +526,7 @@ class ModFileManager(
         check(safety.recover()) { "Mod operation recovery needs manual inspection" }
         val current = scanBulkInventoryNoMigrations()
         val preview = ModSelectionPolicy.preview(current, requestedIds, enable,
-            maxInventory = if (production) 4096 else ModSelectionPolicy.MAX_SELECTION).copy(productionInventory = production)
+            maxInventory = ModSelectionPolicy.MAX_SELECTION).copy(productionInventory = production)
         if (preview.blockers.isNotEmpty() || preview.steps.isEmpty()) return preview
         val physical = bulkTransactions.review(preview.steps.map {
             ProfileFolderMove(it.fromFolder, it.toFolder)
@@ -769,7 +769,7 @@ class ModFileManager(
         recoverBeforeOrganization()
         val current = scanBulkInventoryNoMigrations()
         ModOrganization.validateInventory(current)
-        val now = ModSelectionPolicy.preview(current, approved.selectedIds.toSet(), approved.intendedEnable, 4096)
+        val now = ModSelectionPolicy.preview(current, approved.selectedIds.toSet(), approved.intendedEnable, ModSelectionPolicy.MAX_SELECTION)
         check(now.blockers.isEmpty() && now.steps == approved.steps && now.selectedIds == approved.selectedIds &&
             now.inventoryFingerprint == approved.inventoryFingerprint &&
             held.second.moves == now.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }) {

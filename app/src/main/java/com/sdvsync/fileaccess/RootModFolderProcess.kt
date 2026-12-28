@@ -11,14 +11,7 @@ object RootModFolderProcess {
         val input = DataInputStream(System.`in`)
         val output = DataOutputStream(System.out)
         try {
-            val length = input.readInt()
-            require(length in 1..PrivilegedModFolderWorker.MAX_REQUEST)
-            val request = ByteArray(length)
-            input.readFully(request)
-            val response = PrivilegedModFolderWorker.execute(request)
-            output.writeInt(response.size)
-            output.write(response)
-            output.flush()
+            PrivilegedModFolderWorker.executeFramed(input, output)
         } catch (_: Throwable) {
             // Never print private paths, manifest bytes, or exception details.
             runCatching { output.writeInt(0); output.flush() }

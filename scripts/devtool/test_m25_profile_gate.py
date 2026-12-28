@@ -8,9 +8,10 @@ def text(path): return (ROOT / path).read_text(encoding='utf-8')
 class M25SourceTests(unittest.TestCase):
     def test_metadata_only_export_and_input_bounds(self):
         c = text('app/src/main/java/com/sdvsync/mods/profile/PortableProfileCodec.kt')
-        for mark in ('MAX_PORTABLE_BYTES = 262144', 'MAX_MODS = 512',
+        for mark in ('MAX_PORTABLE_BYTES = 4 * 1024 * 1024', 'MAX_STORED_BYTES = 32 * 1024 * 1024',
                      'onMalformedInput(CodingErrorAction.REPORT)', 'Duplicate or invalid SMAPI UniqueID'):
             self.assertIn(mark, c)
+        self.assertNotIn('MAX_MODS', c)
         self.assertNotIn('getNexusApiKey', c)
         self.assertNotIn('downloadMod', c)
     def test_legacy_read_cannot_silently_erase_profiles(self):

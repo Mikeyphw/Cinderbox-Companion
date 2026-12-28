@@ -13,7 +13,7 @@ ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + read('
 config=tomllib.loads(read('.devtool.toml'))
 workflow=read('.github/workflows/m25-group-source.yml')
 for name in ('ALL','BY_AUTHOR','FRAMEWORK','CONTENT_PACK','UPDATE_ATTENTION',
-             'COMPATIBILITY','MAX_SELECTION = 512','fun preview(',
+             'COMPATIBILITY','MAX_SELECTION = ModTreePaths.MAX_MOD_FOLDERS','fun preview(',
              'ModCompatibility.preview(', 'ModCompatibility.fingerprint(',
              'Destination folder collision','fun stillMatches('):
     assert name in policy, name

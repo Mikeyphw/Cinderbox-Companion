@@ -26,7 +26,7 @@ assert 'process.exitValue().takeIf { it == 40 || it == 41 } ?: 0' in service
 assert 'queryGameProcessStatus()' in shizuku and 'withTimeoutOrNull(2500L)' in shizuku
 # FINAL06 adds exact restore, snapshot export and config read to the existing
 # descriptor transport. FINAL08 also carries config-presence metadata in the inventory.
-assert '.version(7)' in shizuku
+assert '.version(8)' in shizuku
 assert 'Shizuku.pingBinder()' in shizuku and 'Shizuku.checkSelfPermission()' in shizuku
 assert 'fun fromProviders(shizukuCode: Int?, rootFallback:' in probe
 assert 'fromRootProbeExit(shizukuCode)' in probe

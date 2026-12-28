@@ -15,7 +15,7 @@ vm = source('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt'
 ui = source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
 config = source('.devtool.toml')
 policy = json.loads(source('docs/security/M3_RELEASE_POLICY.json'))
-for needle in ('MAX_PORTABLE_BYTES = 262144', 'CodingErrorAction.REPORT',
+for needle in ('MAX_PORTABLE_BYTES = 4 * 1024 * 1024', 'CodingErrorAction.REPORT',
                'Duplicate or invalid SMAPI UniqueID', 'Unknown stored profile schema',
                'checkKeys(root, setOf("format", "schema_version", "profile"))'):
     assert needle in codec, needle

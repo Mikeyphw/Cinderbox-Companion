@@ -2,6 +2,10 @@ package com.sdvsync.mods.profile
 
 import com.sdvsync.mods.models.ModProfile
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import com.sdvsync.fileaccess.PrivilegedModFolderWorker
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -23,6 +27,39 @@ class M25PortableProfileDeviceTest {
         assertEquals(item.id, decoded.id)
         assertEquals(setOf("author.example"), decoded.enabledModIds)
         assertEquals("Personal notes", decoded.notes["author.example"])
+
+        // Exercise a real Android JSON round trip well above the former 512-ID
+        // limit, including an export larger than the old 256 KiB byte ceiling.
+        val ids = (0 until 3500).map { "example.${it}." + "x".repeat(90) }.toSet()
+        val large = ModProfile("Large farm", ids)
+        val encoded = PortableProfileCodec.export(large)
+        assertTrue(encoded.size > 262144)
+        assertEquals(large, PortableProfileCodec.import(ByteArrayInputStream(encoded)))
+        assertEquals(listOf(large), PortableProfileCodec.decodeStored(PortableProfileCodec.encodeStored(listOf(large))))
+
+        // No privileged action: qualify the exact framed request decoder and
+        // JSON move/hash rows with a payload larger than the old Binder budget.
+        val moves = JSONArray()
+        val hashes = JSONArray()
+        repeat(1500) { i ->
+            val path = "Category/Mod-${i}-" + "x".repeat(100)
+            moves.put(JSONArray().put(path).put(path.substringBeforeLast('/') + "/." + path.substringAfterLast('/')))
+            hashes.put("a".repeat(64))
+        }
+        val request = JSONObject().put("moves", moves).put("hashes", hashes).toString().toByteArray(Charsets.UTF_8)
+        assertTrue(request.size > PrivilegedModFolderWorker.LEGACY_MAX_REQUEST)
+        val frame = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).use { it.writeInt(request.size); it.write(request) }
+        }.toByteArray()
+        val decodedRequest = PrivilegedModFolderWorker.readFramedRequest(DataInputStream(ByteArrayInputStream(frame)))
+        assertArrayEquals(request, decodedRequest)
+        val plan = JSONObject(String(decodedRequest, Charsets.UTF_8))
+        assertEquals(1500, PrivilegedModFolderWorker.moves(plan).size)
+        assertEquals(1500, PrivilegedModFolderWorker.hashes(plan).size)
+        assertTrue(runCatching { PrivilegedModFolderWorker.readFramedRequest(
+            DataInputStream(ByteArrayInputStream(frame + byteArrayOf(0)))) }.isFailure)
+        assertTrue(runCatching { PrivilegedModFolderWorker.readFramedRequest(
+            DataInputStream(ByteArrayInputStream(frame.copyOf(frame.size - 1)))) }.isFailure)
     }
 
     @Test fun legacyMigrationIsStableAcrossLoadsAndStoreWrites() {

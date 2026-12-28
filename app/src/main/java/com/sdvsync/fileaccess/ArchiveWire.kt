@@ -16,8 +16,8 @@ internal object ArchiveWire {
     const val MAX_UPLOAD = 1_073_741_824L
     const val MAX_EXPORT = 4_294_967_296L
     const val MAX_WIRE = MAX_EXPORT + 536_870_912L
-    const val MAX_MANIFESTS = 4096
-    const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+    const val MAX_MANIFESTS = ModTreePaths.MAX_MOD_FOLDERS
+    const val MAX_MANIFEST_BYTES = 32 * 1024 * 1024
     fun validId(id: String) = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
     fun hash(value: String) = value.also { require(Regex("[0-9a-f]{64}").matches(it)) }
     fun path(value: String) = value.also { require(ModTreePaths.valid(it)) }

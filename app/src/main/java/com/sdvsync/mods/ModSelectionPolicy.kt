@@ -25,7 +25,7 @@ data class ModBulkPreview(
 
 /** Deliberately no apply() function: a fingerprint is NOT a filesystem/journal witness. */
 object ModSelectionPolicy {
-    const val MAX_SELECTION = 512
+    const val MAX_SELECTION = ModTreePaths.MAX_MOD_FOLDERS
     fun normalized(id: String): String = id.lowercase(Locale.ROOT)
 
     fun matches(mod: InstalledMod, mode: ModGroupMode,
@@ -56,7 +56,7 @@ object ModSelectionPolicy {
         val issues = mutableListOf<ModCompatibilityIssue>()
         if (requestedIds.isEmpty()) issues += ModCompatibilityIssue("Selection", "No mods selected", true)
         if (requestedIds.size > MAX_SELECTION || mods.size > maxInventory)
-            issues += ModCompatibilityIssue("Selection", "Inventory limit $maxInventory or selection limit 512 exceeded", true)
+            issues += ModCompatibilityIssue("Selection", "Inventory limit $maxInventory or selection limit $MAX_SELECTION exceeded", true)
         val byId = mods.groupBy { normalized(it.manifest.uniqueID) }
         for (id in selected) {
             if (byId[id]?.size != 1) issues += ModCompatibilityIssue(id,

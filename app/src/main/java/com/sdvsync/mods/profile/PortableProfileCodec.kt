@@ -15,10 +15,9 @@ import java.util.UUID
  * credentials, arbitrary serializable objects, mod content or config.json.
  */
 object PortableProfileCodec {
-    const val MAX_PORTABLE_BYTES = 262144
-    const val MAX_MODS = 512
+    const val MAX_PORTABLE_BYTES = 4 * 1024 * 1024
     const val MAX_PROFILES = 128
-    private const val MAX_STORED_BYTES = 2097152
+    private const val MAX_STORED_BYTES = 32 * 1024 * 1024
     private val modIdRegex = Regex("^[A-Za-z0-9_.-]{1,128}$")
     private val fields = setOf("id", "name", "enabledModIds", "createdAt", "modifiedAt",
         "description", "isProtected", "notes")
@@ -47,7 +46,6 @@ object PortableProfileCodec {
         checkKeys(json, if (legacy) setOf("name", "enabledModIds", "createdAt") else fields)
         val name = checkedName(string(json, "name"))
         val ids = json.getJSONArray("enabledModIds")
-        require(ids.length() <= MAX_MODS) { "Too many mod identifiers" }
         val set = linkedSetOf<String>()
         repeat(ids.length()) { index ->
             val raw = ids.get(index)
