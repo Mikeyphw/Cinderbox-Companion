@@ -30,7 +30,9 @@ internal data class BulkFolderReview(
     val moves: List<ProfileFolderMove>,
     val sourceHashes: List<String>,
     val kind: BulkMoveKind = BulkMoveKind.TOGGLE,
-    val undoReceiptDigest: String? = null
+    val undoReceiptDigest: String? = null,
+    val rootKey: String? = null,
+    val provider: String = "DIRECT"
 )
 
 /**
@@ -68,6 +70,14 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private val usedTokens = mutableSetOf<String>()
 
     private fun exists(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+    // Files.exists alone collapses permission errors into "missing". A mutation
+    // boundary must distinguish positively absent from unreadable or unknown.
+    private fun physicalExists(f: File): Boolean {
+        val path = f.toPath()
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
+        check(Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) { "Cannot establish folder state" }
+        return false
+    }
     private fun sha(): MessageDigest = MessageDigest.getInstance("SHA-256")
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
     private fun MessageDigest.text(text: String) { update(text.toByteArray(Charsets.UTF_8)); update(0) }
