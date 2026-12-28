@@ -114,10 +114,10 @@ internal object ModTreePaths {
     internal data class ReviewManifest(val file: File, val validLayout: Boolean)
 
     /**
-     * Installation identity discovery, not authorization of the whole installed tree.
-     * Inspect all manifest candidates, including misplaced ones. A bad candidate must
-     * never authorize replacement, but need not veto an unrelated destination.
-     * Unreadable or linked trees still fail closed: their identities cannot be inspected.
+     * Installation identity lookup, not a whole-library health scan. A directory
+     * containing a manifest is a mod boundary, never an organizational category.
+     * Consuming a manifest does not traverse its assets (even if malformed).
+     * Full health scans still diagnose nested manifests and unsafe asset trees.
      */
     fun reviewManifests(root: File): List<ReviewManifest> {
         require(PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
@@ -127,32 +127,34 @@ internal object ModTreePaths {
         require(root.isDirectory) { "Mods inventory unavailable" }
         val found = mutableListOf<ReviewManifest>()
         var entries = 0
-        fun walk(dir: File, depth: Int, containingMod: Boolean, safeLayout: Boolean) {
+        fun walk(dir: File, depth: Int, safeLayout: Boolean) {
             require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath())) { "Unsafe Mods inventory" }
             val children = requireNotNull(dir.listFiles()) {
                 "Unreadable Mods directory: ${dir.relativeTo(root).invariantSeparatorsPath.ifBlank { "Mods root" }}"
             }
             entries += children.size
-            require(entries <= MAX_ENTRIES) { "Mods inventory exceeds scan limit" }
+            require(entries <= MAX_ENTRIES) { "Mods identity lookup exceeds scan limit" }
             val groups = children.groupBy { it.name.lowercase(Locale.ROOT) }
             val candidates = groups["manifest.json"].orEmpty()
+            for (manifest in candidates) {
+                require(!Files.isSymbolicLink(manifest.toPath()) && manifest.isFile && manifest.length() <= 262144L) {
+                    "Unreadable or oversized installed manifest: ${manifest.relativeTo(root).invariantSeparatorsPath}"
+                }
+                found += ReviewManifest(manifest, safeLayout && depth > 0 &&
+                    candidates.size == 1 && manifest.name == "manifest.json")
+            }
+            // Crucial for large content packs: do NOT descend into their asset trees.
+            if (depth > 0 && candidates.isNotEmpty()) return
             for (file in children) {
                 if (depth == 0 && reserved(file.name)) continue
                 require(!Files.isSymbolicLink(file.toPath())) { "Linked Mods entry: ${file.relativeTo(root).invariantSeparatorsPath}" }
-                if (file.name.equals("manifest.json", true)) {
-                    require(file.isFile && file.length() <= 262144L) {
-                        "Unreadable or oversized installed manifest: ${file.relativeTo(root).invariantSeparatorsPath}"
-                    }
-                    found += ReviewManifest(file, safeLayout && depth > 0 && !containingMod &&
-                        candidates.size == 1 && file.name == "manifest.json")
-                }
                 if (file.isDirectory) {
-                    walk(file, depth + 1, containingMod || candidates.isNotEmpty(),
-                        safeLayout && validSegment(file.name) && groups[file.name.lowercase(Locale.ROOT)]?.size == 1)
+                    walk(file, depth + 1, safeLayout && candidates.isEmpty() &&
+                        validSegment(file.name) && groups[file.name.lowercase(Locale.ROOT)]?.size == 1)
                 } else require(file.isFile) { "Special Mods entry" }
             }
         }
-        walk(root, 0, false, true)
+        walk(root, 0, true)
         return found
     }
 

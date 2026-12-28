@@ -14,10 +14,13 @@ class M9BatchContracts(unittest.TestCase):
   self.assertIn('entries.map { it.targetName } == currentReview.changes.map { it.folder }',s)
  def test_crash_recovery_precedes_all_mod_mutations(self):
   s=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  for name in ('restoreSnapshot','previewFromZip','listInstalledMods','applyProfileSafely',
+  for name in ('restoreSnapshot','prepareArchivePlan','listInstalledMods','applyProfileSafely',
                'enableMod','disableMod','removeMod'):
    seg=s.split('fun '+name+'(',1)[1].split('\n    }',1)[0]
    self.assertIn('batchTransactions.recover()',seg,name)
+  for name in ('previewFromZip(zipFile: File,', 'installFromZip(zipFile: File, approvedReviewKey'):
+   seg=s.split(name,1)[1].split('\n    }',1)[0]
+   self.assertIn('prepareArchivePlan(',seg,name)
  def test_atomic_recovery_fail_closed_and_bound_to_bytes(self):
   t=read('app/src/main/java/com/sdvsync/mods/ModBatchTransaction.kt')
   for token in ('m9-mod-batch.properties','FileOutputStream(temp)', 'stream.fd.sync()',

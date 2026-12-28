@@ -19,7 +19,7 @@ def check(root=ROOT):
     assert 'withDependencyBinding' in store and 'withVerified' in store and 'edit.commit()' in store
     assert 'manifests.singleOrNull()' in policy and 'incoming.version == file.targetVersion' in policy
     assert 'AdvancedUpdateStore(this).requiresReview(item.source, item.modId, item.fileId)' in service
-    assert 'updateStore.verify(fileManager.observeInstalledModsForCatalog()' in vm
+    assert 'updateStore.verify(fileManager.observeInstalledModsForInstallReview(' in vm
     assert 'updateStore.withVerified(' in vm
     assert 'NexusBrowserLauncher.open(context, url)' in ui
     assert 'installFromZip(' not in ui and 'startDownload(' not in ui

@@ -16,12 +16,15 @@ class M8ProfileSafety(unittest.TestCase):
   self.assertNotIn('deleteRecursively(',source)
  def test_all_mod_operations_recover_pending_profile(self):
   src=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  for signature in ('restoreSnapshot(id: String)', 'previewFromZip(zipFile: File,',
+  for signature in ('restoreSnapshot(id: String)', 'prepareArchivePlan(zipFile: File,',
                     'listInstalledMods(): List<InstalledMod>', 'applyProfileSafely(profile: ModProfile',
                     'enableMod(folderName: String)', 'disableMod(folderName: String)',
                     'removeMod(folderName: String)'):
    block=src.split(signature,1)[1].split('\n    }',1)[0]
    self.assertIn('profileTransactions.recover()',block,signature)
+  for entry in ('previewFromZip(zipFile: File,', 'installFromZip(zipFile: File, approvedReviewKey'):
+   block=src.split(entry,1)[1].split('\n    }',1)[0]
+   self.assertIn('prepareArchivePlan(',block,entry)
   self.assertIn('return profileTransactions.apply(preview.steps.map {',src)
   self.assertIn('preview.fingerprint == expectedFingerprint',src)
   self.assertIn('preview.blockers.isEmpty()',src)
