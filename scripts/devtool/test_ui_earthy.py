@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from earthy_ui_source import contrast, verify
+from earthy_ui_source import contrast, verify, local_first_start
 
 
 class SingleDarkUiHostTests(unittest.TestCase):
@@ -39,6 +39,23 @@ class SingleDarkUiHostTests(unittest.TestCase):
         self.assertNotIn('appearanceStore.setStyle(', settings)
         self.assertNotIn('appearanceStore.setMode(', settings)
         self.assertIn('Dark · default', settings)
+
+    def test_workspace_start_is_local_first_and_validated(self):
+        root = Path(__file__).resolve().parents[2]
+        activity = (root/'app/src/main/java/com/sdvsync/MainActivity.kt').read_text()
+        navigation = (root/'app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt').read_text()
+        self.assertTrue(local_first_start(activity, navigation))
+        for old, new in (
+            ('startDestination = "main"', 'startDestination = "login"'),
+            ('startDestination = startupRoute', 'startDestination = "login"'),
+            ('WorkspaceNavigationPolicy.tabForRoute(workspacePrefs.getString("active", null))?.route',
+             'workspacePrefs.getString("active", null)'),
+            ('?: WorkspaceTab.LIBRARY.route', '?: WorkspaceTab.CLOUD.route'),
+        ):
+            self.assertIn(old, activity)
+            self.assertFalse(local_first_start(activity.replace(old, new, 1), navigation))
+        self.assertFalse(local_first_start(activity, navigation.replace(
+            'LIBRARY(Workspace.LOCAL, "mods", "Library")', 'LIBRARY(Workspace.STEAM, "mods", "Library")')))
 
 
 if __name__ == '__main__':
