@@ -3,14 +3,11 @@ package com.sdvsync.qualification
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -21,7 +18,8 @@ import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sdvsync.MainActivity
-import com.sdvsync.ui.policy.Workspace
+import com.sdvsync.ui.policy.PrimaryDestination
+import com.sdvsync.ui.policy.PrimaryNavigationPolicy
 import com.sdvsync.ui.policy.WorkspaceTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,20 +37,31 @@ import org.junit.runner.RunWith
 class R48RealActivityDeviceTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
-    private fun workspace(workspace: Workspace) {
-        rule.onNodeWithTag("cbwork01.switcher").performClick()
-        rule.onNodeWithTag("cbwork01.workspace.${workspace.key}").performClick()
-    }
-
+    private fun primary(destination: PrimaryDestination) = rule.onNodeWithTag(destination.testTag)
     private fun tab(tab: WorkspaceTab) = rule.onNodeWithTag(tab.testTag)
 
     private fun select(tab: WorkspaceTab) {
-        workspace(tab.workspace)
-        tab(tab).performClick().assertIsSelected().assertIsDisplayed()
+        val owner = checkNotNull(PrimaryNavigationPolicy.owner(tab.route))
+        primary(owner).performClick().assertIsSelected().assertIsDisplayed()
+        if (tab.route != owner.route) {
+            rule.onNodeWithTag("cbfinal.tools").performClick()
+            tab(tab).performClick()
+            primary(owner).assertIsSelected()
+            // The selected tool is reported in the menu, not as an extra bottom tab.
+            rule.onNodeWithTag("cbfinal.tools").performClick()
+            tab(tab).assertIsDisplayed()
+            rule.onNodeWithContentDescription("Current").assertIsDisplayed()
+            Espresso.pressBack()
+        }
+    }
+
+    private fun assertFivePrimaryTabs() {
+        assertEquals(5, PrimaryDestination.entries.size)
+        PrimaryDestination.entries.forEach { primary(it).assertIsDisplayed() }
     }
 
     private fun overview() {
-        rule.onNodeWithTag("cbwork01.switcher").performClick()
+        rule.onNodeWithTag("cbfinal.tools").performClick()
         rule.onNodeWithTag("cbwork01.global.overview").performClick()
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
     }
@@ -100,7 +109,7 @@ class R48RealActivityDeviceTest {
         enterOffline()
         checkpoint("tabs", "home")
         assertEquals(15, WorkspaceTab.entries.size)
-        rule.onNodeWithTag("cbwork08.shell.stacked").assertIsDisplayed()
+        assertFivePrimaryTabs()
         rule.onNodeWithTag("cbwork07.global.activity").assertIsDisplayed()
         rule.onNodeWithTag("cbwork01.global.downloads").assertIsDisplayed()
         screenshot("home")
@@ -139,10 +148,9 @@ class R48RealActivityDeviceTest {
                 else -> rule.onNodeWithText(heading).assertExists()
             }
             checkpoint("tabs", "capture_$imageName")
-            for (other in WorkspaceTab.entries.filter { it != dest }) {
-                if (other.workspace == dest.workspace) tab(other).assertIsDisplayed()
-                else tab(other).assertDoesNotExist()
-            }
+            assertFivePrimaryTabs()
+            PrimaryNavigationPolicy.tools(checkNotNull(PrimaryNavigationPolicy.owner(dest.route)))
+                .forEach { tab(it).assertDoesNotExist() }
             screenshot(imageName)
         }
         checkpoint("tabs", "select_more")
@@ -158,27 +166,38 @@ class R48RealActivityDeviceTest {
         rule.onNodeWithTag("cinderbox.screen.discover").assertExists()
         rule.onNodeWithTag("cinderbox.screen.mods").assertDoesNotExist()
         tab(WorkspaceTab.EXPLORE).assertIsSelected()
-        tab(WorkspaceTab.SAVED).performClick().assertIsSelected()
-        checkpoint("tabs", "remember_workspace_tabs")
-        workspace(Workspace.LOCAL)
+        select(WorkspaceTab.SAVED)
+        checkpoint("tabs", "primary_roots")
+        primary(PrimaryDestination.MODS).performClick()
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
-        tab(WorkspaceTab.PROFILES).performClick().assertIsSelected()
-        workspace(Workspace.DISCOVER)
-        tab(WorkspaceTab.SAVED).assertIsSelected()
-        workspace(Workspace.LOCAL)
-        tab(WorkspaceTab.PROFILES).assertIsSelected()
-        // The current workplace and tab are restored across activity recreation.
+        select(WorkspaceTab.PROFILES)
+        primary(PrimaryDestination.DISCOVER).performClick()
+        tab(WorkspaceTab.EXPLORE).assertIsSelected()
+        // Primary taps intentionally open their root, rather than the previous contextual page.
+        primary(PrimaryDestination.MODS).performClick()
+        tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        select(WorkspaceTab.PROFILES)
         checkpoint("tabs", "recreate")
         rule.activityRule.scenario.recreate()
         rule.waitForIdle()
-        tab(WorkspaceTab.PROFILES).assertIsSelected()
-        // Every declared workspace tab is a reachable destination, not a disabled label.
+        primary(PrimaryDestination.MODS).assertIsSelected()
+        rule.onNodeWithTag("cbfinal.tools").performClick()
+        tab(WorkspaceTab.PROFILES).assertIsDisplayed()
+        rule.onNodeWithContentDescription("Current").assertIsDisplayed()
+        Espresso.pressBack()
+        // Every declared route is reachable from its owner. All five roots remain visible.
         checkpoint("tabs", "all_workspace_tabs")
         for (destination in WorkspaceTab.entries) {
             select(destination)
-            for (other in WorkspaceTab.entries.filter { it.workspace != destination.workspace })
-                tab(other).assertDoesNotExist()
+            assertFivePrimaryTabs()
         }
+        checkpoint("tabs", "console")
+        primary(PrimaryDestination.CONSOLE).performClick().assertIsSelected()
+        rule.onNodeWithTag("cbfinal.console.screen").assertExists()
+        rule.onNodeWithText("Select SMAPI-latest.txt").assertExists()
+        assertFivePrimaryTabs()
+        primary(PrimaryDestination.GAME).performClick().assertIsSelected()
+        rule.onNodeWithText("Stardew Valley").assertExists()
         checkpoint("tabs", "return_home")
         overview()
         checkpoint("tabs", "done")

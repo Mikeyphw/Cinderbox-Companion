@@ -11,8 +11,8 @@ class WorkspaceHardening(unittest.TestCase):
 
     def test_layout_uses_width_and_font_scale(self):
         chrome = self.read("ui/components/WorkspaceChrome.kt")
-        for marker in ("BoxWithConstraints", "LocalDensity.current.fontScale", "stackTopBar",
-                       "tabColumns", ".chunked(columns)", "heightIn(min = 48.dp)", "Role.Tab"):
+        for marker in ("BoxWithConstraints", "PrimaryNavigationPolicy.columns(maxWidth.value)",
+                       "PrimaryDestination.entries.chunked(columns)", "heightIn(min = 52.dp)", "Role.Tab"):
             self.assertIn(marker, chrome)
         self.assertNotIn("maxLines = 2", chrome)
         for name in ("ModArchiveReviewDialog", "OperationCenterScreen"):
@@ -48,7 +48,7 @@ class WorkspaceHardening(unittest.TestCase):
         self.assertIn("setOf(WorkspaceNavigationPolicy.OVERVIEW, WorkspaceNavigationPolicy.SETTINGS)", nav)
         self.assertLess(nav.index("mainNavController.popBackStack()"),
                         nav.index("mainNavController.navigate(route)"))
-        self.assertIn("targetTab != null && route == startupRoute", nav)
+        self.assertIn("targetPrimary != null && route == startupRoute", nav)
         self.assertIn("mainNavController.popBackStack(startupRoute, inclusive = false, saveState = true)", nav)
         self.assertLess(nav.index("route == startupRoute"), nav.index("restoreState = true"))
         self.assertIn("popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }", nav)
@@ -68,9 +68,9 @@ class WorkspaceHardening(unittest.TestCase):
         self.assertIn('r48_verify.py', workflow)
         device = (ROOT / "app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt").read_text()
         self.assertEqual(device.count("@Test fun "), 4)
-        self.assertIn("cbwork08.shell.stacked", device)
+        self.assertIn("assertFivePrimaryTabs()", device)
         self.assertIn("cbwork07.global.activity", device)
-        self.assertIn('tab(other).assertIsDisplayed()', device)
+        self.assertIn('PrimaryDestination.entries.forEach { primary(it).assertIsDisplayed() }', device)
 
 if __name__ == "__main__":
     unittest.main()

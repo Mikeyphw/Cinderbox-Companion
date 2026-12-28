@@ -48,12 +48,13 @@ class SingleDarkUiHostTests(unittest.TestCase):
         for old, new in (
             ('startDestination = "main"', 'startDestination = "login"'),
             ('startDestination = startupRoute', 'startDestination = "login"'),
-            ('WorkspaceNavigationPolicy.tabForRoute(workspacePrefs.getString("active", null))?.route',
+            ('PrimaryNavigationPolicy.startupRoute(workspacePrefs.getString("active", null))',
              'workspacePrefs.getString("active", null)'),
-            ('?: WorkspaceTab.LIBRARY.route', '?: WorkspaceTab.CLOUD.route'),
         ):
             self.assertIn(old, activity)
             self.assertFalse(local_first_start(activity.replace(old, new, 1), navigation))
+        self.assertFalse(local_first_start(activity, navigation.replace(
+            '?: PrimaryDestination.MODS.route', '?: PrimaryDestination.SAVES.route')))
         self.assertFalse(local_first_start(activity, navigation.replace(
             'LIBRARY(Workspace.LOCAL, "mods", "Library")', 'LIBRARY(Workspace.STEAM, "mods", "Library")')))
 

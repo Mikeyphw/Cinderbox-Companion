@@ -26,7 +26,7 @@ def check(root: Path = ROOT) -> list[str]:
     for expected in ('class MainActivity : ComponentActivity()',
                      'fun SdvSyncNavGraph(', 'fun MainScreen(',
                      'startDestination = "main"', 'startDestination = startupRoute',
-                     'onContinueOffline = {', 'WorkspaceBottomBar('):
+                     'onContinueOffline = {', 'PrimaryBottomBar('):
         if expected not in activity:
             errors.append('R48 real-Activity navigation prerequisite missing: ' + expected)
     test = (root / 'app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt').read_text()

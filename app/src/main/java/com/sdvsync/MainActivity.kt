@@ -106,9 +106,10 @@ import com.sdvsync.ui.screens.SteamDiagnosticsScreen
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
 import com.sdvsync.ui.policy.Workspace
 import com.sdvsync.ui.policy.WorkspaceTab
+import com.sdvsync.ui.policy.PrimaryNavigationPolicy
 import com.sdvsync.ui.policy.WorkspaceNavigationPolicy
-import com.sdvsync.ui.components.WorkspaceTopBar
-import com.sdvsync.ui.components.WorkspaceBottomBar
+import com.sdvsync.ui.components.PrimaryTopBar
+import com.sdvsync.ui.components.PrimaryBottomBar
 import com.sdvsync.ui.screens.WorkspaceHealthScreen
 import com.sdvsync.ui.screens.WorkspaceSaveBackupsScreen
 import com.sdvsync.ui.screens.WorkspaceSteamAccountScreen
@@ -875,19 +876,14 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
 
     val context = LocalContext.current
     val workspacePrefs = remember(context) { context.getSharedPreferences("workspace_navigation_v1", Context.MODE_PRIVATE) }
-    var lastLocal by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
-        Workspace.LOCAL, workspacePrefs.getString("local", null)).route) }
-    var lastDiscover by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
-        Workspace.DISCOVER, workspacePrefs.getString("discover", null)).route) }
-    var lastSteam by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
-        Workspace.STEAM, workspacePrefs.getString("steam", null)).route) }
     val startupRoute = rememberSaveable {
-        WorkspaceNavigationPolicy.tabForRoute(workspacePrefs.getString("active", null))?.route ?: WorkspaceTab.LIBRARY.route
+        PrimaryNavigationPolicy.startupRoute(workspacePrefs.getString("active", null))
     }
     var startupApplied by rememberSaveable { mutableStateOf(false) }
     val mainBackStackEntry by mainNavController.currentBackStackEntryAsState()
     val mainCurrentRoute = mainBackStackEntry?.destination?.route
     val activeTab = WorkspaceNavigationPolicy.tabForRoute(mainCurrentRoute)
+    val activePrimary = PrimaryNavigationPolicy.owner(mainCurrentRoute)
     val steamAuthenticator: SteamAuthenticator = org.koin.compose.koinInject()
     LifecycleResumeEffect(activeTab) {
         if (activeTab == WorkspaceTab.CLOUD || activeTab == WorkspaceTab.ACCOUNT) steamAuthenticator.activateWorkspace()
@@ -895,20 +891,16 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
             migrationViewModel.check()
         onPauseOrDispose {}
     }
-    fun rememberTab(tab: WorkspaceTab) {
-        when (tab.workspace) {
-            Workspace.LOCAL -> lastLocal = tab.route
-            Workspace.DISCOVER -> lastDiscover = tab.route
-            Workspace.STEAM -> lastSteam = tab.route
-        }
-        workspacePrefs.edit().putString(tab.workspace.key, tab.route).putString("active", tab.route).apply()
+    fun rememberRoute(route: String) {
+        if (PrimaryNavigationPolicy.owner(route) != null)
+            workspacePrefs.edit().putString("active", route).apply()
     }
 
     var requestedBackupSave by rememberSaveable { mutableStateOf<String?>(null) }
     val navigateToPrimaryTab: (String) -> Unit = { requested ->
         WorkspaceNavigationPolicy.primaryRoute(requested)?.let { route ->
-            val targetTab = WorkspaceNavigationPolicy.tabForRoute(route)
-            if (targetTab != null) {
+            val targetPrimary = PrimaryNavigationPolicy.owner(route)
+            if (targetPrimary != null) {
                 // Overview and Settings are overlays, not part of a workspace's
                 // saved stack. Otherwise restoring a tab can restore an overlay
                 // above it, even though the user explicitly selected the tab.
@@ -918,8 +910,8 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                 }
             }
             if (route != mainNavController.currentDestination?.route) {
-                targetTab?.let(::rememberTab)
-                if (targetTab != null && route == startupRoute) {
+                rememberRoute(route)
+                if (targetPrimary != null && route == startupRoute) {
                     // The root entry is already live. Navigation's saveState
                     // also associates popped stacks with the non-inclusive
                     // popUpTo destination, so restoring the root can bring
@@ -927,7 +919,7 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                     mainNavController.popBackStack(startupRoute, inclusive = false, saveState = true)
                 } else {
                     mainNavController.navigate(route) {
-                        if (targetTab != null) {
+                        if (targetPrimary != null) {
                             popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }
                             restoreState = true
                         }
@@ -952,37 +944,27 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
         } else if (!startupApplied) {
             navigateToPrimaryTab(startupRoute)
             startupApplied = true
-        } else if (activeTab != null && mainNavController.currentDestination?.route == activeTab.route) {
-            rememberTab(activeTab)
+        } else if (activePrimary != null && mainNavController.currentDestination?.route == mainCurrentRoute) {
+            rememberRoute(mainCurrentRoute)
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        WorkspaceTopBar(activeTab?.workspace,
-            globalTitle = if (mainCurrentRoute == WorkspaceNavigationPolicy.SETTINGS) "Settings" else "Overview",
-            onSelect = { workspace ->
-                val remembered = when (workspace) {
-                    Workspace.LOCAL -> lastLocal
-                    Workspace.DISCOVER -> lastDiscover
-                    Workspace.STEAM -> lastSteam
-                }
-                navigateToPrimaryTab(WorkspaceNavigationPolicy.rememberedTab(workspace, remembered).route)
-            },
+        PrimaryTopBar(active = activePrimary, currentRoute = mainCurrentRoute,
+            onTool = { navigateToPrimaryTab(it.route) },
             onQueue = { parentNavController.openWorkspaceGlobal("download_queue") },
             onSettings = { navigateToPrimaryTab("settings") },
             onOverview = { navigateToPrimaryTab("home") },
             onOperations = { parentNavController.openWorkspaceGlobal("operation_center") },
             onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } },
-            onCheckUpdates = updateViewModel::checkForUpdate,
-            onConsole = { parentNavController.navigate("smapi_console") { launchSingleTop = true } })
+            onCheckUpdates = updateViewModel::checkForUpdate)
         NavHost(
             navController = mainNavController,
             startDestination = startupRoute,
             modifier = Modifier
                 .weight(1f)
                 .testTag("cinderbox.shell.content")
-                .then(if (activeTab != null) Modifier.consumeWindowInsets(WindowInsets.navigationBars)
-                    else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
+                .consumeWindowInsets(WindowInsets.navigationBars),
             enterTransition = { fadeIn(tween(NAV_ANIM_DURATION)) },
             exitTransition = { fadeOut(tween(NAV_ANIM_DURATION)) },
             popEnterTransition = { fadeIn(tween(NAV_ANIM_DURATION)) },
@@ -1124,6 +1106,11 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                 )
             }
 
+            // Console is an actual primary destination, not a modal or external route.
+            composable(PrimaryNavigationPolicy.CONSOLE) {
+                com.sdvsync.ui.screens.SmapiConsoleScreen(onBack = null)
+            }
+
             // UX-06: approved native dark More hub, no privileged action from this view.
             composable("settings") {
                 ApprovedMoreScreen(
@@ -1138,9 +1125,7 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
             }
         }
 
-        activeTab?.let { selected ->
-            WorkspaceBottomBar(selected, onSelect = { navigateToPrimaryTab(it.route) })
-        }
+        PrimaryBottomBar(activePrimary, onSelect = { navigateToPrimaryTab(it.route) })
     }
 
     if (migrationState.showDialog) {
