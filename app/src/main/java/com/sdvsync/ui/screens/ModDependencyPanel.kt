@@ -13,6 +13,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sdvsync.BuildConfig
 import com.sdvsync.mods.DependencyFile
+import com.sdvsync.mods.DependencyQueue
 import com.sdvsync.mods.DependencyNeed
 import com.sdvsync.mods.DependencyStatus
 import com.sdvsync.mods.ModArchivePreview
@@ -24,6 +25,8 @@ import com.sdvsync.mods.models.RemoteModFile
 import com.sdvsync.ui.viewmodels.ModHealthState
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -35,7 +38,22 @@ internal fun ModDependencyPanel(
 ) {
     val report = state.report
     if (report == null) {
-        Box(modifier) { Text(if (state.scanning) "Scanning dependency inventory…" else "Run a Mods health scan first.") }
+        val context = LocalContext.current
+        val saved by produceState<List<DependencyFile>?>(null, context) {
+            value = withContext(Dispatchers.IO) { runCatching { DependencyQueue(context).active() }.getOrNull() }
+        }
+        LazyColumn(modifier.testTag("cbwork08.dependency.saved-only"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                Text(if (state.scanning) "Scanning dependency inventory…" else "Scan dependency inventory to verify installed providers.")
+                Text(saved?.let { "Saved queue · ${it.size} exact files" } ?: "Saved queue not available.",
+                    style = MaterialTheme.typography.titleSmall)
+            }
+            items(saved.orEmpty()) { file ->
+                Text(file.name, style = MaterialTheme.typography.bodyMedium)
+                Text("${file.uniqueId} · Nexus ${file.modId}:${file.fileId} · Not verified by a current scan",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
         return
     }
     val context = LocalContext.current

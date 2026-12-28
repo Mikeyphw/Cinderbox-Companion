@@ -115,7 +115,7 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
 
 @Composable
 internal fun WorkspaceCollectionsScreen(model: com.sdvsync.ui.viewmodels.ModBrowseViewModel,
-                                        onConfigure: () -> Unit, onOpenQueue: () -> Unit) {
+                                        onConfigure: () -> Unit) {
     val context = LocalContext.current
     val state by model.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(model) {
@@ -136,7 +136,6 @@ internal fun WorkspaceCollectionsScreen(model: com.sdvsync.ui.viewmodels.ModBrow
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text("Collections", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
-            ModQueueActivity(onOpenQueue)
             Text("Browse published Stardew Valley collections. Collection deployment is not supported; review each mod separately.", color = Dark.Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!state.hasApiKey) Button(onClick = onConfigure) { Text("Configure Nexus") }

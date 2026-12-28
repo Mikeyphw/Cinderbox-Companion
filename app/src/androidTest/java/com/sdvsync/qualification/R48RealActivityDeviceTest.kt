@@ -100,6 +100,9 @@ class R48RealActivityDeviceTest {
         enterOffline()
         checkpoint("tabs", "home")
         assertEquals(15, WorkspaceTab.entries.size)
+        rule.onNodeWithTag("cbwork08.shell.stacked").assertIsDisplayed()
+        rule.onNodeWithTag("cbwork07.global.activity").assertIsDisplayed()
+        rule.onNodeWithTag("cbwork01.global.downloads").assertIsDisplayed()
         screenshot("home")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val areas = listOf(
@@ -137,7 +140,7 @@ class R48RealActivityDeviceTest {
             }
             checkpoint("tabs", "capture_$imageName")
             for (other in WorkspaceTab.entries.filter { it != dest }) {
-                if (other.workspace == dest.workspace) tab(other).assertExists()
+                if (other.workspace == dest.workspace) tab(other).assertIsDisplayed()
                 else tab(other).assertDoesNotExist()
             }
             screenshot(imageName)
@@ -180,10 +183,12 @@ class R48RealActivityDeviceTest {
 
     @Test fun realHomeShortcutsAndNestedBackNavigation() {
         enterOffline()
-        select(WorkspaceTab.GAME_FILES)
-        rule.onNodeWithText("Stardew Valley").assertExists()
+        select(WorkspaceTab.LIBRARY)
+        overview()
         Espresso.pressBack()
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        select(WorkspaceTab.GAME_FILES)
+        rule.onNodeWithText("Stardew Valley").assertExists()
         overview()
         rule.onNodeWithText("Installation health").performScrollTo().performClick()
         rule.onNodeWithText("Read-only checks. Detection is not cryptographic integrity verification.")
@@ -207,10 +212,10 @@ class R48RealActivityDeviceTest {
         checkpoint("operations", "open_center")
         rule.onNodeWithText("All activity").performScrollTo().performClick()
         checkpoint("operations", "expect_title")
-        assertAnyScreenState("Live, read-only status and recovery guidance")
+        assertAnyScreenState("Activity across all workspaces")
         checkpoint("operations", "expect_no_auto_retry")
         assertAnyScreenState(
-            "No automatic retry or recovery is performed here. Status may be incomplete after Android stops the app."
+            "Read-only status. No automatic retries, installation or recovery."
         )
         checkpoint("operations", "press_back")
         Espresso.pressBack()
@@ -220,6 +225,17 @@ class R48RealActivityDeviceTest {
         assertAnyScreenState("Your valley, beautifully organized.")
         checkpoint("operations", "expect_home_tab")
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+        // The global shortcut must work independently of the legacy Home card.
+        rule.onNodeWithTag("cbwork07.global.activity").performClick()
+        rule.onNodeWithTag("cinderbox.screen.operation-center").assertExists()
+        assertAnyScreenState("Mod transfers")
+        rule.onNodeWithText("Open downloads").performScrollTo().performClick()
+        rule.onNodeWithTag("cinderbox.screen.download-queue-v2").assertExists()
+        rule.onNodeWithText("Open operation center").performScrollTo().performClick()
+        rule.onNodeWithTag("cinderbox.screen.operation-center").assertExists()
+        // Queue -> Activity reuses the immediately preceding Activity instance.
+        Espresso.pressBack()
+        assertAnyScreenState("Your valley, beautifully organized.")
         checkpoint("operations", "done")
     }
 }

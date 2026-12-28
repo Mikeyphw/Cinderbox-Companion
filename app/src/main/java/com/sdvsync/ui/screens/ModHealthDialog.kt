@@ -36,7 +36,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
     val importLog = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.analyzeSmapiLog(uri)
     }
-    if (!embedded) LaunchedEffect(Unit) { model.scanModHealth() }
+    if (!embedded && initialTab == 0) LaunchedEffect(Unit) { model.scanModHealth() }
     val report = state.report
     val issues = remember(report, state.log) {
         if (report == null) emptyList()

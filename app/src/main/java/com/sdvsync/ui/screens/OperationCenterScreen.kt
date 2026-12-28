@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import com.sdvsync.ui.policy.WorkspaceLayoutPolicy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.sdvsync.diagnostics.OperationArea
@@ -119,10 +121,25 @@ fun OperationCenterScreen(
             Text("${cards.count { it.status == CenterStatus.ACTION_REQUIRED }} categories need attention · " +
                 "${cards.count { it.status == CenterStatus.ACTIVE }} active", style = MaterialTheme.typography.bodyMedium)
             if (evidence == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { refresh++ }) { Text("Refresh checks") }
-                OutlinedButton(onClick = { export.launch("cinderbox-operation-status.json") },
-                    enabled = evidence != null) { Text("Export report") }
+            Text("Read-only status. No automatic retries, installation or recovery.",
+                style = MaterialTheme.typography.bodySmall)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val refreshAction: @Composable (Modifier) -> Unit = { modifier ->
+                    OutlinedButton(onClick = { refresh++ }, modifier = modifier) { Text("Refresh checks") }
+                }
+                val exportAction: @Composable (Modifier) -> Unit = { modifier ->
+                    OutlinedButton(onClick = { export.launch("cinderbox-operation-status.json") },
+                        enabled = evidence != null, modifier = modifier) { Text("Export report") }
+                }
+                if (WorkspaceLayoutPolicy.stackActions(maxWidth.value, LocalDensity.current.fontScale)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        refreshAction(Modifier.fillMaxWidth())
+                        exportAction(Modifier.fillMaxWidth())
+                    }
+                } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    refreshAction(Modifier.weight(1f))
+                    exportAction(Modifier.weight(1f))
+                }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = areaFilter == "ALL", onClick = { areaFilter = "ALL" }, label = { Text("All workspaces") })

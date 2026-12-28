@@ -43,7 +43,7 @@ class NativeLocalMods(unittest.TestCase):
         self.assertIn("ModHealthDialog(model, embedded = true", tools)
         self.assertIn("embedded = true, initialTab = 2", tools)
         health = self.read("ui/screens/ModHealthDialog.kt")
-        self.assertIn("if (!embedded) LaunchedEffect(Unit) { model.scanModHealth() }", health)
+        self.assertIn("if (!embedded && initialTab == 0) LaunchedEffect(Unit) { model.scanModHealth() }", health)
 
     def test_snapshot_restore_requires_confirmation_and_no_unrelated_preview(self):
         s = self.read("ui/screens/WorkspaceToolsScreen.kt")

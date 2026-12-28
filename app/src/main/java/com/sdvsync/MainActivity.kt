@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +67,6 @@ import com.sdvsync.steam.SteamBackgroundService
 import com.sdvsync.steam.SteamClientManager
 import com.sdvsync.steam.ConnectionState
 import com.sdvsync.ui.components.AppUpdateDialog
-import com.sdvsync.ui.components.BottomTab
 import com.sdvsync.ui.components.CinderboxMigrationDialog
 import com.sdvsync.ui.screens.BackupListScreen
 import com.sdvsync.ui.screens.DashboardScreen
@@ -220,7 +218,7 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(openDownloadsRequested) {
                     if (openDownloadsRequested) {
-                        navController.navigate("download_queue") { launchSingleTop = true }
+                        navController.openWorkspaceGlobal("download_queue")
                         openDownloadsRequested = false
                     }
                 }
@@ -425,32 +423,18 @@ internal object NxmAdmissionRuntime {
 private const val NAV_ANIM_DURATION = 300
 private const val FADE_ANIM_DURATION = 400
 
-// Routes that should show the bottom bar
-private val BOTTOM_BAR_ROUTES = setOf("home", "game_download", "saves", "mods", "settings")
+/** Global siblings return to an immediately preceding instance instead of stacking a loop. */
+private fun NavHostController.openWorkspaceGlobal(route: String) {
+    require(route == "download_queue" || route == "operation_center")
+    if (currentDestination?.route == route) return
+    if (previousBackStackEntry?.destination?.route == route && popBackStack()) return
+    navigate(route) { launchSingleTop = true }
+}
 
 @Composable
 fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: String? = null) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute by remember(navBackStackEntry) {
-        derivedStateOf { navBackStackEntry?.destination?.route }
-    }
-
-    val showBottomBar by remember(currentRoute) {
-        derivedStateOf { currentRoute in BOTTOM_BAR_ROUTES }
-    }
-
-    val selectedTab by remember(currentRoute) {
-        derivedStateOf {
-            when (currentRoute) {
-                "home" -> BottomTab.HOME
-                "saves" -> BottomTab.SAVES
-                "mods" -> BottomTab.MODS
-                "game_download" -> BottomTab.DOWNLOAD
-                "settings" -> BottomTab.SETTINGS
-                else -> BottomTab.HOME
-            }
-        }
-    }
+    val currentRoute = navBackStackEntry?.destination?.route
 
     // Explicit legacy Steam routes also unlock saved-session recovery.
     val steamAuthenticator: SteamAuthenticator = org.koin.compose.koinInject()
@@ -529,7 +513,8 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onBack = { navController.popBackStack() },
                 onOpenDestination = { destination ->
                     if (destination.tab == null) {
-                        navController.navigate(destination.route) { launchSingleTop = true }
+                        if (destination.route == "download_queue") navController.openWorkspaceGlobal(destination.route)
+                        else navController.navigate(destination.route) { launchSingleTop = true }
                         if (destination == OperationDestination.DEPENDENCIES)
                             navController.currentBackStackEntry?.savedStateHandle?.set("openDependencyQueue", true)
                     } else {
@@ -619,7 +604,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onBack = { navController.popBackStack() },
                 onReview = { navController.navigate("mods_advanced") },
                 onOpenMod = { modId -> navController.navigate("mod_detail/${Uri.encode(modId)}/nexus") },
-                onOpenOperations = { navController.navigate("operation_center") },
+                onOpenOperations = { navController.openWorkspaceGlobal("operation_center") },
                 selectedJobId = highlightedDownloadJobId,
                 openDependencyQueue = openDependencyQueue,
                 onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false }
@@ -669,11 +654,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
 
         // Main section with bottom bar
         composable("main") {
-            MainScreen(
-                parentNavController = navController,
-                showBottomBar = showBottomBar,
-                selectedTab = selectedTab
-            )
+            MainScreen(parentNavController = navController)
         }
 
         // UX-08C: read-only local save and backup review. The original viewer,
@@ -876,7 +857,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
 }
 
 @Composable
-fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, selectedTab: BottomTab) {
+fun MainScreen(parentNavController: NavHostController) {
     val updateViewModel: AppUpdateViewModel = koinViewModel()
     val updateState by updateViewModel.state.collectAsState()
     val migrationViewModel: CinderboxMigrationViewModel = koinViewModel()
@@ -934,23 +915,23 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             }
         }
     }
-    LaunchedEffect(mainCurrentRoute, startupApplied) {
-        if (!startupApplied && mainCurrentRoute != null) {
-            navigateToPrimaryTab(startupRoute)
-            startupApplied = true
-        } else if (startupApplied && activeTab != null &&
-            mainNavController.currentDestination?.route == activeTab.route) {
-            rememberTab(activeTab)
-        }
-    }
     val parentEntry by parentNavController.currentBackStackEntryAsState()
     val mainEntry = parentEntry?.takeIf { it.destination.route == "main" }
     val switchRequests = remember(mainEntry) { mainEntry?.savedStateHandle?.getStateFlow<String?>("switchToTab", null) }
     val switchToTab = switchRequests?.collectAsState()?.value
-    LaunchedEffect(mainEntry, switchToTab) {
+    // A typed parent request wins over startup restoration, including a cold
+    // activity recreation. Consume only after the nested graph is ready.
+    LaunchedEffect(mainEntry, mainCurrentRoute, startupApplied, switchToTab) {
+        if (mainCurrentRoute == null || mainEntry == null) return@LaunchedEffect
         if (switchToTab != null) {
             navigateToPrimaryTab(switchToTab)
-            mainEntry?.savedStateHandle?.set<String?>("switchToTab", null)
+            startupApplied = true
+            mainEntry.savedStateHandle.set<String?>("switchToTab", null)
+        } else if (!startupApplied) {
+            navigateToPrimaryTab(startupRoute)
+            startupApplied = true
+        } else if (activeTab != null && mainNavController.currentDestination?.route == activeTab.route) {
+            rememberTab(activeTab)
         }
     }
 
@@ -965,10 +946,10 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                 }
                 navigateToPrimaryTab(WorkspaceNavigationPolicy.rememberedTab(workspace, remembered).route)
             },
-            onQueue = { parentNavController.navigate("download_queue") { launchSingleTop = true } },
+            onQueue = { parentNavController.openWorkspaceGlobal("download_queue") },
             onSettings = { navigateToPrimaryTab("settings") },
             onOverview = { navigateToPrimaryTab("home") },
-            onOperations = { parentNavController.navigate("operation_center") { launchSingleTop = true } },
+            onOperations = { parentNavController.openWorkspaceGlobal("operation_center") },
             onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } },
             onCheckUpdates = updateViewModel::checkForUpdate)
         NavHost(
@@ -977,9 +958,8 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             modifier = Modifier
                 .weight(1f)
                 .testTag("cinderbox.shell.content")
-                .consumeWindowInsets(
-                    if (activeTab != null) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0)
-                ),
+                .then(if (activeTab != null) Modifier.consumeWindowInsets(WindowInsets.navigationBars)
+                    else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
             enterTransition = { fadeIn(tween(NAV_ANIM_DURATION)) },
             exitTransition = { fadeOut(tween(NAV_ANIM_DURATION)) },
             popEnterTransition = { fadeIn(tween(NAV_ANIM_DURATION)) },
@@ -1074,8 +1054,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             composable(WorkspaceTab.COLLECTIONS.route) {
                 WorkspaceCollectionsScreen(
                     model = koinViewModel<ModBrowseViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-discover-COLLECTIONS"),
-                    onConfigure = { parentNavController.navigate("mods_browse") },
-                    onOpenQueue = { parentNavController.navigate("download_queue") })
+                    onConfigure = { parentNavController.navigate("mods_browse") })
             }
             composable(WorkspaceTab.CLOUD.route) {
                 ApprovedSavesScreen(

@@ -170,7 +170,7 @@ fun ApprovedModsScreen(
                 modifier = Modifier.semantics { heading() })
         }
         if (workspaceTab == null) item { ModsPaneSelector(pane) { legacyPane = it } }
-        item { ModQueueActivity(onOpenQueue) }
+        if (workspaceTab == null) item { ModQueueActivity(onOpenQueue) }
         when (pane) {
             ModsPane.INSTALLED -> {
                 item {

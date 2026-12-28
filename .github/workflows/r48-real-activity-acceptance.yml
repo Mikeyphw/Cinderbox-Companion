@@ -1,6 +1,17 @@
 name: R48A Real MainActivity Hosted Emulator Acceptance (not device/release)
 on:
+  pull_request:
+    paths:
+      - 'app/src/main/java/com/sdvsync/MainActivity.kt'
+      - 'app/src/main/java/com/sdvsync/ui/components/WorkspaceChrome.kt'
+      - 'app/src/main/java/com/sdvsync/ui/policy/WorkspaceLayoutPolicy.kt'
+      - 'app/src/main/java/com/sdvsync/ui/screens/OperationCenterScreen.kt'
+      - 'app/src/main/java/com/sdvsync/ui/screens/ModArchiveReviewDialog.kt'
+      - 'app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt'
+      - '.github/workflows/r48-real-activity-acceptance.yml'
   workflow_dispatch:
+env:
+  R48_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
 permissions:
   contents: read
 concurrency:
@@ -13,12 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify R48 code and existing production denial gates
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$R48_EXPECTED_SOURCE"
           python3 -B scripts/devtool/r48_gate.py
           python3 -B -m unittest discover -s scripts/devtool -p 'test_r48_gate.py' -v
           python3 -B -m unittest discover -s scripts/devtool -p 'test_r48_offline_gate.py' -v
@@ -35,12 +47,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Refuse unpinned / non-Linux source and initialize fail-closed receipt
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$R48_EXPECTED_SOURCE"
           test "$RUNNER_OS" = Linux
           test "$(uname -m)" = x86_64
           mkdir -p "$RUNNER_TEMP/r48-real-activity"
@@ -110,14 +123,14 @@ jobs:
           disk-size: 3072M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: bash -c 'set -euo pipefail; bash scripts/devtool/r48_emulator_ci.sh; python3 -B scripts/devtool/m25_emulator_ci.py --output-dir "$RUNNER_TEMP/m25-profile-emulator" --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json"; python3 -B scripts/devtool/m25_r2_emulator_ci.py --output-dir "$RUNNER_TEMP/m25-r2-emulator" --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json"'
+          script: bash -c 'set -euo pipefail; export GITHUB_SHA="${R48_EXPECTED_SOURCE:-${GITHUB_SHA:-}}"; bash scripts/devtool/r48_emulator_ci.sh; python3 -B scripts/devtool/m25_emulator_ci.py --output-dir "$RUNNER_TEMP/m25-profile-emulator" --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json"; python3 -B scripts/devtool/m25_r2_emulator_ci.py --output-dir "$RUNNER_TEMP/m25-r2-emulator" --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json"'
       - name: Independently verify exact tests, five screenshots, APK and installed identity
         shell: bash
         run: |
           set -euo pipefail
           python3 -B scripts/devtool/r48_verify.py \
             --output-dir "$RUNNER_TEMP/r48-real-activity" \
-            --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+            --source-sha "$R48_EXPECTED_SOURCE" --run-id "$GITHUB_RUN_ID"
       - name: Independently verify M25 four-test source-bound emulator receipt
         shell: bash
         run: |
@@ -125,7 +138,7 @@ jobs:
           python3 -B scripts/devtool/m25_verify.py \
             --output-dir "$RUNNER_TEMP/m25-profile-emulator" \
             --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json" \
-            --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+            --source-sha "$R48_EXPECTED_SOURCE" --run-id "$GITHUB_RUN_ID"
       - name: Independently verify R2 four-test API36 receipt and private screenshot
         shell: bash
         run: |
@@ -133,7 +146,7 @@ jobs:
           python3 -B scripts/devtool/m25_r2_verify.py \
             --output-dir "$RUNNER_TEMP/m25-r2-emulator" \
             --r48-identity "$RUNNER_TEMP/r48-real-activity/APK_IDENTITY.json" \
-            --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+            --source-sha "$R48_EXPECTED_SOURCE" --run-id "$GITHUB_RUN_ID"
       - name: Upload allowlisted R48 offline emulator-only evidence even on failure
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4

@@ -168,8 +168,8 @@ class EvidenceTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(' '.join((
                 'class MainActivity : ComponentActivity()', 'fun SdvSyncNavGraph(',
-                'fun MainScreen(', 'startDestination = "main"', 'startDestination = "home"',
-                'onContinueOffline = {', 'StardewBottomBar(')))
+                'fun MainScreen(', 'startDestination = "main"', 'startDestination = startupRoute',
+                'onContinueOffline = {', 'WorkspaceBottomBar(')))
             path = root / 'app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('const val LIVE_UPDATES_ENABLED: Boolean = false\n'

@@ -149,17 +149,11 @@ fun ModDownloadsScreen(
             }
         }
     }
-    // ZIP previews can be expensive. Do not re-preview on each persisted byte update.
-    var autoRequestedHead by remember(reviewHead) { mutableStateOf(false) }
-    LaunchedEffect(reviewHead, reviewState.isPreparingReview, reviewState.isApplyingReview, healthOpen, openDependencyQueue) {
-        if (!healthOpen && !openDependencyQueue && reviewCount > 0 && !autoRequestedHead && !previewMatchesCurrentArchive &&
-            !reviewState.isPreparingReview && !reviewState.isApplyingReview) {
-            autoRequestedHead = true
-            reviewModel.refreshSafetyState()
-        }
-    }
+    // Opening Downloads or the dependency queue is observation, not approval.
+    // Prepare a ZIP only when the operator opens review or requests refresh.
     val showReview = {
-        if (!reviewState.isPreparingReview && !previewMatchesCurrentArchive) reviewModel.refreshSafetyState()
+        if (!reviewState.isPreparingReview && !reviewState.isApplyingReview &&
+            (!previewMatchesCurrentArchive || reviewState.pendingPreview == null)) reviewModel.refreshSafetyState()
         reviewOpen = true
     }
     var approvalRequired by remember(context) { mutableStateOf(ModDownloadPreferences.requiresApproval(context)) }

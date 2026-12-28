@@ -424,7 +424,7 @@ fun ApprovedDiscoverScreen(
                     TextButton(onClick = onBack, modifier = Modifier.testTag("cbmod11.discover.back")) { Text("Back") }
             }
         }
-        item { ModQueueActivity(onOpenQueue) }
+        if (workspaceTab == null) item { ModQueueActivity(onOpenQueue) }
         // Fast source-ID entry is independent of catalogue sorting and loaded pages.
         if (workspaceTab != WorkspaceTab.SAVED) item {
             OutlinedButton(onClick = { idLookupOpen = true },
