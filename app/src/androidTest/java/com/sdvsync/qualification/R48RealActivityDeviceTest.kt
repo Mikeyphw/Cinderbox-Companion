@@ -21,7 +21,8 @@ import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sdvsync.MainActivity
-import com.sdvsync.ui.components.BottomTab
+import com.sdvsync.ui.policy.Workspace
+import com.sdvsync.ui.policy.WorkspaceTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -38,15 +39,28 @@ import org.junit.runner.RunWith
 class R48RealActivityDeviceTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
-    private fun tab(tab: BottomTab) = rule.onNode(
-        hasText(InstrumentationRegistry.getInstrumentation().targetContext.getString(tab.labelRes)) and
-            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
-    )
+    private fun workspace(workspace: Workspace) {
+        rule.onNodeWithTag("cbwork01.switcher").performClick()
+        rule.onNodeWithTag("cbwork01.workspace.${workspace.key}").performClick()
+    }
+
+    private fun tab(tab: WorkspaceTab) = rule.onNodeWithTag(tab.testTag)
+
+    private fun select(tab: WorkspaceTab) {
+        workspace(tab.workspace)
+        tab(tab).performClick().assertIsSelected().assertIsDisplayed()
+    }
+
+    private fun overview() {
+        rule.onNodeWithTag("cbwork01.switcher").performClick()
+        rule.onNodeWithTag("cbwork01.global.overview").performClick()
+        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+    }
 
     private fun enterOffline() {
-        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
-        tab(BottomTab.HOME).assertIsSelected().assertIsDisplayed()
+        select(WorkspaceTab.LIBRARY)
         rule.onNodeWithText("Continue offline").assertDoesNotExist()
+        overview()
     }
 
     /**
@@ -85,21 +99,20 @@ class R48RealActivityDeviceTest {
         checkpoint("tabs", "enter_offline")
         enterOffline()
         checkpoint("tabs", "home")
-        assertEquals(5, BottomTab.entries.size)
+        assertEquals(15, WorkspaceTab.entries.size)
         screenshot("home")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val areas = listOf(
-            Triple(BottomTab.DOWNLOAD, "Stardew Valley", "game"),
-            Triple(BottomTab.SAVES, "My saves", "saves"),
-            Triple(BottomTab.MODS, "My Mods", "mods"),
-            Triple(BottomTab.SETTINGS, "Connections, preferences and support.", "more")
+            Triple(WorkspaceTab.GAME_FILES, "Stardew Valley", "game"),
+            Triple(WorkspaceTab.SAVES, "My saves", "saves"),
+            Triple(WorkspaceTab.LIBRARY, "My Mods", "mods")
         )
         for ((dest, heading, imageName) in areas) {
             checkpoint("tabs", "select_$imageName")
-            tab(dest).performClick().assertIsSelected().assertIsDisplayed()
+            select(dest)
             checkpoint("tabs", "content_$imageName")
             when (dest) {
-                BottomTab.SAVES -> {
+                WorkspaceTab.SAVES -> {
                     // A fresh offline emulator has no real saves. The guide is
                     // displayed ONLY when the save list is populated. Loading,
                     // empty and bounded error states are valid, not test failures.
@@ -110,7 +123,7 @@ class R48RealActivityDeviceTest {
                         "Saves could not be loaded"
                     )
                 }
-                BottomTab.MODS -> {
+                WorkspaceTab.LIBRARY -> {
                     rule.onNodeWithTag("cbmod11.local.title").assertExists()
                     // As with Saves, the Mods guide exists only for a nonempty
                     // inventory. Test the real page's safe no-data states.
@@ -123,48 +136,68 @@ class R48RealActivityDeviceTest {
                 else -> rule.onNodeWithText(heading).assertExists()
             }
             checkpoint("tabs", "capture_$imageName")
-            for (other in BottomTab.entries.filter { it != dest }) {
-                tab(other).assertExists()
+            for (other in WorkspaceTab.entries.filter { it != dest }) {
+                if (other.workspace == dest.workspace) tab(other).assertExists()
+                else tab(other).assertDoesNotExist()
             }
             screenshot(imageName)
         }
+        checkpoint("tabs", "select_more")
+        rule.onNodeWithTag("cbwork01.global.settings").performClick()
+        rule.onNodeWithText("Connections, preferences and support.").assertExists()
+        screenshot("more")
         checkpoint("tabs", "independent_discover")
-        tab(BottomTab.MODS).performClick()
+        select(WorkspaceTab.LIBRARY)
         rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
         rule.onNodeWithText("Nexus connection required").assertDoesNotExist()
         rule.onNodeWithTag("cinderbox.mods.search").assertDoesNotExist()
         rule.onNodeWithTag("cinderbox.mods.section.discover").performClick()
         rule.onNodeWithTag("cinderbox.screen.discover").assertExists()
         rule.onNodeWithTag("cinderbox.screen.mods").assertDoesNotExist()
-        Espresso.pressBack()
-        rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
+        tab(WorkspaceTab.EXPLORE).assertIsSelected()
+        tab(WorkspaceTab.SAVED).performClick().assertIsSelected()
+        workspace(Workspace.LOCAL)
+        tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        tab(WorkspaceTab.PROFILES).performClick().assertIsSelected()
+        workspace(Workspace.DISCOVER)
+        tab(WorkspaceTab.SAVED).assertIsSelected()
+        workspace(Workspace.LOCAL)
+        tab(WorkspaceTab.PROFILES).assertIsSelected()
+        // The current workplace and tab are restored across activity recreation.
+        rule.activityRule.scenario.recreate()
+        rule.waitForIdle()
+        tab(WorkspaceTab.PROFILES).assertIsSelected()
+        // Every declared workspace tab is a reachable destination, not a disabled label.
+        for (destination in WorkspaceTab.entries) {
+            select(destination)
+            for (other in WorkspaceTab.entries.filter { it.workspace != destination.workspace })
+                tab(other).assertDoesNotExist()
+        }
         checkpoint("tabs", "return_home")
-        tab(BottomTab.HOME).performClick().assertIsSelected().assertIsDisplayed()
-        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+        overview()
         checkpoint("tabs", "done")
     }
 
     @Test fun realHomeShortcutsAndNestedBackNavigation() {
         enterOffline()
-        tab(BottomTab.DOWNLOAD).performClick()
-        tab(BottomTab.DOWNLOAD).assertIsSelected()
+        select(WorkspaceTab.GAME_FILES)
         rule.onNodeWithText("Stardew Valley").assertExists()
         Espresso.pressBack()
-        tab(BottomTab.HOME).assertIsSelected()
-        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+        tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        overview()
         rule.onNodeWithText("Installation health").performScrollTo().performClick()
         rule.onNodeWithText("Read-only checks. Detection is not cryptographic integrity verification.")
             .assertExists()
         Espresso.pressBack()
-        tab(BottomTab.HOME).assertIsSelected()
+        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
     }
 
     @Test fun realPreLoginSettingsBackRequiresNoSteam() {
         // UX-00: local settings are accessible without Steam; back returns Home.
         enterOffline()
-        tab(BottomTab.SETTINGS).performClick().assertIsSelected()
+        rule.onNodeWithTag("cbwork01.global.settings").performClick()
         rule.onNodeWithText("Dark · default").performScrollTo().assertExists()
-        tab(BottomTab.HOME).performClick().assertIsSelected()
+        overview()
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
     }
 
@@ -186,7 +219,7 @@ class R48RealActivityDeviceTest {
         checkpoint("operations", "expect_home")
         assertAnyScreenState("Your valley, beautifully organized.")
         checkpoint("operations", "expect_home_tab")
-        tab(BottomTab.HOME).assertIsSelected()
+        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
         checkpoint("operations", "done")
     }
 }

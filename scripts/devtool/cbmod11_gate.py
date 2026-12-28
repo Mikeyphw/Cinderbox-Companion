@@ -17,10 +17,10 @@ def check(root=ROOT, reader=read):
     manager = reader(root, base+'ui/viewmodels/ModManagerViewModel.kt')
     browse = reader(root, base+'ui/viewmodels/ModBrowseViewModel.kt')
     files = reader(root, base+'mods/ModFileManager.kt')
-    local_route = main.split('composable("mods") {', 1)[1].split('composable("game_download")', 1)[0]
+    local_route = main.split('listOf(WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES)', 1)[1].split('composable(WorkspaceTab.HEALTH.route)', 1)[0]
     remote_route = main.split('composable("discover") {', 1)[1].split('composable("mods_browse")', 1)[0]
     assert 'ApprovedModsScreen(' in local_route and 'ApprovedDiscoverScreen(' not in local_route
-    assert 'onOpenDiscover = { parentNavController.navigate("discover")' in local_route
+    assert 'onOpenDiscover = { navigateToPrimaryTab(WorkspaceTab.EXPLORE.route) }' in local_route
     assert 'ApprovedDiscoverScreen(' in remote_route and 'ApprovedModsScreen(' not in remote_route
     assert 'onOpenExactNexusSelection = { modId, fileId ->' in remote_route
     assert '?.set("cbnx01_selected_file_id", fileId)' in remote_route
