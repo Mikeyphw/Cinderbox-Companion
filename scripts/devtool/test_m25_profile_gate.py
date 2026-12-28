@@ -77,12 +77,19 @@ class M25EmulatorWiringTests(unittest.TestCase):
             scripts_dir = root / 'scripts/devtool'
             scripts_dir.mkdir(parents=True)
             r48 = scripts_dir / 'r48_emulator_ci.sh'
-            r48.write_text('#!/usr/bin/env bash\nprintf "R48\\n" >> "$RUNNER_TEMP/order"\n')
+            r48.write_text('#!/usr/bin/env bash\n'
+                           '[[ "$GITHUB_SHA" == "$R48_EXPECTED_SOURCE" ]] || exit 31\n'
+                           'printf "R48\\n" >> "$RUNNER_TEMP/order"\n')
             m25 = scripts_dir / 'm25_emulator_ci.py'
-            m25.write_text('import os, pathlib\npathlib.Path(os.environ["RUNNER_TEMP"], "order").open("a").write("M25\\n")\n')
+            m25.write_text('import os, pathlib\n'
+                           'assert os.environ["GITHUB_SHA"] == os.environ["R48_EXPECTED_SOURCE"]\n'
+                           'pathlib.Path(os.environ["RUNNER_TEMP"], "order").open("a").write("M25\\n")\n')
             r2 = scripts_dir / 'm25_r2_emulator_ci.py'
-            r2.write_text('import os, pathlib\npathlib.Path(os.environ["RUNNER_TEMP"], "order").open("a").write("R2\\n")\n')
-            env = dict(os.environ, RUNNER_TEMP=str(root))
+            r2.write_text('import os, pathlib\n'
+                          'assert os.environ["GITHUB_SHA"] == os.environ["R48_EXPECTED_SOURCE"]\n'
+                          'pathlib.Path(os.environ["RUNNER_TEMP"], "order").open("a").write("R2\\n")\n')
+            env = dict(os.environ, RUNNER_TEMP=str(root), GITHUB_SHA='a' * 40,
+                       R48_EXPECTED_SOURCE='b' * 40)
             execution = subprocess.run(['/bin/sh', '-c', runner], cwd=root, env=env,
                                        capture_output=True, text=True)
             self.assertEqual(execution.returncode, 0, execution.stderr)

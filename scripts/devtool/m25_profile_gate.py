@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """No Android/Gradle: fail-closed source checks for M25-00/M25-01."""
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,9 +59,21 @@ for marker in (
 assert workflow.count('ReactiveCircus/android-emulator-runner@') == 1
 # The emulator action passes script: through /bin/sh -c. A multi-line
 # script beginning with `set -euo pipefail` is invalid under dash/sh.
-# Require an explicit Bash boundary before both tested commands.
-assert "script: bash -c 'set -euo pipefail; bash scripts/devtool/r48_emulator_ci.sh;" in workflow, \
+# Require explicit Bash and bind all three suites to the checked-out PR head,
+# rather than the synthetic GitHub pull-request merge commit.
+scripts = re.findall(r'^\s{10}script: (.+)$', workflow, flags=re.MULTILINE)
+assert len(scripts) == 1, 'M25 emulator must have exactly one runner script'
+runner = scripts[0]
+assert runner.startswith("bash -c 'set -euo pipefail;"), \
     'M25 emulator must explicitly invoke Bash from the sh runner'
+assert 'R48_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}' in workflow
+assert runner.startswith("bash -c 'set -euo pipefail; "
+                         'export GITHUB_SHA="${R48_EXPECTED_SOURCE:-${GITHUB_SHA:-}}"; '
+                         'bash scripts/devtool/r48_emulator_ci.sh;'), \
+    'M25 emulator must bind the source SHA before running R48'
+assert runner.index('bash scripts/devtool/r48_emulator_ci.sh;') < \
+    runner.index('python3 -B scripts/devtool/m25_emulator_ci.py') < \
+    runner.index('python3 -B scripts/devtool/m25_r2_emulator_ci.py')
 assert "script: |\n            set -euo pipefail" not in workflow, \
     'M25 emulator may not run bash pipefail as a bare sh command'
 assert 'm25_emulator_ci.py' in workflow.split('script:', 1)[1]
