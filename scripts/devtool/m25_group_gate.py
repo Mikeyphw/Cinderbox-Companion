@@ -29,7 +29,15 @@ for name in ('Group mods:', 'Select visible', 'Clear selection', 'Enable selecte
              'Disable selected', 'Bulk preview only', 'No folders were changed',
              'viewModel.toggleSelectedMod(', 'state.selectedModIds.size'):
     assert name in ui, name
-assert 'fun applyBulk' not in vm and 'fileManager.applyProfileSafely(' in vm
+# Group preview must remain non-mutating. The legacy profile shortcut was
+# replaced by FINAL06's reviewed, provider-bound profile transaction.
+assert 'fun applyBulk' not in vm and 'fileManager.applyProfileSafely(' not in vm
+assert 'switchAdvancedLoadout(plan, stopped)' in vm
+assert 'fileManager.switchReviewedLoadout(plan, stopped, observation)' in vm
+manager=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
+assert 'ModOrganization.permitsReviewedWrite(stopped, observation)' in manager
+assert 'physicalWitness(physical) == plan.filesystemWitness' in manager
+assert 'applyOrganization(physical, fresh.preview.fingerprint)' in manager
 assert 'M25_R1' not in workflow
 assert 'ModSelectionPolicyTest' in workflow
 assert 'm25-group-source' in config['targets']['cinderbox']['jobs']
