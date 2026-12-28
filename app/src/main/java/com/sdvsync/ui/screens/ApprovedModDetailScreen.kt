@@ -55,7 +55,8 @@ fun ApprovedModDetailScreen(
     onBack: () -> Unit,
     onReviewFiles: () -> Unit,
     onSelectTab: (BottomTab) -> Unit,
-    requestedFileId: String? = null
+    requestedFileId: String? = null,
+    showLegacyBottomBar: Boolean = true
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
@@ -108,7 +109,8 @@ fun ApprovedModDetailScreen(
         downloadErrorUrl = state.downloadErrorUrl,
         onOpenExternal = { url -> uriHandler.openUri(url) },
         onBrowserHandoff = { url -> NexusBrowserLauncher.open(context, url) },
-        requestedFileId = requestedFileId
+        requestedFileId = requestedFileId,
+        showLegacyBottomBar = showLegacyBottomBar
     )
 }
 
@@ -167,7 +169,8 @@ fun ApprovedModDetailContent(
     downloadErrorUrl: String? = null,
     onOpenExternal: (String) -> Unit = {},
     onBrowserHandoff: (String) -> Unit = {},
-    requestedFileId: String? = null
+    requestedFileId: String? = null,
+    showLegacyBottomBar: Boolean = true
 ) {
     val context = LocalContext.current
     var fileIdQuery by rememberSaveable(mod.modId, requestedFileId) {
@@ -481,7 +484,7 @@ fun ApprovedModDetailContent(
                 }
             }
         }
-        StardewBottomBar(selectedTab=BottomTab.MODS,onTabSelected=onSelectTab)
+        if (showLegacyBottomBar) StardewBottomBar(selectedTab=BottomTab.MODS,onTabSelected=onSelectTab)
     }
 }
 

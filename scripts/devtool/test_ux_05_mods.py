@@ -35,7 +35,7 @@ class ModsUxContract(unittest.TestCase):
 
     def test_previous_mod_manager_and_details_not_replaced(self):
         s=gate.source(MAIN)
-        self.assertEqual(s.count('composable("mods")'),1)
+        self.assertIn('listOf(WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES)',s)
         self.assertEqual(s.count('composable("mods_advanced")'),1)
         self.assertEqual(s.count('ModManagerScreen('),1)
         self.assertIn('composable("mods_browse")',s)
@@ -61,6 +61,33 @@ class ModsUxContract(unittest.TestCase):
         self.assertIn('Steam is not required.',s)
         self.assertNotIn('steamAuthenticator.login',s)
         self.assertNotIn('sendSteamGuardCode',s)
+
+    def test_workspace_shell_routes_and_state(self):
+        import re
+        p = gate.source('app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt')
+        chrome = gate.source('app/src/main/java/com/sdvsync/ui/components/WorkspaceChrome.kt')
+        main = gate.source(MAIN)
+        tabs = re.findall(r'^    ([A-Z_]+)\(Workspace\.([A-Z]+), "([^"]+)", "([^"]+)"\)', p, re.M)
+        self.assertEqual(len(tabs), 15)
+        self.assertEqual(len({t[2] for t in tabs}), 15)
+        self.assertEqual([t[3] for t in tabs if t[1] == 'LOCAL'],
+                         ['Library','Profiles','Updates','Health','Backups'])
+        self.assertEqual([t[3] for t in tabs if t[1] == 'DISCOVER'],
+                         ['Explore','Search','Categories','Collections','Saved'])
+        self.assertEqual([t[3] for t in tabs if t[1] == 'STEAM'],
+                         ['Saves','Cloud','Backups','Game files','Account'])
+        self.assertIn('WorkspaceNavigationPolicy.tabs(selected.workspace)', chrome)
+        self.assertIn('role = Role.Tab', chrome)
+        self.assertIn('WorkspaceNavigationPolicy.primaryRoute(requested)', main)
+        self.assertIn('WorkspaceNavigationPolicy.rememberedTab(workspace, remembered)', main)
+        for key in ('lastLocal', 'lastDiscover', 'lastSteam'):
+            self.assertIn('var ' + key + ' by rememberSaveable', main)
+        self.assertIn('saveState = true', main)
+        self.assertIn('restoreState = true', main)
+        self.assertIn('showLegacyBottomBar = false', main)
+        self.assertNotIn('StardewBottomBar(', main)
+        for forbidden in ('startDownload(', 'installFromZip(', 'applyProfile(', 'checkForUpdates(', 'scanInventory('):
+            self.assertNotIn(forbidden, chrome)
 
     def test_negative_source_mutations_are_rejected(self):
         original=gate.source(VIEW)

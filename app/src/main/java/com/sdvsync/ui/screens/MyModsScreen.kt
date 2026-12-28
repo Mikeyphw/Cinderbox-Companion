@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdvsync.ui.components.CinderboxBrandTopBar
+import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import org.koin.androidx.compose.koinViewModel
@@ -54,7 +55,8 @@ fun ApprovedModsScreen(
     onOpenQueue: () -> Unit = {},
     onOpenProfileDetail: (String) -> Unit = {},
     viewModel: ModManagerViewModel = koinViewModel(),
-    onOpenOperationCenter: () -> Unit = {}
+    onOpenOperationCenter: () -> Unit = {},
+    workspaceTab: WorkspaceTab? = null
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
@@ -65,7 +67,13 @@ fun ApprovedModsScreen(
     if (advancedLoadouts) AdvancedLoadoutsDialog(viewModel, { advancedLoadouts = false }, onOpenAdvancedMods)
     var advancedUpdates by rememberSaveable { mutableStateOf(false) }
     if (advancedUpdates) AdvancedUpdatesDialog(viewModel, { advancedUpdates = false }, onOpenAdvancedMods)
-    var pane by rememberSaveable { mutableStateOf(ModsPane.INSTALLED) }
+    var legacyPane by rememberSaveable { mutableStateOf(ModsPane.INSTALLED) }
+    val pane = when (workspaceTab) {
+        WorkspaceTab.PROFILES -> ModsPane.PROFILES
+        WorkspaceTab.UPDATES -> ModsPane.UPDATES
+        WorkspaceTab.LIBRARY -> ModsPane.INSTALLED
+        else -> legacyPane
+    }
     var installedOrder by rememberSaveable { mutableStateOf(0) }
     var installedQuery by rememberSaveable { mutableStateOf("") }
     val installedMods = remember(state.installedMods, installedOrder, installedQuery) {
@@ -85,7 +93,8 @@ fun ApprovedModsScreen(
         .testTag("cinderbox.screen.mods"),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
+        if (workspaceTab == null)
+            item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
         item {
             Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.testTag("cbmod11.local.title").semantics { heading() })
@@ -101,7 +110,7 @@ fun ApprovedModsScreen(
             }
         }
         item { ModQueueActivity(onOpenQueue) }
-        item { ModsPaneSelector(pane) { pane = it } }
+        if (workspaceTab == null) item { ModsPaneSelector(pane) { legacyPane = it } }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModsSummary("INSTALLED", state.installedMods.size.toString(), Modifier.weight(1f))

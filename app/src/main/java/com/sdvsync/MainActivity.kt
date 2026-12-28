@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
@@ -69,7 +70,6 @@ import com.sdvsync.steam.ConnectionState
 import com.sdvsync.ui.components.AppUpdateDialog
 import com.sdvsync.ui.components.BottomTab
 import com.sdvsync.ui.components.CinderboxMigrationDialog
-import com.sdvsync.ui.components.StardewBottomBar
 import com.sdvsync.ui.screens.BackupListScreen
 import com.sdvsync.ui.screens.DashboardScreen
 import com.sdvsync.ui.screens.ApprovedSavesScreen
@@ -102,7 +102,16 @@ import com.sdvsync.ui.screens.DeepStatusArea
 import com.sdvsync.ui.screens.ApprovedMoreInfoScreen
 import com.sdvsync.ui.screens.SteamDiagnosticsScreen
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
-import com.sdvsync.ui.policy.R45NavigationPolicy
+import com.sdvsync.ui.policy.Workspace
+import com.sdvsync.ui.policy.WorkspaceTab
+import com.sdvsync.ui.policy.WorkspaceNavigationPolicy
+import com.sdvsync.ui.components.WorkspaceTopBar
+import com.sdvsync.ui.components.WorkspaceBottomBar
+import com.sdvsync.ui.screens.WorkspaceAction
+import com.sdvsync.ui.screens.WorkspaceToolsScreen
+import com.sdvsync.ui.screens.WorkspaceHealthScreen
+import com.sdvsync.ui.screens.WorkspaceModBackupsScreen
+import com.sdvsync.ui.screens.WorkspaceCollectionsScreen
 import com.sdvsync.ui.screens.SyncDetailScreen
 import com.sdvsync.ui.screens.SyncLogScreen
 import com.sdvsync.ui.theme.AppearancePreferences
@@ -821,6 +830,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             val viewModel: ModDetailViewModel = koinViewModel { parametersOf(modId, source) }
             ApprovedModDetailScreen(
                 viewModel = viewModel,
+                showLegacyBottomBar = false,
                 requestedFileId = selectedNexusFileId
                     .takeIf { com.sdvsync.mods.api.NexusIdJumpPolicy.parse(modId, it)?.fileId == it },
                 onBack = { navController.popBackStack() },
@@ -868,67 +878,88 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
     val steamConnection by steamClientManager.connectionState.collectAsState()
     val mainNavController = rememberNavController()
 
-    // Handle tab switch requests from parent nav (e.g. SyncDetailScreen → Settings)
-    val switchToTab = parentNavController.currentBackStackEntry
-        ?.savedStateHandle?.get<String>("switchToTab")
-    LaunchedEffect(switchToTab) {
-        if (switchToTab != null) {
-            mainNavController.navigate(switchToTab) {
-                popUpTo(mainNavController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
-            }
-            parentNavController.currentBackStackEntry?.savedStateHandle?.remove<String>("switchToTab")
-        }
+    val context = LocalContext.current
+    val workspacePrefs = remember(context) { context.getSharedPreferences("workspace_navigation_v1", Context.MODE_PRIVATE) }
+    var lastLocal by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
+        Workspace.LOCAL, workspacePrefs.getString("local", null)).route) }
+    var lastDiscover by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
+        Workspace.DISCOVER, workspacePrefs.getString("discover", null)).route) }
+    var lastSteam by rememberSaveable { mutableStateOf(WorkspaceNavigationPolicy.rememberedTab(
+        Workspace.STEAM, workspacePrefs.getString("steam", null)).route) }
+    val startupRoute = rememberSaveable {
+        WorkspaceNavigationPolicy.tabForRoute(workspacePrefs.getString("active", null))?.route ?: WorkspaceTab.LIBRARY.route
     }
-
+    var startupApplied by rememberSaveable { mutableStateOf(false) }
     val mainBackStackEntry by mainNavController.currentBackStackEntryAsState()
-    val mainCurrentRoute by remember(mainBackStackEntry) {
-        derivedStateOf { mainBackStackEntry?.destination?.route }
+    val mainCurrentRoute = mainBackStackEntry?.destination?.route
+    val activeTab = WorkspaceNavigationPolicy.tabForRoute(mainCurrentRoute)
+    fun rememberTab(tab: WorkspaceTab) {
+        when (tab.workspace) {
+            Workspace.LOCAL -> lastLocal = tab.route
+            Workspace.DISCOVER -> lastDiscover = tab.route
+            Workspace.STEAM -> lastSteam = tab.route
+        }
+        workspacePrefs.edit().putString(tab.workspace.key, tab.route).putString("active", tab.route).apply()
     }
 
-    val isMainShowBottomBar by remember(mainCurrentRoute) {
-        derivedStateOf { mainCurrentRoute in BOTTOM_BAR_ROUTES }
-    }
-
-    val mainSelectedTab by remember(mainCurrentRoute) {
-        derivedStateOf {
-            when (mainCurrentRoute) {
-                "home" -> BottomTab.HOME
-                "saves" -> BottomTab.SAVES
-                "mods" -> BottomTab.MODS
-                "game_download" -> BottomTab.DOWNLOAD
-                "settings" -> BottomTab.SETTINGS
-                else -> BottomTab.HOME
+    val navigateToPrimaryTab: (String) -> Unit = { requested ->
+        WorkspaceNavigationPolicy.primaryRoute(requested)?.let { route ->
+            if (route != mainNavController.currentDestination?.route) {
+                WorkspaceNavigationPolicy.tabForRoute(route)?.let(::rememberTab)
+                mainNavController.navigate(route) {
+                    if (WorkspaceNavigationPolicy.tabForRoute(route) != null) {
+                        popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }
+                        restoreState = true
+                    }
+                    launchSingleTop = true
+                }
             }
         }
     }
-
-    // Reuse the established state-restoring tab navigation. Unknown destinations
-    // are ignored here; privileged sub-screens retain their existing explicit paths.
-    val navigateToPrimaryTab: (String) -> Unit = { route ->
-        if (R45NavigationPolicy.isPrimaryRoute(route)) {
-            mainNavController.navigate(route) {
-                popUpTo(mainNavController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
-            }
+    LaunchedEffect(mainCurrentRoute, startupApplied) {
+        if (!startupApplied && mainCurrentRoute != null) {
+            navigateToPrimaryTab(startupRoute)
+            startupApplied = true
+        } else if (startupApplied && activeTab != null &&
+            mainNavController.currentDestination?.route == activeTab.route) {
+            rememberTab(activeTab)
+        }
+    }
+    val parentEntry by parentNavController.currentBackStackEntryAsState()
+    val mainEntry = parentEntry?.takeIf { it.destination.route == "main" }
+    val switchRequests = remember(mainEntry) { mainEntry?.savedStateHandle?.getStateFlow<String?>("switchToTab", null) }
+    val switchToTab = switchRequests?.collectAsState()?.value
+    LaunchedEffect(mainEntry, switchToTab) {
+        if (switchToTab != null) {
+            navigateToPrimaryTab(switchToTab)
+            mainEntry?.savedStateHandle?.set<String?>("switchToTab", null)
         }
     }
 
     Column(Modifier.fillMaxSize()) {
+        WorkspaceTopBar(activeTab?.workspace,
+            globalTitle = if (mainCurrentRoute == WorkspaceNavigationPolicy.SETTINGS) "Settings" else "Overview",
+            onSelect = { workspace ->
+                val remembered = when (workspace) {
+                    Workspace.LOCAL -> lastLocal
+                    Workspace.DISCOVER -> lastDiscover
+                    Workspace.STEAM -> lastSteam
+                }
+                navigateToPrimaryTab(WorkspaceNavigationPolicy.rememberedTab(workspace, remembered).route)
+            },
+            onQueue = { parentNavController.navigate("download_queue") { launchSingleTop = true } },
+            onSettings = { navigateToPrimaryTab("settings") },
+            onOverview = { navigateToPrimaryTab("home") },
+            onOperations = { parentNavController.navigate("operation_center") { launchSingleTop = true } },
+            onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } })
         NavHost(
             navController = mainNavController,
-            startDestination = "home",
+            startDestination = "mods",
             modifier = Modifier
                 .weight(1f)
                 .testTag("cinderbox.shell.content")
                 .consumeWindowInsets(
-                    if (isMainShowBottomBar) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0)
+                    if (activeTab != null) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0)
                 ),
             enterTransition = { fadeIn(tween(NAV_ANIM_DURATION)) },
             exitTransition = { fadeOut(tween(NAV_ANIM_DURATION)) },
@@ -941,7 +972,7 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                     onOpenGame = { navigateToPrimaryTab("game_download") },
                     onOpenSaves = { navigateToPrimaryTab("saves") },
                     onOpenMods = { navigateToPrimaryTab("mods") },
-                    onOpenDiscover = { parentNavController.navigate("discover") { launchSingleTop = true } },
+                    onOpenDiscover = { navigateToPrimaryTab(WorkspaceTab.EXPLORE.route) },
                     onOpenMore = { navigateToPrimaryTab("settings") },
                     onOpenInstallationHealth = {
                         parentNavController.navigate("installation_health")
@@ -973,20 +1004,69 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
                 )
             }
 
-            // UX-05: approved four-pane Mods overview, no implicit mutation.
-            composable("mods") {
-                ApprovedModsScreen(
-                    onOpenDiscover = { parentNavController.navigate("discover") { launchSingleTop = true } },
-                    onOpenInstalledMod = { uniqueId ->
-                        parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
-                    },
-                    onOpenAdvancedMods = { parentNavController.navigate("mods_advanced") },
-                    onOpenQueue = { parentNavController.navigate("download_queue") },
-                    onOpenOperationCenter = { parentNavController.navigate("operation_center") },
-                    onOpenProfileDetail = { profileId ->
-                        parentNavController.navigate("profile_detail/${Uri.encode(profileId)}")
-                    }
-                )
+            // Stable legacy library route plus independent, state-restored tab entries.
+            listOf(WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES).forEach { tab ->
+                composable(tab.route) {
+                    ApprovedModsScreen(
+                        workspaceTab = tab,
+                        onOpenDiscover = { navigateToPrimaryTab(WorkspaceTab.EXPLORE.route) },
+                        onOpenInstalledMod = { uniqueId ->
+                            parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")
+                        },
+                        onOpenAdvancedMods = { parentNavController.navigate("mods_advanced") },
+                        onOpenQueue = { parentNavController.navigate("download_queue") },
+                        onOpenOperationCenter = { parentNavController.navigate("operation_center") },
+                        onOpenProfileDetail = { profileId ->
+                            parentNavController.navigate("profile_detail/${Uri.encode(profileId)}")
+                        }
+                    )
+                }
+            }
+            composable(WorkspaceTab.HEALTH.route) { WorkspaceHealthScreen() }
+            composable(WorkspaceTab.MOD_BACKUPS.route) { WorkspaceModBackupsScreen() }
+
+            listOf(WorkspaceTab.EXPLORE, WorkspaceTab.SEARCH, WorkspaceTab.CATEGORIES, WorkspaceTab.SAVED).forEach { tab ->
+                composable(tab.route) {
+                    ApprovedDiscoverScreen(
+                        workspaceTab = tab,
+                        onBack = { mainNavController.popBackStack() },
+                        onBrowseMods = { parentNavController.navigate("mods_browse") },
+                        onOpenRemoteMod = { modId, source ->
+                            parentNavController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")
+                        },
+                        onOpenExactNexusSelection = { modId, fileId ->
+                            parentNavController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
+                            parentNavController.currentBackStackEntry?.savedStateHandle
+                                ?.set("cbnx01_selected_file_id", fileId)
+                        },
+                        onOpenQueue = { parentNavController.navigate("download_queue") },
+                        onOpenOperationCenter = { parentNavController.navigate("operation_center") }
+                    )
+                }
+            }
+            composable(WorkspaceTab.COLLECTIONS.route) { WorkspaceCollectionsScreen() }
+            composable(WorkspaceTab.CLOUD.route) {
+                WorkspaceToolsScreen(WorkspaceTab.CLOUD,
+                    if (steamConnection == ConnectionState.LOGGED_IN) "Steam is connected. Select a save to review synchronization."
+                    else "Steam sign-in is optional. Connect when you want to synchronize saves.",
+                    listOf(
+                        WorkspaceAction("Review saves and cloud conflicts") { navigateToPrimaryTab("saves") },
+                        WorkspaceAction("Synchronization history") { parentNavController.navigate("sync_log") },
+                        WorkspaceAction("Steam account") { navigateToPrimaryTab(WorkspaceTab.ACCOUNT.route) }
+                    ))
+            }
+            composable(WorkspaceTab.SAVE_BACKUPS.route) {
+                WorkspaceToolsScreen(WorkspaceTab.SAVE_BACKUPS, "Select a save to view its retained backups.",
+                    listOf(WorkspaceAction("Choose a save") { navigateToPrimaryTab("saves") },
+                        WorkspaceAction("Advanced save manager") { parentNavController.navigate("saves_advanced") }))
+            }
+            composable(WorkspaceTab.ACCOUNT.route) {
+                WorkspaceToolsScreen(WorkspaceTab.ACCOUNT,
+                    if (steamConnection == ConnectionState.LOGGED_IN) "Steam connected." else "Steam not connected.",
+                    listOf(WorkspaceAction("Steam connection settings") { parentNavController.navigate("more_advanced") }) +
+                        if (steamConnection != ConnectionState.LOGGED_IN)
+                            listOf(WorkspaceAction("Connect Steam") { parentNavController.navigate("login") })
+                        else emptyList())
             }
 
             // UX-03: approved dark Game tab, read-only state; Steam sign-in optional.
@@ -1017,19 +1097,8 @@ fun MainScreen(parentNavController: NavHostController, showBottomBar: Boolean, s
             }
         }
 
-        if (isMainShowBottomBar) {
-            StardewBottomBar(
-                selectedTab = mainSelectedTab,
-                onTabSelected = { tab ->
-                    mainNavController.navigate(tab.route) {
-                        popUpTo(mainNavController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
-            )
+        activeTab?.let { selected ->
+            WorkspaceBottomBar(selected, onSelect = { navigateToPrimaryTab(it.route) })
         }
     }
 

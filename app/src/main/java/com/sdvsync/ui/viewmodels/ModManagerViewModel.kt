@@ -497,6 +497,16 @@ class ModManagerViewModel(
         }
     }
 
+    fun refreshRetainedSnapshots() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { fileManager.listRetainedSnapshots() }.onSuccess { snapshots ->
+                _state.update { it.copy(snapshots = snapshots) }
+            }.onFailure { error ->
+                _state.update { it.copy(importMessage = "Snapshots unavailable: ${reviewProblem(error)}") }
+            }
+        }
+    }
+
     fun refreshSafetyState() = prepareReview()
 
     fun chooseReplacementMode(mode: ModReplacementMode, applyToBatch: Boolean) =

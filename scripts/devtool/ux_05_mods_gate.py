@@ -26,9 +26,9 @@ def check(root:Path=ROOT)->dict:
     assert contract['navigation']['global_routes'][3]=='mods'
     assert 'CinderboxDarkTokens.colorScheme' in theme
     assert 'val Background = Color(0xFF101915)' in tokens
-    assert main.count('composable("mods")')==1 and main.count('composable("mods_advanced")')==1
+    assert 'listOf(WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES)' in main and main.count('composable("mods_advanced")')==1
     assert main.count('ApprovedModsScreen(')==1 and main.count('ModManagerScreen(')==1
-    assert main.count('ApprovedDiscoverScreen(')==1 and main.count('composable("discover")')==1
+    assert main.count('ApprovedDiscoverScreen(')==2 and main.count('composable("discover")')==1
     assert 'onBrowseMods = { navController.navigate("mods_browse") }' in main
     assert 'onOpenRemoteMod = { modId, source ->' in main
     assert 'navController.navigate("mod_detail/${Uri.encode(modId)}/${Uri.encode(source)}")' in main
@@ -36,7 +36,7 @@ def check(root:Path=ROOT)->dict:
     assert 'onOpenInstalledMod = { uniqueId ->' in main
     assert 'parentNavController.navigate("installed_mod/${Uri.encode(uniqueId)}")' in main
     assert 'composable("mods_browse")' in main and 'route = "installed_mod/{uniqueId}"' in main
-    assert 'startDestination = "home"' in main and 'startDestination = "main"' in main
+    assert 'startDestination = "mods"' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.mods' in view and 'cinderbox.mods.sections' in view
     for label in ('My Mods','Discover','Installed','Updates','Profiles',
                   'Browse mod catalog','No installed mods found',
@@ -76,7 +76,7 @@ def check(root:Path=ROOT)->dict:
     assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm
-    assert 'Triple(BottomTab.MODS, "My Mods", "mods")' in r48
+    assert 'Triple(WorkspaceTab.LIBRARY, "My Mods", "mods")' in r48
     assert 'rule.onNodeWithTag("cbmod11.local.title").assertExists()' in r48
     for flag in ('release_enabled','publication_enabled',
                  'automatic_device_install','device_qualification_complete'):

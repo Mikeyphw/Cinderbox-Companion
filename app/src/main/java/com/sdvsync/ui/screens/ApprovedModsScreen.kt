@@ -64,6 +64,7 @@ import com.sdvsync.mods.api.NexusCatalogSort
 import com.sdvsync.mods.api.NexR2Display
 import com.sdvsync.mods.api.NexusIdJumpPolicy
 import com.sdvsync.ui.components.CinderboxBrandTopBar
+import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.BrowseCategory
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
@@ -149,7 +150,8 @@ fun ApprovedDiscoverScreen(
     onOpenQueue: () -> Unit = {},
     browseViewModel: ModBrowseViewModel = koinViewModel(),
     onOpenOperationCenter: () -> Unit = {},
-    onOpenExactNexusSelection: (String, String) -> Unit = { _, _ -> }
+    onOpenExactNexusSelection: (String, String) -> Unit = { _, _ -> },
+    workspaceTab: WorkspaceTab? = null
 ) {
     val browse by browseViewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(browseViewModel) {
@@ -212,7 +214,9 @@ fun ApprovedDiscoverScreen(
             }
         }
     }
-    var filter by rememberSaveable { mutableStateOf(DiscoverFilter.ALL) }
+    var filter by rememberSaveable { mutableStateOf(
+        if (workspaceTab == WorkspaceTab.SAVED) DiscoverFilter.SAVED else DiscoverFilter.ALL
+    ) }
     var gridMode by rememberSaveable { mutableStateOf(true) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     // Source-bound local bookmark identity only; no remote mod route when offline.
@@ -368,12 +372,14 @@ fun ApprovedDiscoverScreen(
             start = 18.dp, end = 18.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { CinderboxBrandTopBar(subtitle = "NEXUS MODS", onOpenOperationCenter = onOpenOperationCenter) }
+        if (workspaceTab == null)
+            item { CinderboxBrandTopBar(subtitle = "NEXUS MODS", onOpenOperationCenter = onOpenOperationCenter) }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Discover", color = Dark.Ink, style = MaterialTheme.typography.headlineMedium,
+                Text(workspaceTab?.title ?: "Discover", color = Dark.Ink, style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.weight(1f).semantics { heading() })
-                TextButton(onClick = onBack, modifier = Modifier.testTag("cbmod11.discover.back")) { Text("Back") }
+                if (workspaceTab == null)
+                    TextButton(onClick = onBack, modifier = Modifier.testTag("cbmod11.discover.back")) { Text("Back") }
             }
         }
         item { ModQueueActivity(onOpenQueue) }
@@ -384,7 +390,7 @@ fun ApprovedDiscoverScreen(
                     .testTag("cbnx01.mods.open-by-id"),
                 shape = RoundedCornerShape(12.dp)) { Text("Open by Nexus ID") }
         }
-        item {
+        if (workspaceTab != WorkspaceTab.SAVED) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -411,11 +417,11 @@ fun ApprovedDiscoverScreen(
                     filterOpen = true
                 },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.mods.filter")) {
-                    Text("Refine")
+                    Text(if (workspaceTab == WorkspaceTab.CATEGORIES) "Categories" else "Refine")
                 }
             }
         }
-        item {
+        if (workspaceTab != WorkspaceTab.SAVED) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(BrowseCategory.TRENDING to "Trending",
                     BrowseCategory.LATEST to "New",
@@ -425,7 +431,7 @@ fun ApprovedDiscoverScreen(
                         filter = DiscoverFilter.ALL
                     }
                 }
-                ModsSmallChip("Saved", filter == DiscoverFilter.SAVED) {
+                if (workspaceTab == null) ModsSmallChip("Saved", filter == DiscoverFilter.SAVED) {
                     filter = if (filter == DiscoverFilter.SAVED) DiscoverFilter.ALL else DiscoverFilter.SAVED
                 }
             }
