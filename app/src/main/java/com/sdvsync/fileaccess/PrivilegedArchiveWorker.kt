@@ -59,8 +59,34 @@ internal object PrivilegedArchiveWorker {
                 require(ModTreePaths.disjoint(names)); ArchiveWire.requireEnd(input)
                 output.writeUTF(engine.destinationFingerprint(names))
             }
-            "prepare" -> PrivilegedModFolderWorker.withMutationLock(root) {
-                prepare(input, output, root, engine, identity)
+            "prepare", "prepare-restore" -> PrivilegedModFolderWorker.withMutationLock(root) {
+                prepare(input, output, root, engine, identity, op == "prepare-restore")
+            }
+            "export-snapshot" -> PrivilegedModFolderWorker.withMutationLock(root) {
+                PrivilegedModFolderWorker.requireGameNotRunning()
+                require(ArchiveWire.readRoot(input) == identity)
+                val name = ArchiveWire.path(input.readUTF())
+                val digest = ArchiveWire.hash(input.readUTF())
+                ArchiveWire.requireEnd(input)
+                val target = ModTreePaths.resolve(root, name)
+                modNodes(target)
+                require(ModManifestParser().parse(readManifest(File(target, "manifest.json"))) != null)
+                engine.exportSnapshot(name, digest) { source ->
+                    output.writeUTF(source.expectedHash)
+                    ArchiveWire.writeTree(output, source.files, ArchiveWire.Budget(ArchiveWire.MAX_EXPORT))
+                }
+                output.writeBoolean(true)
+            }
+            "read-config" -> {
+                val name = ArchiveWire.path(input.readUTF())
+                val uid = input.readUTF(); val version = input.readUTF()
+                ArchiveWire.requireEnd(input)
+                val target = ModTreePaths.resolve(root, name)
+                val manifest = requireNotNull(ModManifestParser().parse(readManifest(File(target, "manifest.json"))))
+                require(manifest.uniqueID.equals(uid, true) && manifest.version == version)
+                val bytes = ModConfigBytes.read(target)
+                output.writeBoolean(bytes != null)
+                if (bytes != null) { output.writeInt(bytes.size); output.write(bytes) }
             }
             "prepare-remove" -> PrivilegedModFolderWorker.withMutationLock(root) {
                 val id = input.readUTF().also { require(ArchiveWire.validId(it)) }
@@ -128,21 +154,23 @@ internal object PrivilegedArchiveWorker {
         return nodes
     }
     private fun prepare(input: DataInputStream, output: DataOutputStream, root: File,
-                        engine: DirectBatchPhysicalBackend, identity: BatchRoot) {
+                        engine: DirectBatchPhysicalBackend, identity: BatchRoot, exact: Boolean = false) {
         val id = input.readUTF().also { require(ArchiveWire.validId(it)) }
         require(ArchiveWire.readRoot(input) == identity)
         val expected = ArchiveWire.hash(input.readUTF())
-        val count = input.readInt().also { require(it in 1..256) }
+        val count = input.readInt().also { require(it in 1..256 && (!exact || it == 1)) }
         val upload = File(root, ".m9-batch-transfer-$id")
         check(upload.mkdir()) { "Archive transfer already exists" }
         try {
-            val budget = ArchiveWire.Budget(ArchiveWire.MAX_UPLOAD, 128L * 1024 * 1024)
+            val budget = if (exact) ArchiveWire.Budget(ArchiveWire.MAX_EXPORT) else ArchiveWire.Budget(ArchiveWire.MAX_UPLOAD, 128L * 1024 * 1024)
             val entries = List(count) { i ->
                 val name = ArchiveWire.path(input.readUTF())
                 val mode = ModReplacementMode.valueOf(input.readUTF())
+                val exactHash = if (exact) ArchiveWire.hash(input.readUTF()) else null
+                require(!exact || mode == ModReplacementMode.CLEAN_REPLACE)
                 val source = File(upload, i.toString())
                 ArchiveWire.readTree(input, source, budget); modNodes(source)
-                BatchModEntry(name, source, mode)
+                BatchModEntry(name, source, mode, exactHash)
             }
             ArchiveWire.requireEnd(input)
             require(ModTreePaths.disjoint(entries.map { it.targetName }))

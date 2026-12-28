@@ -47,8 +47,10 @@ class NativeLocalMods(unittest.TestCase):
 
     def test_snapshot_restore_requires_confirmation_and_no_unrelated_preview(self):
         s = self.read("ui/screens/WorkspaceToolsScreen.kt")
-        self.assertIn("enabled = stopped && !state.isRestoringSnapshot", s)
-        self.assertIn("model.restoreRetainedSnapshot(snapshot.id, stopped)", s)
+        dialog = self.read("ui/screens/ReviewedModSnapshotDialog.kt")
+        self.assertIn("enabled = stopped && approved != null && !state.isRestoringSnapshot", dialog)
+        self.assertIn("model.previewRetainedSnapshot(snapshot.id)", dialog)
+        self.assertIn("model.restoreRetainedSnapshot(review, stopped)", s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
         body = vm.split("fun restoreRetainedSnapshot(", 1)[1].split("fun clearImportMessage", 1)[0]
         self.assertIn("observation != GameSessionObservation.RUNNING", body)

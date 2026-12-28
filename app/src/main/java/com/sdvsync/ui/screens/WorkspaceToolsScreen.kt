@@ -19,6 +19,7 @@ import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import org.koin.androidx.compose.koinViewModel
+import kotlinx.coroutines.launch
 
 internal data class WorkspaceAction(val title: String, val onClick: () -> Unit)
 
@@ -65,27 +66,54 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
         return
     }
     var confirm by remember { mutableStateOf<ModSnapshot?>(null) }
+    val scope = rememberCoroutineScope()
+    var recovery by remember { mutableStateOf<List<String>>(emptyList()) }
+    var recoveryMessage by remember { mutableStateOf<String?>(null) }
+    var recoveryReview by remember { mutableStateOf(false) }
+    var recoveryBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(model, state.isRestoringSnapshot, state.isLoadingSnapshots) {
+        if (!state.isLoadingSnapshots && !state.isRestoringSnapshot) recovery = model.pendingStorageRecovery()
+    }
     LaunchedEffect(model) { model.refreshRetainedSnapshots() }
-    confirm?.let { snapshot ->
-        var stopped by remember(snapshot.id) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { if (!state.isRestoringSnapshot) confirm = null },
-            title = { Text("Restore mod snapshot?") },
+    if (recoveryReview) {
+        var stopped by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!recoveryBusy) recoveryReview = false },
+            title = { Text("Recover interrupted storage operations?") },
             text = { Column {
-                Text("Restore ${snapshot.folder}. The current version is backed up before replacement.")
-                Row { Checkbox(stopped, { stopped = it }, enabled = !state.isRestoringSnapshot)
-                    Text("The game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
+                Text(recovery.joinToString("\n"))
+                Text("Recovery uses the original provider and checks the exact original bytes. Conflicts are preserved.")
+                Row { Checkbox(stopped, { stopped = it }); Text("The game is fully closed", Modifier.padding(top = 12.dp)) }
             } },
-            confirmButton = { TextButton(enabled = stopped && !state.isRestoringSnapshot, onClick = {
+            confirmButton = { TextButton(enabled = stopped && !recoveryBusy, onClick = {
+                recoveryBusy = true
+                scope.launch {
+                    try {
+                        runCatching { model.recoverReviewedStorage(stopped) }
+                            .onSuccess { recoveryMessage = "Recovery completed" }
+                            .onFailure { recoveryMessage = it.message ?: "Recovery failed" }
+                        recovery = model.pendingStorageRecovery()
+                    } finally { recoveryBusy = false; recoveryReview = false }
+                }
+            }) { Text(if (recoveryBusy) "Recovering…" else "Recover") } },
+            dismissButton = { TextButton(enabled = !recoveryBusy, onClick = { recoveryReview = false }) { Text("Cancel") } })
+    }
+    confirm?.let { snapshot ->
+        ReviewedModSnapshotDialog(model, snapshot, onClose = { confirm = null },
+            onConfirm = { review, stopped ->
                 confirm = null
-                model.restoreRetainedSnapshot(snapshot.id, stopped)
-            }) { Text("Restore") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+                model.restoreRetainedSnapshot(review, stopped)
+            })
     }
     LazyColumn(Modifier.fillMaxSize().background(Dark.Background)
         .testTag("cbwork04.backups"), contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text("Mod backups", style = MaterialTheme.typography.headlineSmall, color = Dark.Ink)
+            if (recovery.isNotEmpty()) {
+                Text("Interrupted storage operations: ${recovery.joinToString()}", color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = !recoveryBusy && !state.isRestoringSnapshot, onClick = { recoveryReview = true }) { Text("Review recovery") }
+            }
+            recoveryMessage?.let { Text(it, color = Dark.Ink) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = model::refreshRetainedSnapshots,
                     enabled = !state.isLoadingSnapshots && !state.isRestoringSnapshot,

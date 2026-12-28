@@ -986,19 +986,33 @@ class ModManagerViewModel(
         }
     }
 
-    fun restoreRetainedSnapshot(id: String, stopped: Boolean? = null) {
+    suspend fun pendingStorageRecovery() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.pendingStorageRecovery()
+    }
+
+    suspend fun recoverReviewedStorage(stopped: Boolean) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val observed = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+            else fileManager.installation.observeGameSession(context)
+        fileManager.recoverReviewedStorage(stopped, observed)
+        refreshRetainedSnapshots()
+        if (localInventoryVisible.get()) ensureLocalInventory()
+    }
+
+    suspend fun previewRetainedSnapshot(id: String) = kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.previewSnapshotRestore(id) }
+
+    fun restoreRetainedSnapshot(review: ModFileManager.SnapshotRestoreReview, stopped: Boolean) {
         if (_state.value.isRestoringSnapshot) return
         _state.update { it.copy(isRestoringSnapshot = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_RESTORE)
             try {
                 runCatching {
-                    if (stopped != null) {
+                    run {
                         val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
                             else fileManager.installation.observeGameSession(context)
                         check(stopped && observation != GameSessionObservation.RUNNING) { "Close the game before restoring" }
                     }
-                    fileManager.restoreSnapshot(id)
+                    fileManager.restoreReviewedSnapshot(review, stopped)
                 }.onSuccess { restored ->
                     _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
                     if (restored) {
@@ -1254,7 +1268,7 @@ class ModManagerViewModel(
 
     suspend fun readAdvancedLoadouts(): AdvancedLoadoutState = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val profiles = dataStore.getProfiles()
-        val inventory = fileManager.observeInstalledModsForCatalog()
+        val inventory = fileManager.observeProfileInventory()
         val saves = runCatching { localLoadoutSaves() }
         val receipt = runCatching { fileManager.previousLoadout() }
         val backups = runCatching { fileManager.profileConfigBackups() }
@@ -1265,7 +1279,7 @@ class ModManagerViewModel(
     }
 
     suspend fun createCurrentAdvancedLoadout(name: String): ModProfile = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val mods = fileManager.observeInstalledModsForCatalog().filter { it.enabled }
+        val mods = fileManager.observeProfileInventory().filter { it.enabled }
         val ids = mods.map { PortableProfileCodec.canonicalId(it.manifest.uniqueID) }.toSet()
         require(ids.size == mods.size) { "Duplicate enabled UniqueID; resolve inventory first" }
         val profile = ModProfile(PortableProfileCodec.checkedName(name), ids)
@@ -1338,6 +1352,11 @@ class ModManagerViewModel(
         requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use { it.write(PortableProfileCodec.export(profile)) }
     }
 
+    suspend fun previewAdvancedLoadout(profile: ModProfile, includeRequired: Boolean, omitMissing: Boolean,
+        undo: ProfileSwitchReceipt? = null): LoadoutPlan = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.previewLoadout(profile, includeRequired, omitMissing, undo)
+    }
+
     suspend fun switchAdvancedLoadout(plan: LoadoutPlan, stopped: Boolean, undo: ProfileSwitchReceipt? = null): Int =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_PROFILE)
@@ -1388,8 +1407,9 @@ class ModManagerViewModel(
     fun saveCurrentAsProfile(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val ids = _state.value.installedMods.filter { it.enabled }
-                    .map { it.manifest.uniqueID }.toSet()
+                val installed = fileManager.observeProfileInventory().filter { it.enabled }
+                val ids = installed.map { PortableProfileCodec.canonicalId(it.manifest.uniqueID) }.toSet()
+                require(ids.size == installed.size) { "Duplicate enabled mod identity" }
                 val label = PortableProfileCodec.checkedName(name)
                 val prior = dataStore.getProfiles().firstOrNull {
                     it.name.equals(label, ignoreCase = true)
@@ -1453,7 +1473,7 @@ class ModManagerViewModel(
         _state.update { it.copy(pendingPortableProfile = null) }
     }
 
-    /** Saving a portable file never invokes applyProfileSafely, downloads or file renames. */
+    /** Saving a portable file never switches a profile, downloads or renames files. */
     fun savePortableImport(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val preview = _state.value.pendingPortableProfile ?: return@launch
@@ -1498,11 +1518,11 @@ class ModManagerViewModel(
     fun previewProfile(profile: ModProfile): ModProfilePreview =
         ModCompatibility.preview(_state.value.installedMods, profile)
 
-    fun applyProfile(profile: ModProfile, approvedFingerprint: String) {
+    fun applyProfile(profile: ModProfile, plan: LoadoutPlan, stopped: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isApplyingProfile = true) }
             try {
-                val count = fileManager.applyProfileSafely(profile, approvedFingerprint)
+                val count = switchAdvancedLoadout(plan, stopped)
                 _state.update { it.copy(isApplyingProfile = false,
                     profileMessage = "Profile \"${profile.name}\" applied ($count changes)") }
                 loadInstalledMods()

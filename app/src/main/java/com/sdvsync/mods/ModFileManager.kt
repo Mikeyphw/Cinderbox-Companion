@@ -119,9 +119,12 @@ class ModFileManager(
     fun listRetainedSnapshots(): List<ModSnapshot> = safety.list()
 
     @Synchronized fun restoreSnapshot(id: String): Boolean {
+        check(BuildConfig.CBNX_LAB || modsDir.canonicalFile.toPath().startsWith(context.cacheDir.canonicalFile.toPath())) {
+            "Review the retained snapshot before restoring"
+        }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         val snapshot = safety.list().firstOrNull { it.id == id } ?: return false
         val manifest = requireNotNull(safety.snapshotManifest(id)?.let { parser.parse(it.readText()) }) { "Invalid snapshot manifest" }
@@ -157,7 +160,7 @@ class ModFileManager(
         }) { "Invalid per-manifest replacement choices" }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs manual recovery" }
         val backend = archiveBackend(requiredProvider)
         val remote = backend as? PrivilegedArchiveBackend
@@ -261,7 +264,7 @@ class ModFileManager(
         when (LocalFolderReadPolicy.state(modsDir)) {
             LocalFolderState.MISSING -> {
                 check(!bulkTransactions.hasPendingRecovery() &&
-                    !batchTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+                    !batchTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
                     !safety.hasPendingRecovery()) { "Mods folder missing with pending recovery. Review existing transactions." }
                 return emptyList()
             }
@@ -270,7 +273,7 @@ class ModFileManager(
         }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
 
         // Preserve legacy .disabled migration without moving the containing category.
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
@@ -347,89 +350,153 @@ class ModFileManager(
             fileSize = if (withSize) folder.walk().filter { it.isFile }.sumOf { it.length() } else 0L)
     }
 
-    /** Journaled before the first rename; recovery reverses interrupted profile changes. */
-    @Synchronized fun applyProfileSafely(profile: ModProfile, expectedFingerprint: String): Int {
-        check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
-        check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
-        check(safety.recover()) { "An interrupted mod operation needs recovery" }
-        val current = listInstalledMods()
-        val preview = ModCompatibility.preview(current, profile)
-        check(preview.fingerprint == expectedFingerprint) {
-            "Mod folders changed since profile review. Please review again"
-        }
-        check(preview.blockers.isEmpty()) {
-            preview.blockers.joinToString("; ") { it.message }
-        }
-        // Preflight the validated direct children, then journal before the first rename.
-        for (step in preview.steps) {
-            val from = safeFolder(step.fromFolder)
-            val to = safeFolder(step.toFolder)
-            check(from.isDirectory && !Files.isSymbolicLink(from.toPath()) && !to.exists()) {
-                "Profile rename collision: ${step.name}"
-            }
-        }
-        return profileTransactions.apply(preview.steps.map {
-            ProfileFolderMove(it.fromFolder, it.toFolder)
-        }).also { if (it > 0) publishInventoryChange() }
-    }
-
     private val profileSwitches get() = ProfileSwitchStore(context.noBackupFilesDir, modsDir)
     private val profileConfigs get() = ProfileConfigVault(context.noBackupFilesDir, modsDir)
+    private val profileFolderRoot get() = File(context.noBackupFilesDir, "profile-folder-transactions")
+    private val profileFolderJournal get() = ModBulkTransaction(profileFolderRoot, modsDir)
+
+    private fun profileFolderEngine(provider: String): Pair<ModBulkTransaction, FolderTransactionBackend?> {
+        val backend = if (provider == "DIRECT") null else {
+            check(privilegedOrganizationAllowed())
+            PrivilegedFolderBackend.create(context, provider)
+        }
+        return ModBulkTransaction(profileFolderRoot, modsDir, backend) to backend
+    }
+
+    private fun recoverProfileTransactions(): Boolean = runCatching {
+        check(profileTransactions.recover())
+        val provider = profileFolderJournal.pendingProvider() ?: return@runCatching !profileFolderJournal.hasPendingRecovery()
+        profileFolderEngine(provider).first.recoverOrganization()
+    }.getOrDefault(false)
+
+    private fun profileInventory(provider: String): List<InstalledMod> {
+        val (_, backend) = profileFolderEngine(provider)
+        return (backend?.inventory()?.installed ?: scanBulkInventoryNoMigrations()).also(ModOrganization::validateInventory)
+    }
+
+    @Synchronized fun observeProfileInventory(): List<InstalledMod> {
+        recoverBeforeOrganization()
+        return profileInventory(archiveBackend().id)
+    }
 
     @Synchronized fun previousLoadout(): ProfileSwitchReceipt? = profileSwitches.read()
 
-    private fun applyReviewedLoadoutMoves(preview: ModProfilePreview): Int {
-        check(preview.blockers.isEmpty())
-        for (step in preview.steps) {
-            val from = safeFolder(step.fromFolder)
-            val to = safeFolder(step.toFolder)
-            check(from.isDirectory && !Files.isSymbolicLink(from.toPath()) &&
-                !Files.exists(to.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Profile rename collision" }
+    private fun physicalProfileReview(plan: LoadoutPlan, provider: String, undo: Boolean): BulkFolderReview? {
+        if (!plan.canSwitch || plan.preview.steps.isEmpty()) return null
+        val engine = profileFolderEngine(provider).first
+        val moves = plan.preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
+        val physical = if (undo) engine.reviewUndo(plan.preview.fingerprint)
+            else engine.review(moves, plan.preview.fingerprint)
+        check(physical.moves.toSet() == moves.toSet() && physical.kind == BulkMoveKind.TOGGLE) {
+            "Previous profile operation does not match the reviewed inverse"
         }
-        return profileTransactions.apply(preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) })
-            .also { if (it > 0) publishInventoryChange() }
+        return physical
     }
 
-    @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int {
+    /** Fresh complete inventory and physical byte witness. No mutation until confirm. */
+    @Synchronized fun previewLoadout(profile: ModProfile, includeRequired: Boolean, omitMissing: Boolean,
+                                     undo: ProfileSwitchReceipt? = null): LoadoutPlan {
+        recoverBeforeOrganization()
+        val provider = if (undo == null) archiveBackend().id else
+            requireNotNull(profileFolderJournal.undoProvider()) { "No provider-bound previous switch; review a new switch" }
+        val current = profileInventory(provider)
+        if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE")
+        val plan = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
+        val physical = physicalProfileReview(plan, provider, undo != null)
+        return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
+    }
+
+    private fun commitLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,
+                              undo: ProfileSwitchReceipt?): Int {
         check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before switching" }
         recoverBeforeOrganization()
-        val current = observeInstalledModsForCatalog()
-        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, includeRequired = false, omitMissing = false)
+        val provider = requireNotNull(plan.provider) { "Review the provider and exact folder bytes first" }
+        check(if (undo == null) archiveBackend().id == provider else profileFolderJournal.undoProvider() == provider) {
+            "Profile storage provider changed"
+        }
+        val current = profileInventory(provider)
+        if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE" &&
+            AdvancedLoadoutPolicy.ids(plan.target) == undo.oldIds) { "Previous switch changed" }
+        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
         check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
         if (fresh.preview.steps.isEmpty()) return 0
-        val receipt = profileSwitches.prepare(current, fresh)
-        val count = applyReviewedLoadoutMoves(fresh.preview)
-        check(receipt.status(observeInstalledModsForCatalog()) == "UNDO_AVAILABLE") { "Switch postimage changed; inspect Mods" }
+        val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null))
+        check(physicalWitness(physical) == plan.filesystemWitness) { "Reviewed folder contents changed" }
+        val receipt = undo ?: profileSwitches.prepare(current, fresh)
+        val count = profileFolderEngine(provider).first.applyOrganization(physical, fresh.preview.fingerprint)
+        publishInventoryChange()
+        check(receipt.status(profileInventory(provider)) == if (undo == null) "UNDO_AVAILABLE" else "ORIGINAL_LOADOUT") {
+            "Switch postimage changed; inspect Mods"
+        }
         return count
     }
 
+    @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int =
+        commitLoadout(plan, stopped, observation, null)
+
     @Synchronized fun undoReviewedLoadout(receipt: ProfileSwitchReceipt, plan: LoadoutPlan,
-                                          stopped: Boolean, observation: GameSessionObservation): Int {
-        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before undo" }
-        recoverBeforeOrganization()
-        val current = observeInstalledModsForCatalog()
-        check(profileSwitches.read() == receipt && receipt.status(current) == "UNDO_AVAILABLE") { "Previous switch no longer matches Mods" }
-        val fresh = AdvancedLoadoutPolicy.plan(receipt.rollbackProfile(), current, false, false)
-        check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview &&
-            AdvancedLoadoutPolicy.ids(plan.target) == receipt.oldIds) { "Rollback review changed or dependencies no longer permit it" }
-        val count = applyReviewedLoadoutMoves(fresh.preview)
-        check(receipt.status(observeInstalledModsForCatalog()) == "ORIGINAL_LOADOUT") { "Rollback postimage changed; inspect Mods" }
-        return count
-    }
+                                          stopped: Boolean, observation: GameSessionObservation): Int =
+        commitLoadout(plan, stopped, observation, receipt)
 
     @Synchronized fun profileConfigBackups(): List<ProfileConfigBackup> = profileConfigs.list()
 
-    @Synchronized fun captureProfileConfigs(profile: ModProfile): ProfileConfigBackup =
-        profileConfigs.capture(profile, observeInstalledModsForCatalog())
+    private fun readProfileConfig(backend: BatchPhysicalBackend, mod: InstalledMod): ByteArray? =
+        if (backend is PrivilegedArchiveBackend) backend.readConfig(mod.folderName, mod.manifest.uniqueID, mod.manifest.version)
+        else safeFolder(mod.folderName).let { folder ->
+            val observed = requireNotNull(parseMod(folder, withSize = false))
+            check(observed.manifest.uniqueID == mod.manifest.uniqueID && observed.manifest.version == mod.manifest.version)
+            ModConfigBytes.read(folder)
+        }
 
-    @Synchronized fun previewProfileConfig(snapshotId: String, uid: String): ProfileConfigReview =
-        profileConfigs.preview(snapshotId, uid, observeInstalledModsForCatalog())
+    @Synchronized fun captureProfileConfigs(profile: ModProfile): ProfileConfigBackup {
+        recoverBeforeOrganization()
+        val backend = archiveBackend()
+        val root = backend.rootIdentity()
+        val current = profileInventory(backend.id)
+        return profileConfigs.captureWith(profile, current) { mod ->
+            check(backend.rootIdentity() == root)
+            val bytes = readProfileConfig(backend, mod)
+            check(backend.rootIdentity() == root)
+            bytes
+        }
+    }
+
+    @Synchronized fun previewProfileConfig(snapshotId: String, uid: String): ProfileConfigReview {
+        recoverBeforeOrganization()
+        val backend = archiveBackend()
+        val tx = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val binding = tx.storageBinding()
+        val inventory = profileInventory(backend.id)
+        val mod = inventory.single { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) == uid }
+        val digest = tx.destinationFingerprint(listOf(mod.folderName))
+        val review = profileConfigs.previewWith(snapshotId, uid, inventory) { readProfileConfig(backend, it) }
+        check(tx.storageBinding() == binding && tx.destinationFingerprint(listOf(mod.folderName)) == digest)
+        return review.copy(provider = backend.id, storageBinding = binding, existingDigest = digest)
+    }
 
     @Synchronized fun restoreProfileConfig(review: ProfileConfigReview, stopped: Boolean, observation: GameSessionObservation) {
         check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game before config restore" }
-        recoverBeforeOrganization()
-        profileConfigs.restore(review, observeInstalledModsForCatalog())
+        check(previewProfileConfig(review.snapshotId, review.item.uniqueId) == review) { "Config or storage changed; review again" }
+        if (review.currentDigest == review.item.digest) return
+        val backend = archiveBackend(requireNotNull(review.provider))
+        val tx = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val digest = requireNotNull(review.existingDigest)
+        val binding = requireNotNull(review.storageBinding)
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "config-restore-").toFile()
+        try {
+            val source = File(temp, "mod")
+            backend.exportSnapshot(review.folder, digest) { exported ->
+                check(exported.files.copyRecursively(source, overwrite = false))
+                check(DirectBatchPhysicalBackend(modsDir).treeHash(source) == exported.expectedHash)
+            }
+            val original = ModConfigBytes.read(source)
+            profileConfigs.retainBeforeRestore(review, original)
+            File(source, "config.json").writeBytes(profileConfigs.reviewedBytes(review))
+            val hash = DirectBatchPhysicalBackend(modsDir).treeHash(source)
+            check(tx.install(listOf(BatchModEntry(review.folder, source, exactSourceHash = hash)),
+                snapshot = { safety.snapshot(it) }, expectedExistingDigest = digest, expectedStorageBinding = binding) == 1)
+            publishInventoryChange()
+        } finally { temp.deleteRecursively() }
     }
 
     @Synchronized fun removeProfileConfigBackup(id: String) = profileConfigs.remove(id)
@@ -450,7 +517,7 @@ class ModFileManager(
         isolatedBulkReview = null
         check(bulkTransactions.recover()) { "Bulk recovery needs manual inspection" }
         check(recoverArchiveBatch()) { "Batch recovery needs manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual inspection" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual inspection" }
         check(safety.recover()) { "Mod operation recovery needs manual inspection" }
         val current = scanBulkInventoryNoMigrations()
         val preview = ModSelectionPolicy.preview(current, requestedIds, enable,
@@ -496,7 +563,7 @@ class ModFileManager(
         }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery requires manual inspection" }
+        check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
         check(safety.recover()) { "Safety recovery requires manual inspection" }
         val now = ModSelectionPolicy.preview(scanBulkInventoryNoMigrations(),
             approved.selectedIds.toSet(), approved.intendedEnable)
@@ -511,10 +578,27 @@ class ModFileManager(
         return bulkTransactions.apply(held.second, now.inventoryFingerprint)
     }
 
+    /** Private journal status only; no provider selection or filesystem mutation. */
+    @Synchronized fun pendingStorageRecovery(): List<String> = buildList {
+        if (batchTransactions.hasPendingRecovery()) add("Archive / snapshot")
+        if (profileFolderJournal.hasPendingRecovery() || profileTransactions.hasPendingRecovery()) add("Profile switch")
+        if (safety.hasPendingRecovery()) add("Legacy mod operation")
+        if (bulkTransactions.hasPendingRecovery()) add("Organization (recover in Organize)")
+    }
+
+    @Synchronized fun recoverReviewedStorage(stopped: Boolean, observation: GameSessionObservation) {
+        check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Fully close the game before recovery" }
+        check(!bulkTransactions.hasPendingRecovery()) { "Recover the interrupted organization in Organize first" }
+        check(recoverArchiveBatch()) { "Archive recovery unresolved; reconnect original provider" }
+        check(recoverProfileTransactions()) { "Profile recovery unresolved; reconnect original provider" }
+        check(safety.recover()) { "Legacy operation requires manual inspection" }
+        publishInventoryChange()
+    }
+
     private fun recoverBeforeOrganization() {
         check(bulkTransactions.recover()) { "Interrupted organization requires stopped-game recovery in Organize" }
         check(recoverArchiveBatch()) { "Batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery requires manual inspection" }
+        check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
         check(safety.recover()) { "Mod operation recovery requires manual inspection" }
     }
 
@@ -595,6 +679,8 @@ class ModFileManager(
         val value = buildString {
             append(review.kind.name); append('\u0000')
             append(review.inventoryFingerprint); append('\u0000'); append(review.rootWitness)
+            append('\u0000'); append(review.rootKey); append('\u0000'); append(review.provider)
+            append('\u0000'); append(review.undoReceiptDigest)
             review.moves.forEachIndexed { i, move ->
                 append('\u0000'); append(move.from); append('\u0000'); append(move.to)
                 append('\u0000'); append(review.sourceHashes[i])
@@ -690,7 +776,7 @@ class ModFileManager(
     @Synchronized fun enableMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
         val target = ModTreePaths.toggle(folderName, true)
@@ -700,7 +786,7 @@ class ModFileManager(
     @Synchronized fun disableMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
         check(scanInventory(withSize = false).any { it.folderName == folderName }) { "Not a mod folder" }
         val target = ModTreePaths.toggle(folderName, false)
@@ -729,18 +815,19 @@ class ModFileManager(
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE)
                 return scanInventoryForReview(emptySet()).mods
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.MISSING &&
-                !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+                !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
                 !safety.hasPendingRecovery()) return emptyList()
             throw failure
         }
         return if (backend is PrivilegedArchiveBackend) {
+            check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
             scanInventoryForReview(emptySet(), backend).mods
         } else listInstalledMods()
     }
 
     @Synchronized fun previewRemoval(folder: String, uniqueId: String): RemovalReview {
         check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
-        check(!bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+        check(!bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
             !safety.hasPendingRecovery()) { "Resolve pending mod operations before removal" }
         val backend = archiveBackend()
         val transaction = ModBatchTransaction(context.filesDir, modsDir, backend)
@@ -754,6 +841,56 @@ class ModFileManager(
             "Mod changed during review"
         }
         return RemovalReview(folder, mod.manifest.uniqueID, mod.manifest.version, backend.id, binding, digest)
+    }
+
+    data class SnapshotRestoreReview internal constructor(val snapshotId: String, val folder: String,
+        val uniqueId: String, val version: String, val sourceHash: String, val provider: String,
+        val storageBinding: String, val existingDigest: String, val replacing: Boolean)
+
+    @Synchronized fun previewSnapshotRestore(id: String): SnapshotRestoreReview {
+        recoverBeforeOrganization()
+        val source = safety.snapshotSource(id)
+        val manifest = requireNotNull(parser.parse(File(source.files, "manifest.json").readText()))
+        val backend = archiveBackend()
+        val tx = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val binding = tx.storageBinding()
+        val digest = tx.destinationFingerprint(listOf(source.name))
+        val inventory = scanInventoryForReview(setOf(manifest.uniqueID.lowercase(Locale.ROOT)), backend as? PrivilegedArchiveBackend).mods
+        check(inventory.none { it.manifest.uniqueID.equals(manifest.uniqueID, true) && it.folderName != source.name })
+        val target = inventory.singleOrNull { it.folderName == source.name }
+        check(target == null || target.manifest.uniqueID.equals(manifest.uniqueID, true)) { "Snapshot target belongs to another mod" }
+        val present = if (backend is PrivilegedArchiveBackend) backend.inspect(source.name).exists else {
+            val file = safeFolder(source.name)
+            if (Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) true
+            else { check(Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)); false }
+        }
+        check(present == (target != null)) { "Snapshot destination is not an unambiguous mod folder" }
+        check(tx.storageBinding() == binding && tx.destinationFingerprint(listOf(source.name)) == digest)
+        return SnapshotRestoreReview(id, source.name, manifest.uniqueID, manifest.version, source.expectedHash,
+            backend.id, binding, digest, present)
+    }
+
+    @Synchronized fun restoreReviewedSnapshot(review: SnapshotRestoreReview, stopped: Boolean): Boolean {
+        check(stopped && previewSnapshotRestore(review.snapshotId) == review) { "Close the game and review changed snapshot or destination again" }
+        val backend = archiveBackend(review.provider)
+        val tx = ModBatchTransaction(context.filesDir, modsDir, backend)
+        val source = safety.snapshotSource(review.snapshotId)
+        check(source.expectedHash == review.sourceHash && source.name == review.folder)
+        check(tx.install(listOf(BatchModEntry(review.folder, source.files, exactSourceHash = review.sourceHash)),
+            snapshot = { safety.snapshot(it) }, expectedExistingDigest = review.existingDigest,
+            expectedStorageBinding = review.storageBinding) == 1)
+        publishInventoryChange()
+        return true
+    }
+
+    @Synchronized fun createReviewedSnapshot(review: RemovalReview, stopped: Boolean): ModSnapshot {
+        check(stopped && previewRemoval(review.folder, review.uniqueId) == review) { "Mod or provider changed; review again" }
+        val backend = archiveBackend(review.provider)
+        val tx = ModBatchTransaction(context.filesDir, modsDir, backend)
+        check(tx.storageBinding() == review.storageBinding)
+        var result: ModSnapshot? = null
+        backend.exportSnapshot(review.folder, review.existingDigest) { result = safety.snapshot(it) }
+        return requireNotNull(result)
     }
 
     @Synchronized fun removeReviewed(review: RemovalReview, stopped: Boolean): Boolean {
@@ -771,7 +908,7 @@ class ModFileManager(
     @Synchronized fun removeMod(folderName: String): Boolean {
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(recoverArchiveBatch()) { "Mod batch recovery requires manual inspection" }
-        check(profileTransactions.recover()) { "Profile recovery needs manual review" }
+        check(recoverProfileTransactions()) { "Profile recovery needs manual review" }
         val folder = safeFolder(folderName)
         check(!folder.exists() || File(folder, "manifest.json").isFile) { "Not a mod folder" }
         check(safety.recover()) { "An interrupted mod transaction needs recovery" }

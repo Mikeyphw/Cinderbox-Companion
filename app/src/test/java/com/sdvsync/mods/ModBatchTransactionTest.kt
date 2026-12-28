@@ -382,4 +382,62 @@ class ModBatchTransactionTest {
             assertEquals("new occupant", File(f.mods, "alpha/unrelated.txt").readText())
         } finally { f.root.deleteRecursively() }
     }
+    @Test fun exactRestoreReplacesConfigAndRetainsOriginal() {
+        val f = fixture()
+        try {
+            val physical = DirectBatchPhysicalBackend(f.mods)
+            val tx = ModBatchTransaction(f.privateDir, f.mods, Loopback(physical, "ROOT"))
+            val source = File(f.incoming, "alpha")
+            File(source, "config.json").writeText("retained-config")
+            val hash = physical.treeHash(source)
+            val digest = tx.destinationFingerprint(listOf("alpha"))
+            val saved = mutableListOf<String>()
+            assertEquals(1, tx.install(listOf(BatchModEntry("alpha", source, exactSourceHash = hash)),
+                snapshot = { saved += File(it.files, "config.json").readText() },
+                expectedExistingDigest = digest, expectedStorageBinding = tx.storageBinding()))
+            assertEquals(listOf("settings-alpha"), saved)
+            assertEquals("retained-config", File(f.mods, "alpha/config.json").readText())
+            assertEquals(hash, physical.treeHash(File(f.mods, "alpha")))
+            assertFalse(f.journal().exists())
+        } finally { f.root.deleteRecursively() }
+    }
+
+    @Test fun staleExactRestoreSourceAndDestinationRefuseWithoutMutation() {
+        val f = fixture()
+        try {
+            val physical = DirectBatchPhysicalBackend(f.mods)
+            val source = File(f.incoming, "alpha")
+            val hash = physical.treeHash(source)
+            val digest = f.tx.destinationFingerprint(listOf("alpha"))
+            File(source, "new.txt").writeText("changed")
+            assertTrue(runCatching {
+                f.tx.install(listOf(BatchModEntry("alpha", source, exactSourceHash = hash)),
+                    snapshot = {}, expectedExistingDigest = digest, expectedStorageBinding = f.tx.storageBinding())
+            }.isFailure)
+            assertEquals("old-alpha", f.original("alpha"))
+            File(f.mods, "alpha/old.txt").writeText("external")
+            assertTrue(runCatching {
+                f.tx.install(listOf(BatchModEntry("alpha", source, exactSourceHash = physical.treeHash(source))),
+                    snapshot = {}, expectedExistingDigest = digest, expectedStorageBinding = f.tx.storageBinding())
+            }.isFailure)
+            assertEquals("external", f.original("alpha"))
+            assertFalse(f.journal().exists())
+        } finally { f.root.deleteRecursively() }
+    }
+
+    @Test fun exportSnapshotRejectsChangedReviewedBytes() {
+        val f = fixture()
+        try {
+            val physical = DirectBatchPhysicalBackend(f.mods)
+            File(f.mods, "alpha/manifest.json").writeText("{}")
+            val digest = physical.destinationFingerprint(listOf("alpha"))
+            physical.exportSnapshot("alpha", digest) { source ->
+                assertEquals("settings-alpha", File(source.files, "config.json").readText())
+                assertEquals(physical.treeHash(source.files), source.expectedHash)
+            }
+            File(f.mods, "alpha/config.json").writeText("changed")
+            assertTrue(runCatching { physical.exportSnapshot("alpha", digest) { error("must refuse") } }.isFailure)
+        } finally { f.root.deleteRecursively() }
+    }
+
 }

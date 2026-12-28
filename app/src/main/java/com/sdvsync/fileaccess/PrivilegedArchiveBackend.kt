@@ -88,13 +88,16 @@ internal class PrivilegedArchiveBackend(private val context: Context, override v
         val root = rootIdentity()
         var prepared: BatchPhysicalPlan? = null
         try {
-            return request("prepare", { out ->
+            val exact = entries.any { it.exactSourceHash != null }
+            require(!exact || entries.size == 1 && entries.single().exactSourceHash != null)
+            return request(if (exact) "prepare-restore" else "prepare", { out ->
                 require(ArchiveWire.validId(id)); out.writeUTF(id); ArchiveWire.writeRoot(out, root)
                 out.writeUTF(ArchiveWire.hash(requireNotNull(expectedExistingDigest)))
                 require(entries.size in 1..256); out.writeInt(entries.size)
-                val budget = ArchiveWire.Budget(ArchiveWire.MAX_UPLOAD, 128L * 1024 * 1024)
+                val budget = if (exact) ArchiveWire.Budget(ArchiveWire.MAX_EXPORT) else ArchiveWire.Budget(ArchiveWire.MAX_UPLOAD, 128L * 1024 * 1024)
                 for (entry in entries) {
                     out.writeUTF(ArchiveWire.path(entry.targetName)); out.writeUTF(entry.mode.name)
+                    if (exact) out.writeUTF(ArchiveWire.hash(requireNotNull(entry.exactSourceHash)))
                     ArchiveWire.writeTree(out, entry.sourceFolder, budget)
                 }
             }) { input, session ->
@@ -122,6 +125,29 @@ internal class PrivilegedArchiveBackend(private val context: Context, override v
             throw failure
         }
     }
+    override fun exportSnapshot(name: String, expectedDigest: String, consume: (BatchSnapshotSource) -> Unit) {
+        val root = rootIdentity()
+        request("export-snapshot", { out ->
+            ArchiveWire.writeRoot(out, root); out.writeUTF(ArchiveWire.path(name))
+            out.writeUTF(ArchiveWire.hash(expectedDigest))
+        }) { input, session ->
+            val hash = ArchiveWire.hash(input.readUTF())
+            val folder = File(session, "export")
+            ArchiveWire.readTree(input, folder, ArchiveWire.Budget(ArchiveWire.MAX_EXPORT))
+            require(input.readBoolean()); ArchiveWire.requireEnd(input)
+            check(DirectBatchPhysicalBackend(folder).treeHash(folder) == hash) { "Export checksum mismatch" }
+            consume(BatchSnapshotSource(name, folder, hash))
+        }
+    }
+
+    fun readConfig(name: String, uid: String, version: String): ByteArray? =
+        request("read-config", { out ->
+            out.writeUTF(ArchiveWire.path(name)); out.writeUTF(uid); out.writeUTF(version)
+        }) { input, _ ->
+            if (!input.readBoolean()) null
+            else ByteArray(input.readInt().also { require(it in 0..1_048_576) }).also { input.readFully(it) }
+        }
+
     override fun prepareRemoval(id: String, name: String, snapshot: (BatchSnapshotSource) -> Unit,
                                 expectedExistingDigest: String): BatchPhysicalPlan {
         val root = rootIdentity()

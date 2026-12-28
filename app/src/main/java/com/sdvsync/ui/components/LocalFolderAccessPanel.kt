@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.sdvsync.BuildConfig
 import com.sdvsync.local.CinderboxReadAccess
+import com.sdvsync.local.CinderboxDownloadDestination
+import com.sdvsync.local.StorageCheck
+import kotlinx.coroutines.launch
 import com.sdvsync.local.LocalFolderReadPolicy
 import com.sdvsync.local.LocalFolderState
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +35,9 @@ internal fun LocalFolderAccessPanel(
 ) {
     val context = LocalContext.current.applicationContext
     val access = remember(context) { CinderboxReadAccess(context) }
+    val scope = rememberCoroutineScope()
+    var writeCheck by remember(destination) { mutableStateOf<StorageCheck?>(null) }
+    var writeBusy by remember(destination) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var selectionError by remember { mutableStateOf(false) }
     var observation by remember(destination) { mutableStateOf<CinderboxReadAccess.Observation?>(null) }
@@ -47,6 +53,7 @@ internal fun LocalFolderAccessPanel(
     }
     LaunchedEffect(destination, revision) {
         observation = null
+        writeCheck = null
         observation = withContext(Dispatchers.IO) { access.observe(destination) }
     }
     val current = observation
@@ -95,6 +102,30 @@ internal fun LocalFolderAccessPanel(
             TextButton(onClick = { picker.launch(null) },
                 modifier = Modifier.testTag("cbfinal03.choose.${destination.name.lowercase(java.util.Locale.ROOT)}")) {
                 Text("Choose ${destination.leaf} folder")
+            }
+        }
+        if (destination == LocalFolderReadPolicy.Destination.GAME_FILES && !BuildConfig.CBNX_LAB) {
+            writeCheck?.let { result ->
+                Text(if (result.writable) "Direct write probe passed; deployment checks still required."
+                    else "Direct write unavailable: ${result.details}", style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(enabled = !writeBusy && current?.state != LocalFolderState.UNSAFE, onClick = {
+                writeBusy = true
+                scope.launch {
+                    try {
+                        writeCheck = withContext(Dispatchers.IO) {
+                            runCatching { CinderboxDownloadDestination.checkDirectWriteAccess() }
+                                .getOrElse { StorageCheck(false, "Storage probe failed") }
+                        }
+                    } finally { writeBusy = false }
+                }
+            }) { Text(if (writeBusy) "Checking direct write…" else "Test direct write access") }
+            if (android.os.Build.VERSION.SDK_INT >= 30 && !android.os.Environment.isExternalStorageManager()) {
+                TextButton(onClick = {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }.onFailure { onFixAccess() }
+                }) { Text("Grant All Files access") }
             }
         }
         Row {

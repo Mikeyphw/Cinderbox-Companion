@@ -167,8 +167,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                         Text("Explicitly omit missing root IDs from proposed copy", modifier = Modifier.padding(top = 12.dp)) }
                                     Button(enabled = !busy, onClick = {
                                         run {
-                                            val mods = model.freshUpdateInventory()
-                                            val plan = withContext(Dispatchers.Default) { AdvancedLoadoutPolicy.plan(profile, mods, includeRequired, omitMissing) }
+                                            val plan = model.previewAdvancedLoadout(profile, includeRequired, omitMissing)
                                             pendingPlan = plan to null
                                         }
                                     }, modifier = Modifier.testTag("cbmod14.review-loadout")) { Text("Review loadout switch") }
@@ -181,9 +180,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                     Text("Last switch: ${receipt.label} · ${undoStatus.orEmpty().replace('_', ' ').lowercase()}")
                                     OutlinedButton(enabled = !busy && undoStatus == "UNDO_AVAILABLE", onClick = {
                                         run {
-                                            val mods = model.freshUpdateInventory()
-                                            check(receipt.status(mods) == "UNDO_AVAILABLE") { "Inventory changed" }
-                                            pendingPlan = AdvancedLoadoutPolicy.plan(receipt.rollbackProfile(), mods, false, false) to receipt
+                                            pendingPlan = model.previewAdvancedLoadout(receipt.rollbackProfile(), false, false, receipt) to receipt
                                         }
                                     }, border = null) { Text("Review undo last switch") }
                                 }
@@ -337,6 +334,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
         AlertDialog(onDismissRequest = { configReview = null }, title = { Text("Restore one configuration") },
             text = { Column {
                 Text("${review.item.uniqueId} v${review.item.version}\n${review.folder}/config.json")
+                Text("Access: ${review.provider}")
                 Text(if (review.currentDigest == null) "Create missing config." else "Current config will be backed up before replacement.")
                 Text("Backup checksum: ${review.item.digest.take(16)}…", style = MaterialTheme.typography.bodySmall)
                 Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
@@ -368,7 +366,7 @@ private fun ProfilePicker(label: String, profiles: List<ModProfile>, selected: S
 }
 
 @Composable
-private fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -> Unit, onCopy: () -> Unit,
+internal fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -> Unit, onCopy: (() -> Unit)?,
                                 onApply: (Boolean) -> Unit) {
     var stopped by remember(plan) { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -376,6 +374,7 @@ private fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () ->
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (undo) "Review undo" else "Review ${plan.source.name}", style = MaterialTheme.typography.titleLarge)
                 Text("${plan.target.enabledModIds.size} selected · ${plan.preview.steps.size} folder changes")
+                Text("Access: ${plan.provider ?: "Unavailable"}")
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     item {
                         Text("Added required: ${plan.included.sorted().joinToString().ifBlank { "none" }}")
@@ -390,10 +389,10 @@ private fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () ->
                         Text("${if (step.enable) "Enable" else "Disable"} ${step.name}\n${step.fromFolder} → ${step.toFolder}")
                     }
                 }
-                if (!undo) TextButton(onClick = onCopy) { Text("Save proposed IDs as new profile") }
+                if (!undo && onCopy != null) TextButton(onClick = onCopy) { Text("Save proposed IDs as new profile") }
                 if (!plan.canSwitch) Text("Resolve blockers before switching.", color = MaterialTheme.colorScheme.error)
                 Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
-                Button(enabled = plan.canSwitch && stopped && plan.preview.steps.isNotEmpty(), onClick = { onApply(stopped) },
+                Button(enabled = plan.canSwitch && stopped && plan.filesystemWitness != null && plan.preview.steps.isNotEmpty(), onClick = { onApply(stopped) },
                     modifier = Modifier.fillMaxWidth().testTag("cbmod14.confirm-switch")) { Text(if (undo) "Undo reviewed switch" else "Apply reviewed switch") }
                 TextButton(onClick = onClose) { Text("Cancel") }
             }

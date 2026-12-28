@@ -14,10 +14,13 @@ class M9BatchContracts(unittest.TestCase):
   self.assertIn('entries.map { it.targetName } == currentReview.changes.map { it.folder }',s)
  def test_crash_recovery_precedes_all_mod_mutations(self):
   s=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
-  for name in ('restoreSnapshot','prepareArchivePlan','listInstalledMods','applyProfileSafely',
+  for name in ('restoreSnapshot','prepareArchivePlan','listInstalledMods',
                'enableMod','disableMod','removeMod'):
    seg=s.split('fun '+name+'(',1)[1].split('\n    }',1)[0]
    self.assertIn('recoverArchiveBatch()',seg,name)
+  for name in ('commitLoadout','previewSnapshotRestore','previewProfileConfig'):
+   seg=s.split('fun '+name+'(',1)[1].split('\n    }',1)[0]
+   self.assertIn('recoverBeforeOrganization()',seg,name)
   for name in ('previewFromZip(zipFile: File,', 'installFromZip(zipFile: File, approvedReviewKey'):
    seg=s.split(name,1)[1].split('\n    }',1)[0]
    self.assertIn('prepareArchivePlan(',seg,name)

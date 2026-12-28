@@ -58,7 +58,8 @@ class M5SafeOperationsTest(unittest.TestCase):
         self.assertIn('cbreview.install',dialog)
         self.assertIn('Discard archive',dialog)
         self.assertIn('Retained mod snapshots',ui)
-        self.assertIn('Restore mod snapshot?',ui)
+        self.assertIn('ReviewedModSnapshotDialog(',ui)
+        self.assertIn('Review snapshot restore',read('app/src/main/java/com/sdvsync/ui/screens/ReviewedModSnapshotDialog.kt'))
     def test_operations_and_journal_are_app_private(self):
         safety=read('app/src/main/java/com/sdvsync/mods/ModSafety.kt')
         self.assertIn('mod-operation.properties',safety)

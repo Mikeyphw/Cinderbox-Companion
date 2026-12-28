@@ -13,7 +13,8 @@ import java.util.UUID
 
 /** A validated extracted mod folder, destined for exactly one validated Mods-relative folder. */
 internal data class BatchModEntry(val targetName: String, val sourceFolder: File,
-                                  val mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE)
+                                  val mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+                                  val exactSourceHash: String? = null)
 
 /** A physical plan contains only validated relative names and byte witnesses. */
 internal data class BatchStep(val name: String, val hadOriginal: Boolean, val oldHash: String,
@@ -35,6 +36,8 @@ internal interface BatchPhysicalBackend {
     fun destinationFingerprint(names: List<String>): String
     fun prepare(id: String, entries: List<BatchModEntry>, snapshot: (BatchSnapshotSource) -> Unit,
                 expectedExistingDigest: String?): BatchPhysicalPlan
+    /** Export only the approved complete tree, then invoke the private snapshot consumer. */
+    fun exportSnapshot(name: String, expectedDigest: String, consume: (BatchSnapshotSource) -> Unit)
     fun prepareRemoval(id: String, name: String, snapshot: (BatchSnapshotSource) -> Unit,
                        expectedExistingDigest: String): BatchPhysicalPlan
     fun commit(plan: BatchPhysicalPlan, afterStep: (Int) -> Unit)
@@ -276,14 +279,19 @@ internal class DirectBatchPhysicalBackend(private val modsDir: File, private val
                 cleanTree(incoming)
                 if (had) {
                     val config = File(existing, "config.json")
-                    if (config.isFile) {
+                    if (entry.exactSourceHash == null && config.isFile) {
                         require(!Files.isSymbolicLink(config.toPath())) { "Unsafe mod config file" }
                         config.copyTo(File(incoming, "config.json"), overwrite = true)
                     }
                     snapshot(BatchSnapshotSource(entry.targetName, existing, originalHash)) // Retain verified bytes before mutation.
                     check(treeHash(existing) == originalHash) { "Existing mod changed during snapshot" }
                 }
-                BatchStep(entry.targetName, had, originalHash, treeHash(incoming))
+                val stagedHash = treeHash(incoming)
+                entry.exactSourceHash?.let {
+                    check(entry.mode == ModReplacementMode.CLEAN_REPLACE && validBatchHash(it) &&
+                        treeHash(entry.sourceFolder) == it && stagedHash == it) { "Reviewed restore bytes changed" }
+                }
+                BatchStep(entry.targetName, had, originalHash, stagedHash)
             }
             if (expectedExistingDigest != null) check(
                 destinationFingerprint(entries.map { it.targetName }) == expectedExistingDigest
@@ -297,6 +305,17 @@ internal class DirectBatchPhysicalBackend(private val modsDir: File, private val
                 runCatching { cleanTree(workspace); workspace.deleteRecursively() }
             throw failure
         }
+    }
+
+    override fun exportSnapshot(name: String, expectedDigest: String, consume: (BatchSnapshotSource) -> Unit) {
+        val identity = rootIdentity()
+        val target = safeName(name)
+        require(File(target, "manifest.json").isFile)
+        check(destinationFingerprint(listOf(name)) == expectedDigest) { "Mod changed since review" }
+        val hash = treeHash(target)
+        consume(BatchSnapshotSource(name, target, hash))
+        check(rootIdentity() == identity && treeHash(target) == hash &&
+            destinationFingerprint(listOf(name)) == expectedDigest) { "Mod changed while exporting" }
     }
 
     override fun prepareRemoval(id: String, name: String, snapshot: (BatchSnapshotSource) -> Unit,
@@ -436,7 +455,12 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
                               afterStep: (Int) -> Unit = {},
                               expectedStorageBinding: String? = null): Int {
         return execute(entries.map { it.targetName }, false, expectedStorageBinding, afterStep) {
-            backend.prepare(it, entries, snapshot, expectedExistingDigest)
+            backend.prepare(it, entries, snapshot, expectedExistingDigest).also { plan ->
+                check(plan.steps.size == entries.size)
+                entries.zip(plan.steps).forEach { (entry, step) ->
+                    entry.exactSourceHash?.let { hash -> check(step.newHash == hash) { "Prepared restore differs from review" } }
+                }
+            }
         }
     }
 

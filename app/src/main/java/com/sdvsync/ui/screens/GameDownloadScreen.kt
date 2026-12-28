@@ -72,6 +72,7 @@ private fun formatDate(epochSeconds: Long): String {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
+                       onFixAccess: () -> Unit = onOpenInstallationHealth,
                        viewModel: GameDownloadViewModel = koinViewModel()) {
     val state by viewModel.state.collectAsState()
     val wizardState by viewModel.wizardState.collectAsState()
@@ -245,6 +246,10 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         style = MaterialTheme.typography.bodySmall)
                     Text("SMAPI: ${R43DDestinationPresentation.installedLabel(state.primarySmapiStatus)}",
                         style = MaterialTheme.typography.bodySmall)
+                    com.sdvsync.ui.components.LocalFolderAccessPanel(
+                        destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.GAME_FILES,
+                        onFixAccess = onFixAccess,
+                        onRetryDirect = { viewModel.refreshSelectedDirectoryHealth(); viewModel.refreshProtectedUpdateStatus() })
                     Text("Installation discovery is read-only and does not verify a Steam version.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
