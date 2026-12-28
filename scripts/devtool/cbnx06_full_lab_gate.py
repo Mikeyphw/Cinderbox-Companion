@@ -134,6 +134,8 @@ def check(base: Path = ROOT) -> None:
        'ModFileManager.kt':['CinderboxLabBoundary.requireModsRoot(modsDir)', 'privilegedOrganizationAllowed(): Boolean = !BuildConfig.CBNX_LAB'],
        'PrivilegedLocalRead.kt':['require(!BuildConfig.CBNX_LAB)', 'CinderboxPaths.DESKTOP_DIR'],
        'PrivilegedModFolderWorker.kt':['require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))', 'PrivilegedLocalRead.target("MODS", "")'],
+       'PrivilegedGameDeploymentWorker.kt':['require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))', 'PrivilegedLocalRead.target("GAME_FILES", "")'],
+       'PrivilegedGameDeploymentBackend.kt':['PrivilegedFolderBackend.candidates(context)', 'check(id in candidates(context))'],
        'PrivilegedFolderBackend.kt':['if (BuildConfig.CBNX_LAB) return emptyList()', 'check(id in candidates(context))'],
        'NexusPairingBridge.kt':['val ACTIVE_PORT: Int get() = if (BuildConfig.CBNX_LAB) 38472 else PORT',
                                 'headers["host"] != "127.0.0.1:$ACTIVE_PORT"'],

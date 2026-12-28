@@ -23,9 +23,21 @@ data class GameDownloadCheckpoint(
     val steamBuildId: Long = 0L,
     val stagingDirectory: String? = null,
     val depotManifestFingerprint: String? = null,
-    val updateMode: Boolean = false
+    val updateMode: Boolean = false,
+    val deploymentProvider: String? = null,
+    val deploymentRootKey: String? = null,
+    val deploymentDigest: String? = null
 ) {
     fun matches(directory: File, branch: String, os: String, verify: Boolean): Boolean {
+        if (deploymentProvider != null) {
+            if (directory.path != CinderboxPaths.GAME_FILES_DIR || this.directory != directory.path ||
+                this.branch != branch || this.os != os || this.verify != verify) return false
+            val stage = stagingDirectory?.let(::File) ?: return false
+            val marker = File(stage, ".cinderbox-download.session")
+            return runCatching { stage.isDirectory && PlatformStoragePaths.inspect(stage).safe &&
+                marker.isFile && !Files.isSymbolicLink(marker.toPath()) &&
+                marker.length() == token.length.toLong() && marker.readText() == token }.getOrDefault(false)
+        }
         val safe = GameDownloadRecovery.safeDestination(directory)
         if (this.directory != safe.path || this.branch != branch ||
             this.os != os || this.verify != verify) return false
@@ -59,7 +71,7 @@ class GameDownloadRecovery(private val privateRoot: File) {
 
     @Synchronized fun pending(): GameDownloadCheckpoint? {
         if (!journal.exists()) return null
-        check(journal.isFile && journal.length() in 1..8192) { "Invalid interrupted download journal" }
+        check(journal.isFile && !Files.isSymbolicLink(journal.toPath()) && journal.length() in 1..16384) { "Invalid interrupted download journal" }
         val props = Properties().apply { journal.inputStream().use { load(it) } }
         check(props.getProperty("schema") == VERSION && props.getProperty("app") == APP_ID) {
             "Unrecognized game download journal; refusing to continue"
@@ -77,7 +89,14 @@ class GameDownloadRecovery(private val privateRoot: File) {
         check(branch.length in 1..128 && os in setOf("windows", "linux", "macos")) {
             "Invalid interrupted download options"
         }
-        val safe = safeDestination(File(directory))
+        val provider = props.getProperty("deployment_provider")
+        val parentKey = props.getProperty("deployment_root_key")
+        val deploymentDigest = props.getProperty("deployment_digest")
+        require(if (provider == null) parentKey == null && deploymentDigest == null else
+            provider in setOf("ROOT", "SHIZUKU") && directory == CinderboxPaths.GAME_FILES_DIR &&
+            !parentKey.isNullOrBlank() && parentKey.length <= 4096 && verify &&
+            (deploymentDigest == null || deploymentDigest.matches(Regex("[0-9a-f]{64}"))))
+        val safe = if (provider == null) safeDestination(File(directory)) else File(directory)
         check(safe.path == directory) { "Download path changed since checkpoint" }
         val rawBuild = props.getProperty("steam_build_id")
         val buildId = rawBuild?.toLongOrNull() ?: if (rawBuild == null) 0L else error("Invalid branch build identity")
@@ -85,7 +104,8 @@ class GameDownloadRecovery(private val privateRoot: File) {
         val stagePath = props.getProperty("staging_directory")
         if (stagePath != null) {
             val stage = safeDestination(File(stagePath))
-            check(stage.path == stagePath && stage.parentFile == safe.parentFile &&
+            val expectedParent = if (provider == null) safe.parentFile else safeDestination(privateRoot)
+            check(stage.path == stagePath && stage.parentFile == expectedParent &&
                 stage.name == ".${safe.name}.cinderbox-m24-stage-$token") {
                 "Invalid M24 staging directory identity"
             }
@@ -102,7 +122,9 @@ class GameDownloadRecovery(private val privateRoot: File) {
         check(manifestHash == null || manifestHash.matches(Regex("[0-9a-f]{64}"))) {
             "Corrupt PICS depot manifest fingerprint in journal"
         }
-        return GameDownloadCheckpoint(directory, branch, os, verify, token, buildId, stagePath, manifestHash, updateMode)
+        require(provider == null || (!updateMode && stagePath != null))
+        return GameDownloadCheckpoint(directory, branch, os, verify, token, buildId, stagePath, manifestHash, updateMode,
+            provider, parentKey, deploymentDigest)
     }
 
     /** Only call this for a NEW, already preflighted empty installation directory. */
@@ -130,17 +152,30 @@ class GameDownloadRecovery(private val privateRoot: File) {
         beginOwned(directory, branch, os, verify, true, updateMode = true)
     }
 
+    @Synchronized internal fun beginPrivileged(directory: File, branch: String, os: String, verify: Boolean,
+                                               provider: String, parentKey: String) {
+        require(directory.path == CinderboxPaths.GAME_FILES_DIR && verify &&
+            provider in setOf("ROOT", "SHIZUKU") && parentKey.length in 1..4096)
+        check(!File(privateRoot, "r43b-update-swap.properties").exists()) { "Resolve protected update first" }
+        beginOwned(directory, branch, os, verify, true, provider = provider, parentKey = parentKey)
+    }
+
     private fun beginOwned(directory: File, branch: String, os: String, verify: Boolean,
-                           staged: Boolean, updateMode: Boolean = false) {
+                           staged: Boolean, updateMode: Boolean = false,
+                           provider: String? = null, parentKey: String? = null) {
         check(!updateMode || staged) { "Update requires sibling staging" }
         check(pending() == null) { "Resolve the previous download before starting another" }
-        val safe = safeDestination(directory)
+        val safe = if (provider == null) safeDestination(directory) else directory
         require(branch.length in 1..128 && os in setOf("windows", "linux", "macos")) {
             "Unsupported Steam download selection"
         }
         check(privateRoot.isDirectory || privateRoot.mkdirs()) { "App-private download storage inaccessible" }
         val token = UUID.randomUUID().toString()
-        val stage = if (staged) {
+        val stage = if (provider != null) {
+            File(safeDestination(privateRoot), ".GameFiles.cinderbox-m24-stage-$token").also {
+                check(it.mkdir()) { "Cannot create private GameFiles stage" }
+            }
+        } else if (staged) {
             if (updateMode) {
                 check(safe.isDirectory && safe.parentFile?.isDirectory == true &&
                     R43BUpdateAdmission.inspect(privateRoot).eligible) {
@@ -172,6 +207,10 @@ class GameDownloadRecovery(private val privateRoot: File) {
             setProperty("token", token)
             if (staged) setProperty("staging_directory", stage.path)
             if (updateMode) setProperty("update_mode", "true")
+            if (provider != null) {
+                setProperty("deployment_provider", provider)
+                setProperty("deployment_root_key", requireNotNull(parentKey))
+            }
         }
         val temp = File(privateRoot, "m6-game-download-${System.nanoTime()}.tmp")
         try {
@@ -280,13 +319,13 @@ class GameDownloadRecovery(private val privateRoot: File) {
     @Synchronized fun requireActiveStage(destination: File): File {
         val current = pending() ?: error("M24 staged checkpoint missing")
         check(current.stagingDirectory != null && current.steamBuildId > 0L &&
-            current.directory == safeDestination(destination).path &&
+            current.directory == (if (current.deploymentProvider == null) safeDestination(destination).path else destination.path) &&
             current.matches(destination, current.branch, current.os, current.verify)) {
             "Staging identity or ownership changed"
         }
         val stage = safeDestination(File(current.stagingDirectory))
-        check(stage.isDirectory && (if (current.updateMode) destination.isDirectory
-            else !destination.exists())) {
+        check(stage.isDirectory && (if (current.deploymentProvider != null) true
+            else if (current.updateMode) destination.isDirectory else !destination.exists())) {
             "Staged transfer already promoted or destination changed; do not redownload"
         }
         return stage
@@ -294,7 +333,7 @@ class GameDownloadRecovery(private val privateRoot: File) {
 
     @Synchronized fun isPromotedStage(destination: File): Boolean {
         val current = pending() ?: return false
-        if (current.updateMode || current.stagingDirectory == null || current.steamBuildId <= 0L ||
+        if (current.deploymentProvider != null || current.updateMode || current.stagingDirectory == null || current.steamBuildId <= 0L ||
             current.directory != safeDestination(destination).path) return false
         val stage = safeDestination(File(current.stagingDirectory))
         return !stage.exists() && destination.isDirectory &&
@@ -308,6 +347,7 @@ class GameDownloadRecovery(private val privateRoot: File) {
      */
     @Synchronized fun promoteStaged(destination: File) {
         val current = pending() ?: error("M24 staging journal missing")
+        check(current.deploymentProvider == null) { "Privileged deployment must use its pinned backend" }
         val safe = safeDestination(destination)
         val stage = requireActiveStage(safe)
         check(current.matches(safe, current.branch, current.os, current.verify)) {
@@ -326,6 +366,32 @@ class GameDownloadRecovery(private val privateRoot: File) {
         check(isPromotedStage(safe)) { "Promotion ownership could not be reconciled" }
     }
 
+    /** Bind the exact full tree before any privileged mutation. Retain on ambiguous transport. */
+    @Synchronized internal fun bindDeploymentDigest(digest: String) {
+        val current = pending() ?: error("No deployment journal")
+        require(current.deploymentProvider != null && current.steamBuildId > 0 &&
+            current.depotManifestFingerprint != null && digest.matches(Regex("[0-9a-f]{64}")))
+        check(current.deploymentDigest == null || current.deploymentDigest == digest) { "Verified stage changed" }
+        if (current.deploymentDigest == digest) return
+        val props = Properties().apply { journal.inputStream().use { load(it) } }
+        props.setProperty("deployment_digest", digest)
+        val temp = File(privateRoot, "game-deploy-${UUID.randomUUID()}.tmp")
+        try {
+            java.io.FileOutputStream(temp).use { out -> props.store(out, "Pinned verified game deployment"); out.fd.sync() }
+            Files.move(temp.toPath(), journal.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally { temp.delete() }
+    }
+
+    /** Called only after the pinned backend verified the published exact digest and the ledger was stored. */
+    @Synchronized internal fun completedPrivileged(token: String, digest: String) {
+        val current = pending() ?: error("No deployment journal")
+        require(current.deploymentProvider != null && current.token == token && current.deploymentDigest == digest)
+        val source = requireActiveStage(File(current.directory))
+        check(journal.delete()) { "Could not finalize game deployment checkpoint" }
+        // Private source only; never delete the privileged stage or live game.
+        source.deleteRecursively()
+    }
+
     /** Old or corrupt checkpoints cannot be used for a current authenticated download. */
     @Synchronized fun requireSteamBuildId(buildId: Long) {
         require(buildId > 0L) { "Steam build identity unavailable" }
@@ -339,6 +405,7 @@ class GameDownloadRecovery(private val privateRoot: File) {
     @Synchronized fun completed() {
         val current = pending()
         if (current != null) {
+            check(current.deploymentProvider == null) { "Use privileged deployment completion" }
             val marker = File(current.directory, ".cinderbox-download.session")
             check(!current.updateMode) {
                 "M24 completion cannot finalize an occupied-target update; use R43 recovery"
@@ -405,12 +472,13 @@ class GameDownloadRecovery(private val privateRoot: File) {
     @Synchronized fun discard() {
         val current = pending()
         if (current != null) {
+            check(current.deploymentDigest == null) { "Verified privileged deployment requires recovery before discard" }
             check(!current.updateMode ||
                 !File(privateRoot, "r43b-update-swap.properties").exists()) {
                 "Prepared update swap cannot be discarded before recovery review"
             }
-            val path = current.stagingDirectory?.let { File(it) }
-                ?.takeIf { it.exists() } ?: File(current.directory)
+            val path = if (current.deploymentProvider != null) File(checkNotNull(current.stagingDirectory))
+                else current.stagingDirectory?.let { File(it) }?.takeIf { it.exists() } ?: File(current.directory)
             val marker = File(path, ".cinderbox-download.session")
             if (marker.isFile && !Files.isSymbolicLink(marker.toPath()) &&
                 runCatching { marker.readText() == current.token }.getOrDefault(false)) marker.delete()

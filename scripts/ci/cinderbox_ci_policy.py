@@ -41,7 +41,7 @@ GROUP_TESTS = {
               'test_nex_r1_gate.py', 'test_nex_r4_gate.py'],
     'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py'],
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py', 'test_cbfinal05_archive_backend.py', 'test_cbfinal05_privileged_transport.py', 'test_cbfinal05_removal.py', 'test_cbfinal067_profiles_recovery.py', 'test_cbfinal08_profile_workspace.py'],
-    'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py'],
+    'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py', 'test_cbfinal07_game_deployment.py'],
 }
 SENSITIVE_PATHS = ('.github/workflows/', 'scripts/ci/', 'scripts/devtool/ci_workflow_contract.py',
                    'scripts/devtool/test_a10_lane_consolidation.py')
@@ -94,7 +94,7 @@ def classify(paths: list[str]) -> dict:
                           'app/src/main/java/com/sdvsync/installation/', 'app/src/test/java/com/sdvsync/installation/',
                           'app/src/main/java/com/sdvsync/cinderbox/')) or 'm25_' in low or 'cbwork' in low or 'cbfinal05' in low or 'cbfinal067' in low or 'privilegedarchive' in low or 'archivewire' in low or 'rootmodarchive' in low):
             groups.add('mods')
-        if p.startswith(('app/src/main/java/com/sdvsync/local/', 'app/src/main/java/com/sdvsync/download/')) or p.startswith(('app/src/main/java/com/sdvsync/saves/', 'app/src/main/java/com/sdvsync/steam/')) or 'r43' in low:
+        if p.startswith(('app/src/main/java/com/sdvsync/local/', 'app/src/main/java/com/sdvsync/download/')) or p.startswith(('app/src/main/java/com/sdvsync/saves/', 'app/src/main/java/com/sdvsync/steam/')) or 'r43' in low or 'gamedeployment' in low or 'cbfinal07_game_deployment' in low:
             groups.add('storage')
         # The shared-depot gate also witnesses the adapter, package observation,
         # setup UI and its own negative fixtures. Route these before full CI.

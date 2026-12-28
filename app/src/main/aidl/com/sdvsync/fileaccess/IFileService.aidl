@@ -20,4 +20,5 @@ interface IFileService {
     byte[] transactModFolders(in byte[] request) = 12;
     void transactModArchive(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 13;
     void transactModFoldersStream(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 14;
+    void transactGameDeployment(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 15;
 }

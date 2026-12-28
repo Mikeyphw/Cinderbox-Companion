@@ -47,7 +47,7 @@ class M4Contracts(unittest.TestCase):
         # owned resume exception: new downloads are checked by the manager,
         # while the service must reject any call without a matching checkpoint.
         manager = read('app/src/main/java/com/sdvsync/download/GameDownloadManager.kt')
-        start = manager.split('    fun startDownload(', 1)[1].split('    fun cancelDownload()', 1)[0]
+        start = manager.split('fun startDownload(', 1)[1].split('    fun cancelDownload()', 1)[0]
         assert 'StoragePreflight.requireWritable(directory)' in start
         assert 'InstallationScanner.game(directory).health' in start
         for health in ('INCOMPLETE', 'INACCESSIBLE', 'DETECTED', 'STRUCTURALLY_VALID'):

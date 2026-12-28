@@ -80,7 +80,7 @@ internal object ArchiveWire {
             }
         }
     }
-    fun readTree(input: DataInputStream, root: File, budget: Budget) {
+    fun readTree(input: DataInputStream, root: File, budget: Budget, durable: Boolean = false) {
         check(root.mkdir()) { "Archive transfer destination occupied" }
         val count = input.readInt().also { require(it in 0..MAX_ENTRIES) }
         val seen = mutableSetOf<String>()
@@ -93,7 +93,11 @@ internal object ArchiveWire {
             require(name.substringBeforeLast('/', "") in directories) { "Missing or case-mismatched parent" }
             require(file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()) &&
                 Files.isDirectory(file.parentFile!!.toPath(), NOFOLLOW_LINKS))
-            if (dir) { check(file.mkdir()); directories.add(name) } else Files.newOutputStream(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use {
+            if (dir) { check(file.mkdir()); directories.add(name) }
+            else if (durable) java.nio.channels.FileChannel.open(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { channel ->
+                copyExact(input, java.nio.channels.Channels.newOutputStream(channel), size)
+                channel.force(true)
+            } else Files.newOutputStream(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use {
                 copyExact(input, it, size)
             }
         }

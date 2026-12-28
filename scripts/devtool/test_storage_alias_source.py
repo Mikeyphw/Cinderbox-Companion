@@ -28,7 +28,8 @@ class StorageAliasSource(unittest.TestCase):
         recover=load(P+'download/GameDownloadRecovery.kt')
         first=load(P+'local/M23CinderboxFirstPolicy.kt')
         self.assertIn('safe.path == directory',recover)
-        self.assertIn('stage.parentFile == safe.parentFile',recover)
+        self.assertIn('val expectedParent = if (provider == null) safe.parentFile else safeDestination(privateRoot)',recover)
+        self.assertIn('stage.parentFile == expectedParent',recover)
         self.assertIn('PROTECTED_CINDERBOX_TREE',first)
         self.assertIn('primary.toPath().startsWith(target.toPath())',first)
     def test_hosted_source_ci_sees_updated_download_paths(self):

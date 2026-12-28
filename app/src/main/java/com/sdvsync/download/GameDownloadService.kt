@@ -1,6 +1,8 @@
 package com.sdvsync.download
 
 import android.app.ActivityManager
+import com.sdvsync.fileaccess.GameDeploymentPhysical
+import com.sdvsync.fileaccess.PrivilegedGameDeploymentBackend
 import com.sdvsync.cinderbox.CinderboxInstallationAdapter
 import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.M23CinderboxFirstPolicy
@@ -191,8 +193,20 @@ class GameDownloadService : Service() {
             val debugAlternative = DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(this) &&
                 !CinderboxDownloadDestination.isExactDestination(installRoot.path)
             val scope = M23CinderboxFirstPolicy.assess(installRoot, CinderboxInstallationAdapter.location(InstallationLocation.ROOT))
-            val ownedUpdate = recovery.pending()?.takeIf { it.updateMode }
-            if (ownedUpdate != null) {
+            val pending = recovery.pending()
+            val ownedUpdate = pending?.takeIf { it.updateMode }
+            val privileged = pending?.deploymentProvider?.let {
+                val owned = checkNotNull(pending)
+                check(!debugAlternative && CinderboxDownloadDestination.isExactDestination(installRoot.path))
+                PrivilegedGameDeploymentBackend(this, it).also { backend ->
+                    val probe = backend.probe()
+                    check(probe.parentKey == owned.deploymentRootKey &&
+                        (probe.absent || owned.deploymentDigest != null)) { "Reviewed GameFiles destination changed" }
+                }
+            }
+            if (privileged != null) {
+                check(pending?.updateMode == false)
+            } else if (ownedUpdate != null) {
                 check(R43BLiveUpdatePolicy.LIVE_UPDATES_ENABLED &&
                     R43BLiveUpdatePolicy.DEVICE_ACCEPTED && !debugAlternative &&
                     CinderboxDownloadDestination.isExactDestination(installRoot.path)) {
@@ -216,7 +230,7 @@ class GameDownloadService : Service() {
                 CinderboxDownloadDestination.requireWritableForInstall(installRoot, promoted)
                 }
             }
-            StoragePreflight.requireWritable(installRoot)
+            if (privileged == null) StoragePreflight.requireWritable(installRoot)
             // Only the manager's checkpoint, matching target, Steam options and
             // ownership marker authorize resuming this exact download.
             recovery.requireMatching(installRoot, branch, os, verify)
@@ -231,6 +245,15 @@ class GameDownloadService : Service() {
                 return
             }
             val stageRoot = recovery.requireActiveStage(installRoot)
+            if (privileged != null && recovery.pending()?.deploymentDigest != null) {
+                // Lost response or interrupted finalization: reverify owned private
+                // bytes against fresh PICS before reconciling the same provider.
+                M24DepotManifestCrosscheck.verify(stageRoot, checkNotNull(sessionDepotManifestIds))
+                recheckBranch()
+                recovery.requireDepotManifestFingerprint(manifestFingerprint)
+                publishPrivileged(installRoot, stageRoot, recovery, privileged)
+                return
+            }
             GameDownloadManager._progress.value = DownloadProgress(state = DownloadState.PREPARING)
             updateNotification(getString(R.string.download_preparing))
 
@@ -598,10 +621,40 @@ class GameDownloadService : Service() {
                 verifiedFiles = installed.files, totalFilesToVerify = installed.files,
                 verificationPassed = true,
                 integrityScope = "PICS_BOUND_DEPOT_SHA1_UNSIGNED")
+        } else if (checkpoint?.deploymentProvider != null) {
+            publishPrivileged(File(installDir), root, GameDownloadRecovery(filesDir),
+                PrivilegedGameDeploymentBackend(this, checkpoint.deploymentProvider))
         } else {
             GameDownloadRecovery(filesDir).promoteStaged(File(installDir))
             verifyPromotedFiles(File(installDir), depotIds, completedDepots)
         }
+        updateNotification(getString(R.string.download_complete))
+    }
+
+    private fun publishPrivileged(destination: File, stage: File, recovery: GameDownloadRecovery,
+                                  backend: PrivilegedGameDeploymentBackend) {
+        val checkpoint = checkNotNull(recovery.pending())
+        require(checkpoint.deploymentProvider == backend.id && !checkpoint.updateMode &&
+            CinderboxDownloadDestination.isExactDestination(destination.path))
+        verifyingStage("Verifying provider-bound GameFiles deployment")
+        val digest = GameDeploymentPhysical.digest(stage)
+        recovery.bindDeploymentDigest(digest)
+        backend.publish(checkNotNull(checkpoint.deploymentRootKey), checkpoint.token, digest, stage)
+        // The worker checked the entire published tree against the same digest.
+        // Record the ledger from the byte-identical private source, under the
+        // fixed installed destination identity, not the private stage path.
+        check(GameDeploymentPhysical.digest(stage) == digest)
+        val report = GameFileIntegrity(filesDir).verifyAndRecord(stage,
+            recordedDestination = destination)
+        check(report.passed && GameDeploymentPhysical.digest(stage) == digest)
+        // Recheck live publication before clearing the recovery journal. This
+        // is read-only; a disappeared/edited destination must never be republished here.
+        backend.verifyPublished(checkNotNull(checkpoint.deploymentRootKey), checkpoint.token, digest)
+        recovery.completedPrivileged(checkpoint.token, digest)
+        GameDownloadManager._progress.value = DownloadProgress(
+            state = DownloadState.COMPLETED, overallPercent = 1f,
+            verifiedFiles = report.files, totalFilesToVerify = report.files,
+            verificationPassed = true, integrityScope = "PICS_BOUND_DEPOT_SHA1_UNSIGNED")
         updateNotification(getString(R.string.download_complete))
     }
 

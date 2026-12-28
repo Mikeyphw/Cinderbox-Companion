@@ -181,8 +181,13 @@ fun ApprovedModsScreen(
         if (workspaceTab == null)
             item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
         item {
-            if (pane == ModsPane.INSTALLED) Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.testTag("cbmod11.local.title").semantics { heading() })
+            if (pane == ModsPane.INSTALLED) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f).testTag("cbmod11.local.title").semantics { heading() })
+                TextButton(onClick = onOpenDiscover, modifier = Modifier.testTag("cinderbox.mods.section.discover")) {
+                    Text("Discover", modifier = Modifier.testTag("cinderbox.mods.discover"))
+                }
+            }
             else Text(pane.label, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.semantics { heading() })
         }
@@ -219,8 +224,6 @@ fun ApprovedModsScreen(
                                 DropdownMenuItem(text = { Text(if (state.selectionMode) "Exit selection" else "Select mods") },
                                     onClick = { actionMenu = false; viewModel.setSelectionMode(!state.selectionMode) }, enabled = !inventoryBusy,
                                     modifier = Modifier.testTag("cbwork04.library.selection"))
-                                DropdownMenuItem(text = { Text("Discover", modifier = Modifier.testTag("cinderbox.mods.discover")) }, onClick = { actionMenu = false; onOpenDiscover() },
-                                    modifier = Modifier.testTag("cinderbox.mods.section.discover"))
                                 DropdownMenuItem(text = { Text("Advanced tools") }, onClick = { actionMenu = false; onOpenAdvancedMods() },
                                     modifier = Modifier.testTag("cinderbox.mods.advanced"))
                             }

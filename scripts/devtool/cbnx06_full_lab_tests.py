@@ -23,6 +23,8 @@ EXPECTED_FILES = [
     'app/src/main/java/com/sdvsync/fileaccess/PrivilegedLocalRead.kt',
     'app/src/main/java/com/sdvsync/fileaccess/PrivilegedModFolderWorker.kt',
     'app/src/main/java/com/sdvsync/fileaccess/PrivilegedFolderBackend.kt',
+    'app/src/main/java/com/sdvsync/fileaccess/PrivilegedGameDeploymentWorker.kt',
+    'app/src/main/java/com/sdvsync/fileaccess/PrivilegedGameDeploymentBackend.kt',
     'app/src/main/java/com/sdvsync/di/AppModule.kt',
     'app/src/main/java/com/sdvsync/saves/SaveFileManager.kt',
     'app/src/main/java/com/sdvsync/download/GameDownloadManager.kt',
@@ -53,6 +55,11 @@ class NegativeSources(unittest.TestCase):
 
     def test_privileged_worker_lab_guard(self):
         self.refuses('app/src/main/java/com/sdvsync/fileaccess/PrivilegedModFolderWorker.kt',
+                     'require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))',
+                     'require(android.os.Process.myUid() in setOf(0, 2000))','LAB_GUARD_MISSING')
+
+    def test_game_deployment_worker_lab_guard(self):
+        self.refuses('app/src/main/java/com/sdvsync/fileaccess/PrivilegedGameDeploymentWorker.kt',
                      'require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))',
                      'require(android.os.Process.myUid() in setOf(0, 2000))','LAB_GUARD_MISSING')
 

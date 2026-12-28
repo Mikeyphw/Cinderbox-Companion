@@ -33,6 +33,7 @@ import com.sdvsync.steam.SteamClientManager
 import com.sdvsync.steam.SteamContentService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -411,7 +412,18 @@ class GameDownloadViewModel(
         _state.value = _state.value.copy(verifyAfterDownload = true)
     }
 
+    private var startDownloadJob: Job? = null
+
     fun startDownload() {
+        if (startDownloadJob?.isActive == true) return
+        startDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            try { startDownloadChecked() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { _state.update { it.copy(error = failure.message ?: "Storage is unavailable") } }
+        }
+    }
+
+    private fun startDownloadChecked() {
         // A cached branch must never authorize a download after Steam disconnects.
         if (!steamClientManager.isLoggedIn) {
             _state.update {
@@ -453,7 +465,9 @@ class GameDownloadViewModel(
             return
         }
         val debugAlternative = isDebugAlternative(current.installDirectory)
-        if (!debugAlternative) {
+        val privilegedCandidate = !debugAlternative &&
+            downloadManager.canTryPrivilegedDeployment(File(current.installDirectory))
+        if (!debugAlternative && !privilegedCandidate) {
             val assessment = CinderboxDownloadDestination.inspect(File(current.installDirectory))
             val ownedPromotion = resume &&
                 downloadManager.isPublishedRecovery(File(current.installDirectory))
@@ -479,11 +493,11 @@ class GameDownloadViewModel(
         }
         // Only after rejecting protected/unsafe destinations may an explicitly
         // requested download test actual filesystem writability.
-        val storage = StoragePreflight.check(File(current.installDirectory))
-        if (!storage.writable || selectedHealth.health == InstallHealth.INACCESSIBLE ||
+        val storage = if (privilegedCandidate) null else StoragePreflight.check(File(current.installDirectory))
+        if (storage != null && (!storage.writable || selectedHealth.health == InstallHealth.INACCESSIBLE ||
             (!resume && (selectedHealth.health == InstallHealth.INCOMPLETE ||
                 selectedHealth.health == InstallHealth.STRUCTURALLY_VALID ||
-                selectedHealth.health == InstallHealth.DETECTED))) {
+                selectedHealth.health == InstallHealth.DETECTED)))) {
             _state.value = current.copy(error = if (!storage.writable) storage.details else
                 "Existing game files detected (${selectedHealth.health}). Only a matching interrupted session may resume them.")
             return
@@ -660,7 +674,8 @@ class GameDownloadViewModel(
 
     fun onDownloadButtonClicked() {
         // Already completed setup before — skip wizard
-        if (fileAccessDetector.isSetupCompleted()) {
+        if (fileAccessDetector.isSetupCompleted() ||
+            downloadManager.canTryPrivilegedDeployment(File(_state.value.installDirectory))) {
             startDownload()
             return
         }

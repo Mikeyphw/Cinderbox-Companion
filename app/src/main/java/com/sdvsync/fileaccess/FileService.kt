@@ -96,6 +96,16 @@ class FileService : IFileService.Stub() {
         } catch (_: Exception) { throw RemoteException("Archive transaction refused or unresolved") }
     }
 
+    override fun transactGameDeployment(request: android.os.ParcelFileDescriptor, response: android.os.ParcelFileDescriptor) {
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(request).use { input ->
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(response).use { output ->
+                    PrivilegedGameDeploymentWorker.execute(input, output)
+                }
+            }
+        } catch (_: Exception) { throw RemoteException("Game deployment refused or unresolved") }
+    }
+
     override fun destroy() = exitProcess(0)
 
     override fun fileExists(path: String): Boolean = try {
