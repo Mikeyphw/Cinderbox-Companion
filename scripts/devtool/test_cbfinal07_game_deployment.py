@@ -11,7 +11,7 @@ class GameDeploymentContracts(unittest.TestCase):
         self.assertEqual(1, ui.count('testTag("cinderbox.mods.section.discover")'))
         self.assertLess(ui.index('testTag("cinderbox.mods.section.discover")'),
                         ui.index('if (state.error == null && !state.isLoading)'))
-        self.assertIn('TextButton(onClick = onOpenDiscover', ui)
+        self.assertIn('IconButton(onClick = onOpenDiscover', ui)
 
     def test_fixed_root_provider_pinning_and_lab_deny(self):
         worker = read("fileaccess/PrivilegedGameDeploymentWorker.kt")

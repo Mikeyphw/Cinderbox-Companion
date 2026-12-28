@@ -141,6 +141,7 @@ data class ModManagerState(
     val searchFields: Set<LocalSearchField> = setOf(LocalSearchField.NAME),
     val updatableOnly: Boolean = false,
     val displayedMods: List<InstalledMod> = emptyList(),
+    val projectionPending: Boolean = false,
     val groupMode: ModGroupMode = ModGroupMode.ALL,
     val selectionMode: Boolean = false,
     val selectedModIds: Set<String> = emptySet(),
@@ -218,6 +219,7 @@ class ModManagerViewModel(
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val projectionGeneration = java.util.concurrent.atomic.AtomicLong()
     private val _state = MutableStateFlow(ModManagerState(autoEnableNewMods = ProfileInstallPreference.autoEnable(context)))
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
@@ -465,7 +467,7 @@ class ModManagerViewModel(
                     fun current(updates: Map<String, ModUpdateInfo>) = updates.filterValues { update ->
                         mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) && mod.manifest.version == update.installedVersion }
                     }
-                    if (generation != inventoryGeneration.get()) it else it.copy(installedMods = mods, updates = current(it.updates), rawUpdates = current(it.rawUpdates),
+                    if (generation != inventoryGeneration.get()) it else it.copy(projectionPending = true, installedMods = mods, updates = current(it.updates), rawUpdates = current(it.rawUpdates),
                         ignoredUpdates = current(it.ignoredUpdates), selectedModIds = emptySet(), bulkPreview = null,
                         selectionMode = false, isLoading = false, compatibilityIssues = ModCompatibility.audit(mods))
                 }
@@ -482,7 +484,7 @@ class ModManagerViewModel(
                     val ignored = dataStore.ignoredUpdateVersions()
                     _state.update {
                         if (generation != inventoryGeneration.get() || it.installedMods != mods || it.isCheckingUpdates) it else it.copy(
-                            rawUpdates = rawUpdates, updates = ModUpdatePolicy.actionable(rawUpdates, ignored),
+                            projectionPending = true, rawUpdates = rawUpdates, updates = ModUpdatePolicy.actionable(rawUpdates, ignored),
                             updateObservations = observations, lastUpdateCheckMs = lastSuccess,
                             ignoredUpdates = ModUpdatePolicy.ignored(rawUpdates, ignored), updateError = null)
                     }
@@ -499,7 +501,7 @@ class ModManagerViewModel(
                 _state.update {
                     if (generation == inventoryGeneration.get()) it.copy(isLoading = false,
                         error = e.message ?: "Failed to load mods", installedMods = emptyList(),
-                        displayedMods = emptyList(), updates = emptyMap(), rawUpdates = emptyMap(),
+                        displayedMods = emptyList(), projectionPending = false, updates = emptyMap(), rawUpdates = emptyMap(),
                         ignoredUpdates = emptyMap(), compatibilityIssues = emptyList(),
                         selectedModIds = emptySet(), selectionMode = false, bulkPreview = null) else it
                 }
@@ -537,7 +539,7 @@ class ModManagerViewModel(
                     rawUpdates = current,
                     updateObservations = result.observations,
                     lastUpdateCheckMs = result.checkedAtMs,
-                    updates = ModUpdatePolicy.actionable(current, ignored),
+                    projectionPending = true, updates = ModUpdatePolicy.actionable(current, ignored),
                     ignoredUpdates = ModUpdatePolicy.ignored(current, ignored),
                     updateError = null, isCheckingUpdates = false) }
                 updateDisplayedMods()
@@ -568,23 +570,12 @@ class ModManagerViewModel(
                 dataStore.setIgnoredUpdateVersion(id, if (ignore) raw.latestVersion else null)
                 val ignored = dataStore.ignoredUpdateVersions()
                 _state.update { it.copy(
-                    updates = ModUpdatePolicy.actionable(it.rawUpdates, ignored),
+                    projectionPending = true, updates = ModUpdatePolicy.actionable(it.rawUpdates, ignored),
                     ignoredUpdates = ModUpdatePolicy.ignored(it.rawUpdates, ignored)) }
                 updateDisplayedMods()
             } catch (e: Exception) {
                 _state.update { it.copy(updateError = "Update preference not changed") }
             }
-        }
-    }
-
-    fun toggleMod(folderName: String, enable: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                check(if (enable) fileManager.enableMod(folderName) else fileManager.disableMod(folderName)) {
-                    "Destination already exists"
-                }
-                loadInstalledMods()
-            }.onFailure { e -> _state.update { it.copy(importMessage = "Cannot change mod: ${e.message}") } }
         }
     }
 
@@ -850,7 +841,7 @@ class ModManagerViewModel(
                 mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) &&
                     mod.manifest.version == update.installedVersion }
             }
-            state.copy(installedMods = mods, updates = current(state.updates),
+            state.copy(projectionPending = true, installedMods = mods, updates = current(state.updates),
                 rawUpdates = current(state.rawUpdates), ignoredUpdates = current(state.ignoredUpdates),
                 selectedModIds = emptySet(), bulkPreview = null, selectionMode = false,
                 compatibilityIssues = ModCompatibility.audit(mods))
@@ -1065,33 +1056,33 @@ class ModManagerViewModel(
     }
 
     fun setFilter(filter: ModFilter) {
-        _state.update { it.copy(filter = filter, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(filter = filter, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
     fun setSortOrder(order: ModSortOrder) {
-        _state.update { it.copy(sortOrder = order, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(sortOrder = order, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
     fun setSearchFields(fields: Set<LocalSearchField>) {
-        _state.update { it.copy(searchFields = fields, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(searchFields = fields, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
     fun setUpdatableOnly(enabled: Boolean) {
-        _state.update { it.copy(updatableOnly = enabled, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(updatableOnly = enabled, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
     fun setSearchQuery(query: String) {
-        _state.update { it.copy(searchQuery = query, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(searchQuery = query, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
     // M25-03 R1: explicit, visible metadata-only selection. No file changes.
     fun setGroupMode(mode: ModGroupMode) {
-        _state.update { it.copy(groupMode = mode, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(groupMode = mode, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         updateDisplayedMods()
     }
 
@@ -1105,7 +1096,7 @@ class ModManagerViewModel(
 
     fun selectVisibleMods() {
         _state.update { old ->
-            if (!old.selectionMode || old.displayedMods.size > ModSelectionPolicy.MAX_SELECTION) old
+            if (old.projectionPending || !old.selectionMode || old.displayedMods.size > ModSelectionPolicy.MAX_SELECTION) old
             else old.copy(selectedModIds = old.displayedMods.map {
                 ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), bulkPreview = null)
         }
@@ -1114,7 +1105,7 @@ class ModManagerViewModel(
     fun toggleSelectedMod(uniqueId: String) {
         _state.update { old ->
             val id = ModSelectionPolicy.normalized(uniqueId)
-            if (!old.selectionMode || old.displayedMods.none {
+            if (old.projectionPending || !old.selectionMode || old.displayedMods.none {
                     ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }) return@update old
             val next = old.selectedModIds.toMutableSet()
             if (!next.remove(id)) next.add(id)
@@ -1124,7 +1115,7 @@ class ModManagerViewModel(
     }
 
     fun previewSelectedMods(enable: Boolean) {
-        val selected = _state.value.takeIf { it.selectionMode && !it.isPreparingBulkPreview }
+        val selected = _state.value.takeIf { it.selectionMode && !it.projectionPending && !it.isPreparingBulkPreview }
             ?.selectedModIds?.takeIf { it.isNotEmpty() } ?: return
         _state.update { it.copy(isPreparingBulkPreview = true, bulkPreview = null,
             gameStatusForBulk = null) }
@@ -1667,27 +1658,38 @@ class ModManagerViewModel(
         _state.update { it.copy(profileMessage = null) }
     }
 
+    private fun projectionInputs(state: ModManagerState) = listOf(
+        state.installedMods, state.updates, state.compatibilityIssues, state.filter,
+        state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.error
+    )
+
+    @Synchronized
     private fun updateDisplayedMods() {
-        _state.update { state ->
+        val generation = projectionGeneration.incrementAndGet()
+        _state.update { it.copy(projectionPending = true) }
+        val state = _state.value
+        viewModelScope.launch(Dispatchers.Default) {
+            if (generation != projectionGeneration.get()) return@launch
+
             var mods = state.installedMods
 
+            val attention = state.updates.keys.map(ModSelectionPolicy::normalized).toSet()
             // Filter
             mods = when (state.filter) {
                 ModFilter.ALL -> mods
                 ModFilter.ENABLED -> mods.filter { it.enabled }
                 ModFilter.DISABLED -> mods.filter { !it.enabled }
-                ModFilter.HAS_UPDATE -> mods.filter { mod -> state.updates.keys.any { it.equals(mod.manifest.uniqueID, true) } }
+                ModFilter.HAS_UPDATE -> mods.filter { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) in attention }
                 ModFilter.HAS_CONFIG -> mods.filter { it.hasConfig == true }
             }
 
             // Independent column selection and update filter, matching Stardrop's OR search.
-            if (state.updatableOnly) mods = mods.filter { mod -> state.updates.keys.any { it.equals(mod.manifest.uniqueID, true) } }
-            mods = mods.filter { LocalModSearch.matches(it, state.searchQuery, state.searchFields, state.installedMods) }
+            if (state.updatableOnly) mods = mods.filter { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) in attention }
+            val search = LocalModSearch.Index(state.installedMods, state.searchQuery, state.searchFields)
+            mods = mods.filter(search::matches)
 
             // M25-03 R1 group/filter remains read-only and deterministic.
-            val attention = state.updates.keys.map(ModSelectionPolicy::normalized).toSet()
-            val issues = state.compatibilityIssues.map {
-                ModSelectionPolicy.normalized(it.mod) }.toSet()
+            val issues = state.compatibilityIssues.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet()
             mods = mods.filter { ModSelectionPolicy.matches(it, state.groupMode, attention, issues) }
 
             // Sort
@@ -1703,7 +1705,8 @@ class ModManagerViewModel(
                     .thenBy { it.folderName })
                 ModSortOrder.STATUS -> mods.sortedWith(
                     compareByDescending<InstalledMod> { it.enabled }
-                        .thenBy { it.manifest.name.lowercase() }
+                        .thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
+                        .thenBy { it.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }.thenBy { it.folderName }
                 )
             }
 
@@ -1715,9 +1718,14 @@ class ModManagerViewModel(
                     .thenBy { it.folderName })
             }
             val visibleIds = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
-            val remainingSelected = state.selectedModIds.intersect(visibleIds)
-            state.copy(displayedMods = mods, selectedModIds = remainingSelected,
-                bulkPreview = if (remainingSelected != state.selectedModIds) null else state.bulkPreview)
+            _state.update { current ->
+                if (generation != projectionGeneration.get() || projectionInputs(current) != projectionInputs(state)) current
+                else {
+                    val remainingSelected = current.selectedModIds.intersect(visibleIds)
+                    current.copy(displayedMods = mods, projectionPending = false, selectedModIds = remainingSelected,
+                        bulkPreview = if (remainingSelected != current.selectedModIds) null else current.bulkPreview)
+                }
+            }
         }
     }
 }

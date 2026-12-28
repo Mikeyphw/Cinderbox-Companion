@@ -29,24 +29,32 @@ enum class LocalSearchField(val title: String) {
 
 object LocalModSearch {
     private fun normalize(text: String) = text.replace(" ", "").lowercase(Locale.ROOT)
-    fun matches(mod: InstalledMod, query: String, fields: Set<LocalSearchField>, all: List<InstalledMod>): Boolean {
-        val q = normalize(query)
-        if (q.isBlank() || fields.isEmpty()) return true
-        val manifest = mod.manifest
-        val group = mod.folderName.substringBeforeLast('/', "")
-        return fields.any { field ->
-            val values = when (field) {
-                LocalSearchField.AUTHOR -> listOf(manifest.author)
-                LocalSearchField.NAME -> listOf(manifest.name)
-                LocalSearchField.GROUP -> listOf(group, mod.folderName, manifest.contentPackFor?.uniqueID.orEmpty())
-                LocalSearchField.TOP_GROUP -> listOf(group.substringBefore('/'), manifest.contentPackFor?.uniqueID.orEmpty())
-                LocalSearchField.REQUIREMENTS -> {
-                    val dependencies = manifest.dependencies.map { it.uniqueID } + listOfNotNull(manifest.contentPackFor?.uniqueID)
-                    dependencies + all.filter { candidate -> dependencies.any { it.equals(candidate.manifest.uniqueID, true) } }
-                        .map { it.manifest.name }
+
+    /** One inventory index per projection; requirement-name lookup never scans all mods per row. */
+    class Index(all: List<InstalledMod>, query: String, private val fields: Set<LocalSearchField>) {
+        private val q = normalize(query)
+        private val namesById = if (q.isNotBlank() && LocalSearchField.REQUIREMENTS in fields)
+            all.groupBy { it.manifest.uniqueID.lowercase(Locale.ROOT) }
+                .mapValues { (_, mods) -> mods.map { normalize(it.manifest.name) } }
+        else emptyMap()
+
+        fun matches(mod: InstalledMod): Boolean {
+            if (q.isBlank() || fields.isEmpty()) return true
+            val manifest = mod.manifest
+            val group = mod.folderName.substringBeforeLast('/', "")
+            return fields.any { field ->
+                when (field) {
+                    LocalSearchField.AUTHOR -> q in normalize(manifest.author)
+                    LocalSearchField.NAME -> q in normalize(manifest.name)
+                    LocalSearchField.GROUP -> listOf(group, mod.folderName, manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
+                    LocalSearchField.TOP_GROUP -> listOf(group.substringBefore('/'), manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
+                    LocalSearchField.REQUIREMENTS -> (manifest.dependencies.map { it.uniqueID } + listOfNotNull(manifest.contentPackFor?.uniqueID))
+                        .any { id -> q in normalize(id) || namesById[id.lowercase(Locale.ROOT)].orEmpty().any { q in it } }
                 }
             }
-            values.any { q in normalize(it) }
         }
     }
+
+    fun matches(mod: InstalledMod, query: String, fields: Set<LocalSearchField>, all: List<InstalledMod>): Boolean =
+        Index(all, query, fields).matches(mod)
 }

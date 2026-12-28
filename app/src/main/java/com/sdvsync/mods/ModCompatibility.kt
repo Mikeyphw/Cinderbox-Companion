@@ -6,7 +6,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Offline SMAPI-manifest dependency audit. No network or mutation. */
-data class ModCompatibilityIssue(val mod: String, val message: String, val blocking: Boolean)
+data class ModCompatibilityIssue(val mod: String, val message: String, val blocking: Boolean, val uniqueId: String? = null)
 
 data class ModProfileStep(val uniqueId: String, val name: String, val fromFolder: String,
                           val toFolder: String, val enable: Boolean)
@@ -65,7 +65,7 @@ object ModCompatibility {
         val issues = mutableListOf<ModCompatibilityIssue>()
         for ((key, copies) in installed) {
             if (copies.size > 1) issues += ModCompatibilityIssue(copies.first().manifest.name,
-                "Duplicate SMAPI UniqueID: $key", true)
+                "Duplicate SMAPI UniqueID: $key", true, key)
         }
         for (mod in mods) {
             val manifest = mod.manifest
@@ -79,21 +79,21 @@ object ModCompatibility {
                 val provider = installed[id(requiredId)]?.singleOrNull()
                 when {
                     provider == null -> issues += ModCompatibilityIssue(manifest.name,
-                        "Missing or duplicate $role: $requiredId", true)
+                        "Missing or duplicate $role: $requiredId", true, manifest.uniqueID)
                     id(provider.manifest.uniqueID) !in enabled -> issues += ModCompatibilityIssue(manifest.name,
-                        "Disabled $role: $requiredId", true)
+                        "Disabled $role: $requiredId", true, manifest.uniqueID)
                     version != null -> when (atLeast(provider.manifest.version, version)) {
                         false -> issues += ModCompatibilityIssue(manifest.name,
-                            "$role $requiredId requires $version (installed ${provider.manifest.version})", true)
+                            "$role $requiredId requires $version (installed ${provider.manifest.version})", true, manifest.uniqueID)
                         null -> issues += ModCompatibilityIssue(manifest.name,
-                            "Cannot compare $role version: $requiredId (${provider.manifest.version} vs $version)", true)
+                            "Cannot compare $role version: $requiredId (${provider.manifest.version} vs $version)", true, manifest.uniqueID)
                         true -> Unit
                     }
                 }
             }
             if (manifest.minimumApiVersion != null) {
                 issues += ModCompatibilityIssue(manifest.name,
-                    "Requires SMAPI ${manifest.minimumApiVersion}; installed SMAPI version not validated", false)
+                    "Requires SMAPI ${manifest.minimumApiVersion}; installed SMAPI version not validated", false, manifest.uniqueID)
             }
         }
         return issues.distinct()

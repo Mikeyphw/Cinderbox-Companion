@@ -34,4 +34,17 @@ class ProfileWorkspacePolicyTest {
         assertNull(ProfileWorkspacePolicy.nexusId(a.copy(manifest = a.manifest.copy(updateKeys = listOf("Nexus:0", "Nexus:abc")))))
         assertNull(ProfileWorkspacePolicy.nexusId(a.copy(manifest = a.manifest.copy(updateKeys = listOf("Nexus:123", "Nexus:456")))))
     }
+
+    @Test fun requirementsIndexResolvesNamesIdsAndContentPackHostCaseInsensitively() {
+        val host = mod("Author.Host", true).let { it.copy(manifest = it.manifest.copy(name = "Big Framework")) }
+        val dependent = mod("Author.Dependent", true).let { it.copy(manifest = it.manifest.copy(
+            dependencies = listOf(ModDependency("AUTHOR.HOST"), ModDependency("Missing.Optional", isRequired = false)))) }
+        val pack = mod("Author.Pack", false).let { it.copy(manifest = it.manifest.copy(contentPackFor = ContentPackFor("author.host"))) }
+        val all = listOf(host, dependent, pack)
+        val fields = setOf(LocalSearchField.REQUIREMENTS)
+        assertEquals(listOf(dependent, pack), all.filter(LocalModSearch.Index(all, "big framework", fields)::matches))
+        assertEquals(listOf(dependent), all.filter(LocalModSearch.Index(all, "missing.optional", fields)::matches))
+        assertEquals(all, all.filter(LocalModSearch.Index(all, "", fields)::matches))
+        assertEquals(all, all.filter(LocalModSearch.Index(all, "nonexistent", emptySet())::matches))
+    }
 }

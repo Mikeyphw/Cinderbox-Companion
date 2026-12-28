@@ -53,7 +53,10 @@ class SteamBranchScreenContract(unittest.TestCase):
     def test_steam_logged_in_state_is_observed_and_download_is_fail_closed(self):
         self.assertIn('steamClientManager.connectionState.collect', self.vm)
         self.assertIn('steamLoggedIn = connection == ConnectionState.LOGGED_IN', self.vm)
-        self.assertIn('if (!steamClientManager.isLoggedIn) {', self.vm.split('fun startDownload()', 1)[1][:450])
+        entry, checked = self.vm.split('fun startDownload()', 1)[1].split('private fun startDownloadChecked()', 1)
+        self.assertIn('startDownloadChecked()', entry)
+        self.assertIn('if (!steamClientManager.isLoggedIn) {', checked[:450])
+        self.assertLess(checked.index('if (!steamClientManager.isLoggedIn) {'), checked.index('downloadManager.startDownload('))
         self.assertIn('enabled = state.branches.isNotEmpty() && state.steamLoggedIn && !state.isLoadingBranches', self.ui)
 
     def test_reconnect_job_does_not_overlap(self):

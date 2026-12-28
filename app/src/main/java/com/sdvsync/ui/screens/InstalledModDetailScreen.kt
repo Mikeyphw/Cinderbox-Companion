@@ -1,391 +1,169 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.sdvsync.R
-import com.sdvsync.ui.components.ArrowLeftData
+import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModUpdateInsight
-import com.sdvsync.ui.components.PixelDivider
-import com.sdvsync.ui.components.PixelIcon
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.StardewButton
-import com.sdvsync.ui.components.StardewButtonVariant
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewDialog
-import com.sdvsync.ui.components.StardewOutlinedButton
-import com.sdvsync.ui.components.StardewTopAppBar
+import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.ui.formatBytes
+import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.InstalledModDetailViewModel
+import com.sdvsync.ui.viewmodels.ModManagerViewModel
+import org.koin.androidx.compose.koinViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
-fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () -> Unit) {
+fun InstalledModDetailScreen(
+    viewModel: InstalledModDetailViewModel,
+    onBack: () -> Unit,
+    onOpenNexusMod: (String) -> Unit,
+    profileModel: ModManagerViewModel = koinViewModel()
+) {
     val state by viewModel.state.collectAsState()
+    val profileState by profileModel.state.collectAsState()
+    var request by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
+    var profileBusy by remember { mutableStateOf(false) }
+    var technical by rememberSaveable { mutableStateOf(false) }
+    var changelog by rememberSaveable { mutableStateOf(false) }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
-
-    LaunchedEffect(state.removed) {
-        if (state.removed) onBack()
-    }
-
+    val uriHandler = LocalUriHandler.current
+    LaunchedEffect(state.removed) { if (state.removed) onBack() }
     val mod = state.mod
 
-    Scaffold(
-        topBar = {
-            StardewTopAppBar(
-                title = mod?.manifest?.name ?: stringResource(R.string.mods_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
+    Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)
+        .testTag("cbfinal08.detail")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, enabled = !profileBusy && !state.removalBusy) {
+                Icon(Icons.Outlined.ArrowBack, "Back", tint = Dark.Ink)
+            }
+            Text("Installed mod", color = Dark.Muted, style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f))
+            IconButton(onClick = viewModel::refresh, enabled = !state.isLoading && !profileBusy && !state.removalBusy) {
+                Icon(Icons.Outlined.Refresh, "Refresh installed mod", tint = Dark.Ink)
+            }
         }
-    ) { padding ->
+        // Exactly the same preview/apply dialog and provider-bound profile transaction as the library.
+        LocalProfileControls(profileModel, onAdvanced = {}, request = request,
+            onRequestConsumed = { request = null }, onBusyChanged = { profileBusy = it },
+            showSelector = false, onApplied = viewModel::refresh)
+        if (state.isLoading || profileBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (mod == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                if (state.isLoading) {
-                    CircularProgressIndicator()
-                } else {
-                    Text(state.loadError ?: "Mod not found")
-                }
+            if (!state.isLoading) {
+                Text(state.loadError ?: "Mod not found", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = viewModel::refresh) { Text("Retry") }
             }
-            return@Scaffold
+            return@Column
         }
+        val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
+            !profileState.profileRecoveryPending && !state.removalBusy && !state.showRemoveDialog
+        val nexusId = ProfileWorkspacePolicy.nexusId(mod)
+            ?: state.metadata?.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp)
-        ) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             state.loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            // Info card
-            SectionHeader(stringResource(R.string.mods_info))
-            Spacer(Modifier.height(8.dp))
-            StardewCard {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        mod.manifest.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        stringResource(R.string.mods_author, mod.manifest.author),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
+                    Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
+                        color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text(profileState.activeProfileName ?: "Default", color = Dark.Muted,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = mod.enabled, enabled = canAct,
+                    onCheckedChange = { request = ProfileMembershipRequest(setOf(ModSelectionPolicy.normalized(mod.manifest.uniqueID)), it) },
+                    modifier = Modifier.testTag("cbfinal08.detail.toggle").semantics {
+                        contentDescription = "Enable ${mod.manifest.name} in active profile"
+                    })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                nexusId?.let { id -> IconButton(onClick = { onOpenNexusMod(id) }) {
+                    Icon(Icons.Outlined.OpenInNew, "Open Nexus listing", tint = Dark.Ink)
+                } }
+                IconButton(onClick = viewModel::checkForUpdate, enabled = canAct && !state.isCheckingUpdate) {
+                    Icon(Icons.Outlined.SystemUpdate, "Check for updates", tint = Dark.Ink)
+                }
+                IconButton(onClick = viewModel::showBackupDialog, enabled = canAct) {
+                    Icon(Icons.Outlined.Inventory2, "Back up mod", tint = Dark.Ink)
+                }
+                IconButton(onClick = viewModel::showRemoveDialog, enabled = canAct) {
+                    Icon(Icons.Outlined.DeleteOutline, "Remove mod", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            state.backupMessage?.let { Text(it, color = Dark.Ink) }
+            if (mod.manifest.description.isNotBlank()) Text(mod.manifest.description, color = Dark.Ink,
+                style = MaterialTheme.typography.bodyMedium)
+            if (mod.hasConfig == true) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Settings, null, tint = Dark.Muted, modifier = Modifier.size(18.dp))
+                Text("Configuration file present", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            }
 
-                    if (mod.manifest.description.isNotBlank()) {
-                        Text(
-                            mod.manifest.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-
-                    Text(
-                        stringResource(R.string.mods_version, mod.manifest.version),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        stringResource(R.string.mods_unique_id, mod.manifest.uniqueID),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        stringResource(R.string.mods_folder_size, formatBytes(mod.fileSize)),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (mod.installedAt > 0) {
-                        Text(
-                            stringResource(R.string.mods_installed_on, dateFormat.format(Date(mod.installedAt))),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+            if (state.compatibilityIssues.isNotEmpty()) {
+                DetailHeading("Compatibility")
+                state.compatibilityIssues.forEach { issue ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(if (issue.blocking) Icons.Outlined.Warning else Icons.Outlined.Info, null,
+                            tint = if (issue.blocking) Dark.Danger else Dark.Warn, modifier = Modifier.size(18.dp))
+                        Text(issue.message, color = Dark.Ink, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-
-            // Update card
-            val updateInfo = state.updateInfo
-            if (updateInfo != null) {
-                Spacer(Modifier.height(16.dp))
-                val uriHandler = LocalUriHandler.current
-                StardewCard {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            stringResource(R.string.mods_update_available),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stringResource(
-                                R.string.mods_update_available_version,
-                                updateInfo.installedVersion,
-                                updateInfo.latestVersion
-                            ),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        ModUpdateInsight.safeUpdateUrl(updateInfo.updateUrl)?.let { url ->
-                            Spacer(Modifier.height(8.dp))
-                            StardewButton(
-                                onClick = { uriHandler.openUri(url) },
-                                variant = StardewButtonVariant.Gold
-                            ) {
-                                Text(stringResource(R.string.mods_view_update))
-                            }
-                        }
-
-                        // Changelog section
-                        if (updateInfo.changelogHtml != null) {
-                            Spacer(Modifier.height(12.dp))
-                            PixelDivider()
-                            Spacer(Modifier.height(8.dp))
-
-                            var changelogExpanded by remember { mutableStateOf(false) }
-                            val chevronRotation by animateFloatAsState(
-                                targetValue = if (changelogExpanded) -90f else -180f,
-                                label = "changelogChevron"
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { changelogExpanded = !changelogExpanded },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    stringResource(R.string.changelog_title),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                PixelIcon(
-                                    pixelData = ArrowLeftData,
-                                    palette = listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    size = 16.dp,
-                                    modifier = Modifier.rotate(chevronRotation)
-                                )
-                            }
-
-                            AnimatedVisibility(
-                                visible = changelogExpanded,
-                                enter = expandVertically(),
-                                exit = shrinkVertically()
-                            ) {
-                                val safe = ModUpdateInsight.plainChangelog(updateInfo.changelogHtml)
-                                Text(safe ?: "No readable changelog available",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 8.dp))
-                            }
-                        }
-                    }
+            DetailHeading("Updates")
+            if (state.isCheckingUpdate) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.updateInfo?.let { update ->
+                Text("${update.installedVersion} → ${update.latestVersion}", color = Dark.Forest)
+                ModUpdateInsight.safeUpdateUrl(update.updateUrl)?.let { url ->
+                    TextButton(onClick = { uriHandler.openUri(url) }) { Text("View update") }
+                }
+                if (update.changelogHtml != null) {
+                    DetailDisclosure("Changelog", changelog) { changelog = !changelog }
+                    if (changelog) Text(ModUpdateInsight.plainChangelog(update.changelogHtml)
+                        ?: "No readable changelog available", color = Dark.Muted)
                 }
             }
-
-            state.observation?.let { observation ->
-                Spacer(Modifier.height(8.dp))
-                Text("Update status: " + ModUpdateInsight.label(observation.status),
-                    style = MaterialTheme.typography.bodySmall)
-            }
+            state.observation?.let { Text(ModUpdateInsight.label(it.status), color = Dark.Muted) }
             Text(ModUpdateInsight.freshness(state.lastCheckMs, System.currentTimeMillis()),
-                style = MaterialTheme.typography.bodySmall)
-            state.updateCheckError?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
+                color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            state.updateCheckError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-            // Nexus link
-            val nexusModId = state.metadata?.installedFrom
-                ?.takeIf { it.startsWith("nexus:") }
-                ?.removePrefix("nexus:")
-            if (nexusModId != null) {
-                Spacer(Modifier.height(12.dp))
-                val uriHandler = LocalUriHandler.current
-                StardewOutlinedButton(
-                    onClick = {
-                        uriHandler.openUri("https://www.nexusmods.com/stardewvalley/mods/$nexusModId")
-                    }
-                ) {
-                    Text(stringResource(R.string.mods_view_on_nexus))
+            if (mod.manifest.dependencies.isNotEmpty() || mod.manifest.contentPackFor != null) {
+                DetailHeading("Requirements")
+                mod.manifest.contentPackFor?.let {
+                    DetailFact(it.uniqueID, listOfNotNull("Content pack host", it.minimumVersion?.let { v -> "≥ $v" }).joinToString(" · "))
+                }
+                mod.manifest.dependencies.forEach { dep ->
+                    DetailFact(dep.uniqueID, listOfNotNull(if (dep.isRequired) "Required" else "Optional",
+                        dep.minimumVersion?.let { "≥ $it" }).joinToString(" · "))
                 }
             }
-
-            Spacer(Modifier.height(24.dp))
-            PixelDivider()
-            Spacer(Modifier.height(24.dp))
-
-            // Actions card
-            SectionHeader(stringResource(R.string.mods_actions))
-            Spacer(Modifier.height(8.dp))
-            StardewCard {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (mod.enabled) {
-                                stringResource(
-                                    R.string.mods_enabled
-                                )
-                            } else {
-                                stringResource(R.string.mods_disabled)
-                            },
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Switch(
-                            checked = mod.enabled,
-                            onCheckedChange = { viewModel.toggleMod(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    StardewOutlinedButton(
-                        onClick = { viewModel.checkForUpdate() },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !state.isCheckingUpdate
-                    ) {
-                        if (state.isCheckingUpdate) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.mods_checking_update))
-                        } else {
-                            Text(stringResource(R.string.mods_check_for_update))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = viewModel::showBackupDialog, modifier = Modifier.fillMaxWidth()) { Text("Back up mod") }
-                    state.backupMessage?.let { Text(it) }
-                    StardewButton(
-                        onClick = { viewModel.showRemoveDialog() },
-                        variant = StardewButtonVariant.Danger,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.mods_remove))
-                    }
-                }
-            }
-
-            // Dependencies
-            if (mod.manifest.dependencies.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp))
-                PixelDivider()
-                Spacer(Modifier.height(24.dp))
-
-                SectionHeader(stringResource(R.string.mods_dependencies))
-                Spacer(Modifier.height(8.dp))
-                StardewCard {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        mod.manifest.dependencies.forEach { dep ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    dep.uniqueID,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    if (dep.isRequired) {
-                                        stringResource(R.string.mods_dependency_required)
-                                    } else {
-                                        stringResource(R.string.mods_dependency_optional)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (dep.isRequired) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Technical details
-            Spacer(Modifier.height(24.dp))
-            PixelDivider()
-            Spacer(Modifier.height(24.dp))
-
-            SectionHeader(stringResource(R.string.mods_details))
-            Spacer(Modifier.height(8.dp))
-            StardewCard {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    mod.manifest.entryDll?.let {
-                        Text(
-                            stringResource(R.string.mods_entry_dll, it),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    mod.manifest.contentPackFor?.let {
-                        Text(
-                            stringResource(R.string.mods_content_pack_for, it.uniqueID),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    mod.manifest.minimumApiVersion?.let {
-                        Text(
-                            stringResource(R.string.mods_min_api_version, it),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    if (mod.manifest.updateKeys.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.mods_update_keys, mod.manifest.updateKeys.joinToString()),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Text(
-                        stringResource(R.string.mods_folder_path, mod.folderPath),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+            DetailDisclosure("Technical details", technical) { technical = !technical }
+            if (technical) {
+                DetailFact("Unique ID", mod.manifest.uniqueID)
+                DetailFact("Folder", mod.folderPath)
+                DetailFact("Size", formatBytes(mod.fileSize))
+                if (mod.installedAt > 0) DetailFact("Installed", dateFormat.format(Date(mod.installedAt)))
+                mod.manifest.entryDll?.let { DetailFact("Entry DLL", it) }
+                mod.manifest.minimumApiVersion?.let { DetailFact("Minimum SMAPI", it) }
+                if (mod.manifest.updateKeys.isNotEmpty()) DetailFact("Update keys", mod.manifest.updateKeys.joinToString())
             }
         }
-
         // Remove confirmation dialog
         if (state.showRemoveDialog) {
             val review = state.removalReview
@@ -421,10 +199,25 @@ fun InstalledModDetailScreen(viewModel: InstalledModDetailViewModel, onBack: () 
 }
 
 @Composable
-private fun SectionHeader(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.headlineSmall,
-        color = MaterialTheme.colorScheme.primary
-    )
+private fun DetailHeading(title: String) {
+    Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun DetailFact(label: String, value: String) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(label, color = Dark.Ink, style = MaterialTheme.typography.bodyMedium)
+        Text(value, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun DetailDisclosure(title: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (expanded) "Collapse $title" else "Expand $title", tint = Dark.Muted)
+    }
 }

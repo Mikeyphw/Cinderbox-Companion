@@ -782,7 +782,8 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             val viewModel: InstalledModDetailViewModel = koinViewModel { parametersOf(uniqueId) }
             InstalledModDetailScreen(
                 viewModel = viewModel,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenNexusMod = { modId -> navController.navigate("mod_detail/${Uri.encode(modId)}/nexus") }
             )
         }
 

@@ -4,6 +4,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -160,7 +167,7 @@ fun ApprovedModsScreen(
     }
 
     val localScroll = rememberLazyListState()
-    val inventoryBusy = state.isLoading || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || state.profileRecoveryPending
+    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending
     val installedMods = state.displayedMods
     val groupStart = remember(installedMods, state.groupMode) {
         if (state.groupMode == ModGroupMode.BY_AUTHOR)
@@ -172,20 +179,25 @@ fun ApprovedModsScreen(
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
+    val updateIds = remember(state.updates) { state.updates.keys.map(ModSelectionPolicy::normalized).toSet() }
+    val issueIds = remember(state.compatibilityIssues) { state.compatibilityIssues.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet() }
+    val blockingIds = remember(state.compatibilityIssues) {
+        state.compatibilityIssues.filter { it.blocking }.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet()
+    }
     Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)) {
     LocalProfileControls(viewModel, { initialProfileId = state.activeProfileId; advancedLoadouts = true },
         request = membershipRequest, onRequestConsumed = { membershipRequest = null }, onBusyChanged = { profileBusy = it })
     LazyColumn(state = localScroll, modifier = Modifier.weight(1f).fillMaxWidth().background(Dark.Background)
         .testTag("cinderbox.screen.mods"),
-        contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (workspaceTab == null)
             item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
         item {
             if (pane == ModsPane.INSTALLED) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.weight(1f).testTag("cbmod11.local.title").semantics { heading() })
-                TextButton(onClick = onOpenDiscover, modifier = Modifier.testTag("cinderbox.mods.section.discover")) {
-                    Text("Discover", modifier = Modifier.testTag("cinderbox.mods.discover"))
+                IconButton(onClick = onOpenDiscover, modifier = Modifier.testTag("cinderbox.mods.section.discover")) {
+                    Icon(Icons.Outlined.Explore, "Discover", modifier = Modifier.testTag("cinderbox.mods.discover"))
                 }
             }
             else Text(pane.label, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,
@@ -198,11 +210,11 @@ fun ApprovedModsScreen(
                 if (state.error == null && !state.isLoading) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
-                            enabled = !inventoryBusy, singleLine = true, placeholder = { Text("Search installed mods") },
+                            enabled = !state.isLoading && !profileBusy, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Search installed mods") },
                             modifier = Modifier.weight(1f).testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
-                        TextButton(onClick = { filtersOpen = true }, enabled = !inventoryBusy) { Text("Filters") }
+                        IconButton(onClick = { filtersOpen = true }, enabled = !profileBusy) { Icon(Icons.Outlined.FilterList, "Search, filters and sort", tint = if (state.filter != ModFilter.ALL || state.updatableOnly || state.groupMode != ModGroupMode.ALL) Dark.Forest else Dark.Ink) }
                         Box {
-                            TextButton(onClick = { actionMenu = true }) { Text("Actions") }
+                            IconButton(onClick = { actionMenu = true }) { Icon(Icons.Outlined.MoreVert, "Mod actions") }
                             DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
                                 DropdownMenuItem(text = { Text("Import ZIP") }, onClick = {
                                     actionMenu = false; importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed"))
@@ -245,6 +257,7 @@ fun ApprovedModsScreen(
                             TextButton(onClick = viewModel::clearProfileMessage) { Text("Dismiss") }
                         }
                     }
+                    if (state.projectionPending) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (state.selectionMode) {
@@ -292,6 +305,7 @@ fun ApprovedModsScreen(
                             Text("Manage mods with configured provider")
                         }
                     } }
+                    state.projectionPending && installedMods.isEmpty() -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     installedMods.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
                     else -> {
                         // Every selectable row comes from the same ViewModel projection as Select visible.
@@ -301,29 +315,44 @@ fun ApprovedModsScreen(
                             val groupTitle = ModSelectionPolicy.section(mod, state.groupMode)
                             if (state.groupMode == ModGroupMode.BY_AUTHOR && mod.folderName in groupStart)
                                 Text(groupTitle, color = Dark.Muted, style = MaterialTheme.typography.titleSmall)
-                            Surface(color = Dark.Paper, shape = RoundedCornerShape(12.dp)) {
-                                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (state.selectionMode) Checkbox(checked = id in state.selectedModIds, enabled = !inventoryBusy,
-                                        onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
-                                    Box(Modifier.weight(1f)) {
-                                        ModsEntry(title = mod.manifest.name,
-                                            detail = "${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
-                                            status = if (duplicate) "Duplicate UniqueID — review Health" else if (mod.enabled) "Enabled" else "Disabled",
-                                            onClick = {
-                                                if (state.selectionMode) {
-                                                    if (!inventoryBusy) viewModel.toggleSelectedMod(mod.manifest.uniqueID)
-                                                } else if (duplicate) healthTab = 0
-                                                else onOpenInstalledMod(mod.manifest.uniqueID)
-                                            })
-                                    }
-                                    if (!state.selectionMode) {
-                                        ProfileWorkspacePolicy.nexusId(mod)?.let { nexusId ->
-                                            TextButton(onClick = { onOpenNexusMod(nexusId) }) { Text("Nexus") }
+                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (state.selectionMode) Checkbox(checked = id in state.selectedModIds, enabled = !inventoryBusy && !duplicate,
+                                    onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
+                                Column(Modifier.weight(1f).clickable(enabled = !inventoryBusy, role = Role.Button) {
+                                    if (duplicate) healthTab = 0
+                                    else if (state.selectionMode) viewModel.toggleSelectedMod(mod.manifest.uniqueID)
+                                    else onOpenInstalledMod(mod.manifest.uniqueID)
+                                }.padding(vertical = 6.dp, horizontal = 4.dp)) {
+                                    Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
+                                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (duplicate || id in issueIds) {
+                                            val blocking = duplicate || id in blockingIds
+                                            Icon(if (blocking) Icons.Outlined.Warning else Icons.Outlined.Info,
+                                                if (duplicate) "Duplicate UniqueID; open health" else "Compatibility finding",
+                                                tint = if (blocking) Dark.Danger else Dark.Warn, modifier = Modifier.size(16.dp))
                                         }
-                                        Switch(checked = mod.enabled, enabled = !duplicate && !inventoryBusy,
-                                            onCheckedChange = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
-                                            modifier = Modifier.testTag("cbfinal08.mod.toggle"))
+                                        if (id in updateIds) Icon(Icons.Outlined.SystemUpdate, "Update available", tint = Dark.Forest, modifier = Modifier.size(16.dp))
+                                        if (mod.hasConfig == true) Icon(Icons.Outlined.Settings, "Has configuration", tint = Dark.Muted, modifier = Modifier.size(16.dp))
+                                        if (mod.manifest.dependencies.isNotEmpty() || mod.manifest.contentPackFor != null)
+                                            Icon(Icons.Outlined.Extension, "Has requirements", tint = Dark.Muted, modifier = Modifier.size(16.dp))
                                     }
+                                }
+                                if (!state.selectionMode) {
+                                    ProfileWorkspacePolicy.nexusId(mod)?.let { nexusId ->
+                                        IconButton(onClick = { onOpenNexusMod(nexusId) }, enabled = !inventoryBusy) {
+                                            Icon(Icons.Outlined.OpenInNew, "Open Nexus listing for ${mod.manifest.name}")
+                                        }
+                                    }
+                                    Switch(checked = mod.enabled, enabled = !duplicate && !inventoryBusy,
+                                        onCheckedChange = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                        modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
+                                            contentDescription = "Enable ${mod.manifest.name} in active profile"
+                                        })
                                 }
                             }
                         }
@@ -423,27 +452,24 @@ fun ApprovedModsScreen(
 
 @Composable
 private fun ModsPaneSelector(selected: ModsPane, onSelect: (ModsPane) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Dark.Paper, RoundedCornerShape(14.dp))
-        .padding(4.dp).testTag("cinderbox.mods.sections")) {
+    Row(Modifier.fillMaxWidth().testTag("cinderbox.mods.sections")) {
         ModsPane.entries.forEach { pane ->
             val isSelected = pane == selected
-            Surface(color = if (isSelected) Dark.Mint else Dark.Paper,
-                contentColor = if (isSelected) Dark.Forest else Dark.Muted,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    .testTag("cinderbox.mods.section.${pane.name.lowercase(java.util.Locale.ROOT)}")
-                    .selectable(selected = isSelected, role = Role.Tab) { onSelect(pane) }) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp)
-                    .testTag(when (pane) {
+            Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                .testTag("cinderbox.mods.section.${pane.name.lowercase(java.util.Locale.ROOT)}")
+                .selectable(selected = isSelected, role = Role.Tab) { onSelect(pane) },
+                contentAlignment = Alignment.Center) {
+                Icon(when (pane) {
+                    ModsPane.INSTALLED -> Icons.Outlined.Extension
+                    ModsPane.UPDATES -> Icons.Outlined.SystemUpdate
+                    ModsPane.PROFILES -> Icons.Outlined.Layers
+                }, pane.label, tint = if (isSelected) Dark.Forest else Dark.Muted,
+                    modifier = Modifier.testTag(when (pane) {
                         ModsPane.INSTALLED -> "cinderbox.mods.installed"
                         ModsPane.UPDATES -> "cinderbox.mods.updates"
                         ModsPane.PROFILES -> "cinderbox.mods.profiles"
-                    }), contentAlignment = Alignment.Center) {
-                    Text(pane.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
-                }
+                    }))
             }
         }
     }
 }
-

@@ -29,12 +29,12 @@ object ModSelectionPolicy {
     fun normalized(id: String): String = id.lowercase(Locale.ROOT)
 
     fun matches(mod: InstalledMod, mode: ModGroupMode,
-        updateIds: Set<String>, issueNames: Set<String>): Boolean = when (mode) {
+        updateIds: Set<String>, issueIds: Set<String>): Boolean = when (mode) {
         ModGroupMode.ALL, ModGroupMode.BY_AUTHOR -> true
         ModGroupMode.FRAMEWORK -> mod.manifest.contentPackFor == null
         ModGroupMode.CONTENT_PACK -> mod.manifest.contentPackFor != null
         ModGroupMode.UPDATE_ATTENTION -> normalized(mod.manifest.uniqueID) in updateIds
-        ModGroupMode.COMPATIBILITY -> normalized(mod.manifest.name) in issueNames
+        ModGroupMode.COMPATIBILITY -> normalized(mod.manifest.uniqueID) in issueIds
     }
 
     fun section(mod: InstalledMod, mode: ModGroupMode): String = when (mode) {
