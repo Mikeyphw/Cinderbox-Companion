@@ -68,6 +68,13 @@ fun ModManagerScreen(
         viewModel.refreshSafetyState()
         onPauseOrDispose { viewModel.setLocalInventoryVisible(false) }
     }
+    var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
+    var membershipBusy by remember { mutableStateOf(false) }
+    val membershipBlocked = state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null
+    val duplicateIds = remember(state.installedMods) {
+        state.installedMods.groupingBy { com.sdvsync.mods.ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+            .eachCount().filterValues { it > 1 }.keys
+    }
     val context = LocalContext.current
 
     // File picker for zip import
@@ -180,6 +187,7 @@ fun ModManagerScreen(
             }
         },
         topBar = {
+            Column {
             CinderboxAdvancedModsHeader(
                 onBack = onBack,
                 onBackups = { viewModel.refreshSafetyState(); showSnapshots = true },
@@ -189,6 +197,10 @@ fun ModManagerScreen(
                 onHealth = { showHealth = true },
                 onOrganize = { organizationSelection = emptySet(); showOrganization = true }
             )
+            LocalProfileControls(viewModel, onAdvanced = {}, request = membershipRequest,
+                onRequestConsumed = { membershipRequest = null }, onBusyChanged = { membershipBusy = it }, showSelector = false)
+            if (state.projectionPending) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
         }
     ) { padding ->
         PullToRefreshBox(
@@ -353,7 +365,7 @@ fun ModManagerScreen(
                                 @OptIn(ExperimentalLayoutApi::class)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { viewModel.selectVisibleMods() },
-                                        enabled = state.displayedMods.size <= 512) { Text("Select visible") }
+                                        enabled = !membershipBlocked && state.displayedMods.size <= com.sdvsync.mods.ModSelectionPolicy.MAX_SELECTION) { Text("Select visible") }
                                     TextButton(onClick = { viewModel.clearModSelection() }) {
                                         Text("Clear selection")
                                     }
@@ -535,7 +547,7 @@ fun ModManagerScreen(
                                             verticalAlignment = Alignment.CenterVertically) {
                                             Checkbox(checked = state.selectedModIds.contains(
                                                 mod.manifest.uniqueID.lowercase(java.util.Locale.ROOT)),
-                                                onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
+                                                enabled = !membershipBlocked, onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
                                             Column(Modifier.weight(1f)) {
                                                 Text(mod.manifest.name, style = MaterialTheme.typography.titleSmall)
                                                 Text("${mod.manifest.author} · ${if (mod.enabled) "Enabled" else "Disabled"}",
@@ -547,7 +559,10 @@ fun ModManagerScreen(
                                     ModCard(
                                         mod = mod,
                                         hasUpdate = state.updates.containsKey(mod.manifest.uniqueID),
-                                        onToggle = { enabled -> viewModel.toggleMod(mod.folderName, enabled) },
+                                        toggleEnabled = !membershipBlocked && com.sdvsync.mods.ModSelectionPolicy.normalized(mod.manifest.uniqueID) !in duplicateIds,
+                                        onToggle = { enabled ->
+                                            membershipRequest = ProfileMembershipRequest(setOf(com.sdvsync.mods.ModSelectionPolicy.normalized(mod.manifest.uniqueID)), enabled)
+                                        },
                                         onClick = { onModClick(mod.manifest.uniqueID) }
                                     )
                                 }

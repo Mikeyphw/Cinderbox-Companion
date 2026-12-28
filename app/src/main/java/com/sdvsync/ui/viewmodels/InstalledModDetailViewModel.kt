@@ -3,9 +3,10 @@ package com.sdvsync.ui.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.mods.ModCompatibility
+import com.sdvsync.mods.ModCompatibilityIssue
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.ModUpdateInsight
-import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ModMetadata
@@ -22,6 +23,7 @@ import kotlinx.coroutines.launch
 
 data class InstalledModDetailState(
     val mod: InstalledMod? = null,
+    val compatibilityIssues: List<ModCompatibilityIssue> = emptyList(),
     val isLoading: Boolean = true,
     val showRemoveDialog: Boolean = false,
     val removed: Boolean = false,
@@ -58,13 +60,29 @@ class InstalledModDetailViewModel(
         loadMod()
     }
 
+    fun refresh() { if (!_state.value.isLoading && !_state.value.removalBusy) loadMod() }
+
     private fun loadMod() {
+        _state.update { it.copy(isLoading = true, loadError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val mods = try { fileManager.listInstalledModsForDisplay() } catch (e: Exception) {
+            val mods = try { fileManager.listInstalledModsForDisplay() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
                 _state.update { it.copy(isLoading = false, loadError = e.message ?: "Storage unavailable") }
                 return@launch
             }
-            val mod = mods.find { it.manifest.uniqueID.equals(uniqueId, ignoreCase = true) }
+            val matches = mods.filter { it.manifest.uniqueID.equals(uniqueId, ignoreCase = true) }
+            val mod = matches.singleOrNull()
+            val loadError = when {
+                matches.size > 1 -> "Duplicate UniqueID; inspect mod health before changing folders."
+                mod == null -> "Mod not found"
+                else -> null
+            }
+            val issues = ModCompatibility.audit(mods).filter { it.uniqueId.equals(uniqueId, ignoreCase = true) }
+            // A missing or unreadable cache must not hide a valid local manifest.
+            _state.update { it.copy(mod = mod, loadError = loadError, compatibilityIssues = issues,
+                metadata = null, updateInfo = null, observation = null, lastCheckMs = 0, updateCheckError = null) }
+            try {
             val metadata = dataStore.getModMetadata(uniqueId)
             val updateCache = dataStore.getUpdateCache()
             val updateInfo = updateCache.values.firstOrNull {
@@ -77,19 +95,12 @@ class InstalledModDetailViewModel(
             }
             val lastCheck = dataStore.getLastUpdateCheck()
             _state.update {
-                it.copy(mod = mod, isLoading = false, metadata = metadata,
+                it.copy(mod = mod, isLoading = false, loadError = loadError, metadata = metadata,
                     updateInfo = updateInfo, observation = observation, lastCheckMs = lastCheck)
             }
-        }
-    }
-
-    fun toggleMod(enable: Boolean) {
-        val mod = _state.value.mod ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                check(if (enable) fileManager.enableMod(mod.folderName) else fileManager.disableMod(mod.folderName))
-            }.onSuccess { loadMod() }.onFailure {
-                _state.update { state -> state.copy(loadError = it.message ?: "Cannot change mod") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                _state.update { it.copy(isLoading = false, updateCheckError = "Cached update metadata unavailable") }
             }
         }
     }

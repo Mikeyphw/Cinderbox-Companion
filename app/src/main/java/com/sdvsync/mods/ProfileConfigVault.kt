@@ -130,7 +130,6 @@ internal class ProfileConfigVault(private val privateRoot: File, private val mod
 
     fun captureWith(profile: ModProfile, mods: List<InstalledMod>, read: (InstalledMod) -> ByteArray?): ProfileConfigBackup {
         val ids = AdvancedLoadoutPolicy.ids(profile)
-        require(ids.size <= 512)
         val groups = mods.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
         val items = mutableListOf<Pair<ProfileConfigItem, ByteArray>>()
         var total = 0

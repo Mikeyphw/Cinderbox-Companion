@@ -17,13 +17,14 @@ internal data class ProfileFolderMove(val from: String, val to: String)
  * Ambiguous directory states keep the journal in place and block further mutations.
  */
 internal class ModProfileTransaction(private val privateRoot: File, private val modsDir: File) {
+    private val maxJournalBytes = 16L * 1024 * 1024
     private val journal get() = File(privateRoot, "m8-profile-transaction.properties")
     private fun exists(file: File): Boolean = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
     private fun safe(name: String): File = ModTreePaths.resolve(modsDir, name)
 
     private fun validateNames(moves: List<ProfileFolderMove>) {
-        require(moves.isNotEmpty() && moves.size <= 512) { "Invalid profile transaction length" }
+        require(moves.isNotEmpty() && moves.size <= ModTreePaths.MAX_MOD_FOLDERS) { "Invalid profile transaction length" }
         val sources = moves.map { safe(it.from); it.from }
         val targets = moves.map { safe(it.to); it.to }
         require(sources.size == sources.toSet().size && targets.size == targets.toSet().size &&
@@ -36,12 +37,13 @@ internal class ModProfileTransaction(private val privateRoot: File, private val 
     }
 
     private fun load(): List<ProfileFolderMove>? {
+        if (journal.length() !in 1..maxJournalBytes) return null
         val props = runCatching { Properties().apply { journal.inputStream().use { load(it) } } }
             .getOrNull() ?: return null
         if (props.getProperty("schema") != "1" ||
             props.getProperty("mods_root") != modsDir.canonicalPath) return null
         val count = props.getProperty("count")?.toIntOrNull() ?: return null
-        if (count !in 1..512) return null
+        if (count !in 1..ModTreePaths.MAX_MOD_FOLDERS) return null
         if (props.stringPropertyNames() != (setOf("schema", "mods_root", "count") +
                 (0 until count).flatMap { listOf("from.$it", "to.$it") }).toSet()) return null
         val moves = (0 until count).map { i ->
@@ -77,6 +79,7 @@ internal class ModProfileTransaction(private val privateRoot: File, private val 
                 props.store(stream, "Crash-safe profile rollback; no contents or tokens")
                 stream.fd.sync()
             }
+            check(temp.length() in 1..maxJournalBytes) { "Profile transaction journal exceeds byte limit" }
             check(temp.renameTo(journal)) { "Could not commit mod profile journal" }
         } finally {
             if (exists(temp)) temp.delete()

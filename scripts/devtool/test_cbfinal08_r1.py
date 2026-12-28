@@ -1,0 +1,64 @@
+"""FINAL08-R1 source regressions; native rendering and device transactions need Android CI."""
+from pathlib import Path
+import unittest
+BASE = Path(__file__).resolve().parents[2] / "app/src/main/java/com/sdvsync"
+def read(path): return (BASE / path).read_text()
+
+class CorrectiveLibraryContracts(unittest.TestCase):
+    def test_flat_rows_and_icon_controls(self):
+        ui = read("ui/screens/MyModsScreen.kt")
+        row = ui.split("items(installedMods, key", 1)[1].split("ModsPane.UPDATES ->", 1)[0]
+        for old in ("Surface(", "ModsEntry(", 'Text("Nexus")', '"Enabled" else "Disabled"'):
+            self.assertNotIn(old, row)
+        for required in ("Switch(", "Icons.Outlined.Warning", "Icons.Outlined.SystemUpdate",
+                         "Icons.Outlined.Settings", "Icons.Outlined.Extension",
+                         "ProfileMembershipRequest", "contentDescription"):
+            self.assertIn(required, row)
+        self.assertIn('IconButton(onClick = onOpenDiscover', ui)
+        self.assertIn('Icons.Outlined.FilterList', ui)
+        self.assertIn('Icons.Outlined.MoreVert', ui)
+        self.assertNotIn('Text(pane.label, maxLines', ui)
+
+    def test_details_use_the_same_review_instead_of_direct_folder_toggle(self):
+        for screen in ("MyModsScreen.kt", "InstalledModDetailScreen.kt", "ModManagerScreen.kt"):
+            ui = read("ui/screens/" + screen)
+            self.assertIn("LocalProfileControls(", ui)
+            self.assertIn("ProfileMembershipRequest(", ui)
+            self.assertNotIn("viewModel.toggleMod(", ui)
+        detail = read("ui/screens/InstalledModDetailScreen.kt")
+        self.assertNotIn("StardewCard", detail)
+        self.assertNotIn("PixelDivider", detail)
+        self.assertIn("DetailDisclosure", detail)
+        self.assertIn("ModUpdateInsight.safeUpdateUrl", detail)
+        self.assertIn("viewModel.confirmRemove(stopped)", detail)
+        self.assertIn("viewModel.confirmBackup(stopped)", detail)
+        vm = read("ui/viewmodels/InstalledModDetailViewModel.kt")
+        self.assertIn("matches.singleOrNull()", vm)
+        for vm_path in ("InstalledModDetailViewModel.kt", "ModManagerViewModel.kt"):
+            implementation = read("ui/viewmodels/" + vm_path)
+            self.assertNotIn("fileManager.enableMod(", implementation)
+            self.assertNotIn("fileManager.disableMod(", implementation)
+        controls = read("ui/screens/LocalProfileControls.kt")
+        self.assertIn("model.previewWorkspaceMembership", controls)
+        self.assertIn("model.applyWorkspaceProfile", controls)
+        self.assertIn("busy || review != null", controls)
+        self.assertIn("manage && edit == null && deleting == null", controls)
+
+    def test_indexed_latest_projection_and_selection_guards(self):
+        policy = read("mods/ProfileWorkspacePolicy.kt")
+        self.assertIn("class Index(", policy)
+        self.assertIn("namesById[id.lowercase(Locale.ROOT)]", policy)
+        self.assertNotIn("all.filter { candidate", policy)
+        vm = read("ui/viewmodels/ModManagerViewModel.kt")
+        projection = vm.split("private fun updateDisplayedMods()", 1)[1]
+        self.assertIn("launch(Dispatchers.Default)", projection)
+        self.assertIn("LocalModSearch.Index(", projection)
+        self.assertIn("generation != projectionGeneration.get()", projection)
+        self.assertIn("projectionInputs(current) != projectionInputs(state)", projection)
+        self.assertIn("current.selectedModIds.intersect(visibleIds)", projection)
+        self.assertIn("projectionPending = false", projection)
+        for name in ("selectVisibleMods", "toggleSelectedMod"):
+            body = vm.split("fun " + name, 1)[1].split("\n    fun ", 1)[0]
+            self.assertIn("old.projectionPending", body)
+
+if __name__ == "__main__": unittest.main()

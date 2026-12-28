@@ -65,7 +65,8 @@ internal class PrivilegedArchiveBackend(private val context: Context, override v
             val path = input.readUTF().also { require(it.length <= 2048) }
             val valid = input.readBoolean(); val text = ArchiveWire.readText(input)
             bytes += text.toByteArray(Charsets.UTF_8).size; require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
-            ArchiveWire.ManifestRow(path, valid, text)
+            val config = when (input.readByte().toInt()) { 1 -> true; 0 -> false; -1 -> null; else -> error("Unknown config observation") }
+            ArchiveWire.ManifestRow(path, valid, text, config)
         }
     }
     fun category(category: String): String = request("category", { it.writeUTF(category) }) { input, _ ->

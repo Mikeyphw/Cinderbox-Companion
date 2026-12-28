@@ -41,11 +41,11 @@ def check(root:Path=ROOT)->dict:
     for label in ('My Mods','Discover','Installed','Updates','Profiles',
                   'Browse mod catalog','No installed mods found',
                   'Check update metadata','No actionable updates listed',
-                  'Manage profiles','Manage local mods'):
+                  'Manage profiles','Advanced tools'):
         assert label in view,'UX05_APPROVED_COPY_MISSING:'+label
     # UX09D01: exact visible page title, not an arbitrary occurrence of "Mods".
     assert 'Text("My Mods", color = Dark.Ink' in local, 'UX05_MODS_TITLE_MISSING'
-    assert 'Text("Manage local mods")' in view, 'UX05_MANAGER_ACTION_MISSING'
+    assert 'Text("Advanced tools")' in view, 'UX05_MANAGER_ACTION_MISSING'
     for marker in ('ModManagerViewModel = koinViewModel()',
                    'state.installedMods', 'state.updates', 'state.profiles',
                    'state.isCheckingUpdates', 'state.updateError',
@@ -73,9 +73,9 @@ def check(root:Path=ROOT)->dict:
                       'requestShizukuPermission(', 'Runtime.getRuntime()',
                       'setContent(', 'pm clear', '/storage/emulated/0/'):
         assert forbidden not in view,'UX05_UNSAFE_OPERATION_IN_OVERVIEW:'+forbidden
-    assert 'ReviewedBulkDialog(preview, viewModel' in local and 'viewModel.previewSelectedMods(' in local
+    assert 'ReviewedBulkDialog(preview, viewModel' in local and 'ProfileMembershipRequest(' in local
     assert 'viewModel.confirmPendingReview(state, it)' in local
-    assert 'fun ModManagerScreen(' in old and 'viewModel.toggleMod(' in old
+    assert 'fun ModManagerScreen(' in old and 'ProfileMembershipRequest(' in old and 'LocalProfileControls(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm
     assert 'Triple(WorkspaceTab.LIBRARY, "My Mods", "mods")' in r48

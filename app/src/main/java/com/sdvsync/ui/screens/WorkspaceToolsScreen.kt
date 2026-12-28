@@ -53,11 +53,26 @@ internal fun WorkspacePanelHost(embedded: Boolean, onClose: () -> Unit, content:
 
 @Composable
 internal fun WorkspaceHealthScreen(model: ModManagerViewModel = koinViewModel()) {
-    ModHealthDialog(model, embedded = true, onClose = {})
+    LocalProfilePage(model) { ModHealthDialog(model, embedded = true, onClose = {}) }
 }
 
 @Composable
 internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewModel()) {
+    LocalProfilePage(model) { WorkspaceModBackupsContent(model) }
+}
+
+@Composable
+private fun LocalProfilePage(model: ModManagerViewModel, content: @Composable () -> Unit) {
+    var advanced by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(Dark.Background)) {
+        LocalProfileControls(model, onAdvanced = { advanced = true })
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    }
+    if (advanced) AdvancedLoadoutsDialog(model, onClose = { advanced = false }, onManage = {})
+}
+
+@Composable
+private fun WorkspaceModBackupsContent(model: ModManagerViewModel) {
     val state by model.state.collectAsState()
     var showConfigs by remember { mutableStateOf(false) }
     if (showConfigs) {

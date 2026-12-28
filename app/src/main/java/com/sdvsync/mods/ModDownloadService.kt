@@ -344,6 +344,7 @@ class ModDownloadService : Service() {
                         // Metadata failure must not masquerade as installation failure after
                         // a successful atomic write to the real Mods directory.
                         try {
+                            dataStore.recordInstalledProfileMods(result.mods)
                             if (item.source != "local") {
                                 for (mod in result.mods) {
                                     dataStore.setModMetadata(mod.manifest.uniqueID,

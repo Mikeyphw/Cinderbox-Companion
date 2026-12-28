@@ -1,6 +1,8 @@
 package com.sdvsync.fileaccess
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
+import java.nio.file.Files
 import com.sdvsync.BuildConfig
 import com.sdvsync.mods.*
 import com.sdvsync.mods.models.InstalledMod
@@ -39,12 +41,42 @@ internal class PrivilegedFolderBackend private constructor(
         check(id in candidates(context)) { "Reviewed storage provider is no longer available" }
         val bytes = value.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size in 1..PrivilegedModFolderWorker.MAX_REQUEST)
-        val reply = if (id == "SHIZUKU") {
-            val service = runBlocking { ShizukuFileAccess.localReadService() }
-                ?: error("Shizuku folder service unavailable")
-            service.transactModFolders(bytes)
-        } else rootRequest(bytes)
+        val reply = if (id == "SHIZUKU") shizukuRequest(bytes) else rootRequest(bytes)
         return PrivilegedModFolderWorker.unpack(reply).also { check(it.optBoolean("ok")) }
+    }
+
+    /** Large reviewed sets cross Binder only as app-opened file descriptors. */
+    private fun shizukuRequest(bytes: ByteArray): ByteArray {
+        val service = runBlocking { ShizukuFileAccess.localReadService() }
+            ?: error("Shizuku folder service unavailable")
+        val session = Files.createTempDirectory(context.cacheDir.toPath(), "folder-ipc-").toFile()
+        val request = File(session, "request")
+        val response = File(session, "response")
+        try {
+            DataOutputStream(request.outputStream().buffered()).use { stream ->
+                stream.writeInt(bytes.size); stream.write(bytes)
+            }
+            val task = FutureTask<Unit> {
+                ParcelFileDescriptor.open(request, ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
+                    ParcelFileDescriptor.open(response, ParcelFileDescriptor.MODE_CREATE or
+                        ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY).use { output ->
+                        service.transactModFoldersStream(input, output)
+                    }
+                }
+            }
+            Thread(task, "cinderbox-shizuku-folder").apply { isDaemon = true; start() }
+            try { task.get(300, TimeUnit.SECONDS) } finally { task.cancel(true) }
+            require(response.length() in 5..(4L + PrivilegedModFolderWorker.MAX_RESPONSE))
+            return DataInputStream(response.inputStream().buffered()).use(::readResponse)
+        } finally { session.deleteRecursively() }
+    }
+
+    private fun readResponse(stream: DataInputStream): ByteArray {
+        val length = stream.readInt()
+        require(length in 1..PrivilegedModFolderWorker.MAX_RESPONSE)
+        val bytes = ByteArray(length).also { stream.readFully(it) }
+        require(stream.read() == -1) { "Trailing folder response bytes" }
+        return bytes
     }
 
     private fun rootRequest(bytes: ByteArray): ByteArray {
@@ -59,15 +91,11 @@ internal class PrivilegedFolderBackend private constructor(
             DataOutputStream(process.outputStream).use { stream ->
                 stream.writeInt(bytes.size); stream.write(bytes); stream.flush()
             }
-            DataInputStream(process.inputStream).use { stream ->
-                val length = stream.readInt()
-                require(length in 1..PrivilegedModFolderWorker.MAX_RESPONSE)
-                ByteArray(length).also { stream.readFully(it) }
-            }
+            DataInputStream(process.inputStream).use(::readResponse)
         }
         return try {
             Thread(task, "cinderbox-root-folder").apply { isDaemon = true; start() }
-            val result = task.get(120, TimeUnit.SECONDS)
+            val result = task.get(300, TimeUnit.SECONDS)
             check(process.waitFor(5, TimeUnit.SECONDS) && process.exitValue() == 0)
             result
         } finally {
@@ -113,7 +141,7 @@ internal class PrivilegedFolderBackend private constructor(
         val json = request(JSONObject().put("op", "inventory"))
         val items = json.getJSONArray("mods")
         val categories = json.getJSONArray("categories")
-        require(items.length() <= 4096 && categories.length() <= 4096)
+        require(items.length() <= ModTreePaths.MAX_MOD_FOLDERS && categories.length() <= ModTreePaths.MAX_MOD_FOLDERS)
         val parser = ModManifestParser()
         val mods = (0 until items.length()).map { i ->
             val row = items.getJSONArray(i)

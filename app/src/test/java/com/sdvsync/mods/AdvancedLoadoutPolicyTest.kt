@@ -16,6 +16,25 @@ class AdvancedLoadoutPolicyTest {
         InstalledMod(ModManifest(id, "Fixture", version, id, "", dependencies = deps, contentPackFor = pack),
             if (enabled) id else ".$id", "/mods/$id", enabled)
 
+    @Test fun largeLoadoutClosureAndUndoReceiptRetainAllIds() {
+        val count = 1500
+        val before = (0 until count).map { i -> mod("mod.$i",
+            deps = if (i + 1 == count) emptyList() else listOf(ModDependency("mod.${i + 1}"))) }
+        val full = AdvancedLoadoutPolicy.plan(ModProfile("Full", setOf("mod.0")), before, true, false)
+        assertTrue(full.canSwitch)
+        assertEquals(count, full.target.enabledModIds.size)
+        val empty = AdvancedLoadoutPolicy.plan(ModProfile("Empty", emptySet()), before, false, false)
+        assertTrue(empty.canSwitch)
+        assertEquals(count, empty.preview.steps.size)
+        val root = Files.createTempDirectory("large-profile-receipt").toFile()
+        try {
+            val store = ProfileSwitchStore(root, File(root, "Mods"))
+            val receipt = store.prepare(before, empty)
+            assertEquals(count, receipt.oldIds.size)
+            assertEquals(receipt, store.read())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun closureIncludesDisabledProvidersRecursivelyButNotOptional() {
         val pack = mod("pack", pack = ContentPackFor("framework"))
         val framework = mod("framework", false, deps = listOf(ModDependency("base"), ModDependency("optional", isRequired = false)))

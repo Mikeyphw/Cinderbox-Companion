@@ -26,7 +26,7 @@ class M7ProfileSafetyTest(unittest.TestCase):
   s=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
   self.assertIn('Mod compatibility audit',s)
   dialog=read('app/src/main/java/com/sdvsync/ui/screens/AdvancedLoadoutsDialog.kt')
-  self.assertIn('plan.canSwitch && stopped && plan.filesystemWitness != null',dialog)
+  self.assertIn('plan.canSwitch && stopped && (plan.filesystemWitness != null',dialog)
   self.assertIn('viewModel.applyProfile(profile, reviewed, stopped)',s)
   m=read('app/src/main/java/com/sdvsync/mods/ModCompatibility.kt')
   self.assertIn('manifest.dependencies.filter { it.isRequired }',m)

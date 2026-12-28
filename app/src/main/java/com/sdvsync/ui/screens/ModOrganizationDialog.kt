@@ -109,8 +109,8 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                             Text("${selected.size} selected", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             TextButton(onClick = {
                                 val ids = filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
-                                if ((selected + ids).size <= 512) selected += ids
-                            }, enabled = (selected + filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }).size <= 512) { Text("Select visible") }
+                                if ((selected + ids).size <= ModSelectionPolicy.MAX_SELECTION) selected += ids
+                            }, enabled = (selected + filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }).size <= ModSelectionPolicy.MAX_SELECTION) { Text("Select visible") }
                             TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
                         }
                         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -118,8 +118,8 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                                 val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(checked = id in selected, onCheckedChange = { enabled ->
-                                        if (enabled && selected.size < 512) selected += id else if (!enabled) selected -= id
-                                    }, enabled = !busy && (id in selected || selected.size < 512))
+                                        if (enabled && selected.size < ModSelectionPolicy.MAX_SELECTION) selected += id else if (!enabled) selected -= id
+                                    }, enabled = !busy && (id in selected || selected.size < ModSelectionPolicy.MAX_SELECTION))
                                     Column(Modifier.weight(1f)) {
                                         Text(mod.manifest.name, style = MaterialTheme.typography.titleSmall)
                                         Text("${mod.folderName} · ${if (mod.enabled) "enabled" else "disabled"}", style = MaterialTheme.typography.bodySmall)

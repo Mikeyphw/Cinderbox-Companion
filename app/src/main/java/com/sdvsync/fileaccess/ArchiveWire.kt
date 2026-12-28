@@ -16,8 +16,8 @@ internal object ArchiveWire {
     const val MAX_UPLOAD = 1_073_741_824L
     const val MAX_EXPORT = 4_294_967_296L
     const val MAX_WIRE = MAX_EXPORT + 536_870_912L
-    const val MAX_MANIFESTS = 4096
-    const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+    const val MAX_MANIFESTS = ModTreePaths.MAX_MOD_FOLDERS
+    const val MAX_MANIFEST_BYTES = 32 * 1024 * 1024
     fun validId(id: String) = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
     fun hash(value: String) = value.also { require(Regex("[0-9a-f]{64}").matches(it)) }
     fun path(value: String) = value.also { require(ModTreePaths.valid(it)) }
@@ -30,7 +30,7 @@ internal object ArchiveWire {
         }
     }
     data class Node(val path: String, val directory: Boolean)
-    data class ManifestRow(val path: String, val valid: Boolean, val text: String)
+    data class ManifestRow(val path: String, val valid: Boolean, val text: String, val hasConfig: Boolean? = null)
     data class Target(val exists: Boolean, val nodes: List<Node>) {
         val files get() = nodes.filterNot { it.directory }.map { it.path }.toSet()
         fun validateMerge(source: File) {
@@ -80,7 +80,7 @@ internal object ArchiveWire {
             }
         }
     }
-    fun readTree(input: DataInputStream, root: File, budget: Budget) {
+    fun readTree(input: DataInputStream, root: File, budget: Budget, durable: Boolean = false) {
         check(root.mkdir()) { "Archive transfer destination occupied" }
         val count = input.readInt().also { require(it in 0..MAX_ENTRIES) }
         val seen = mutableSetOf<String>()
@@ -93,7 +93,11 @@ internal object ArchiveWire {
             require(name.substringBeforeLast('/', "") in directories) { "Missing or case-mismatched parent" }
             require(file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()) &&
                 Files.isDirectory(file.parentFile!!.toPath(), NOFOLLOW_LINKS))
-            if (dir) { check(file.mkdir()); directories.add(name) } else Files.newOutputStream(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use {
+            if (dir) { check(file.mkdir()); directories.add(name) }
+            else if (durable) java.nio.channels.FileChannel.open(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { channel ->
+                copyExact(input, java.nio.channels.Channels.newOutputStream(channel), size)
+                channel.force(true)
+            } else Files.newOutputStream(file.toPath(), CREATE_NEW, WRITE, NOFOLLOW_LINKS).use {
                 copyExact(input, it, size)
             }
         }

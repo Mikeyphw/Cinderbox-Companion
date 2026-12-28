@@ -10,6 +10,8 @@ import java.util.Locale
 internal object ModTreePaths {
     private const val MAX_DEPTH = 48
     private const val MAX_ENTRIES = 250000
+    // Physical operation/health budget, not a profile membership limit.
+    const val MAX_MOD_FOLDERS = 10_000
     private fun reserved(name: String) = listOf(".m5-", ".m8-", ".m9-batch-", ".m25-")
         .any { name.startsWith(it, ignoreCase = true) }
     private fun validSegment(name: String) = name.isNotBlank() && name != "." &&
@@ -55,8 +57,19 @@ internal object ModTreePaths {
     }
 
     fun disjoint(paths: List<String>): Boolean {
-        val keys = paths.map { it.lowercase(Locale.ROOT) }
-        return keys.distinct().size == keys.size && keys.none { a -> keys.any { b -> a != b && b.startsWith("$a/") } }
+        val keys = paths.map { it.lowercase(Locale.ROOT) }.toHashSet()
+        if (keys.size != paths.size) return false
+        // Check all actual ancestors, not every pair of paths. Also handles
+        // nonadjacent lexicographic entries (A, A-b, A/Child).
+        return keys.none { path ->
+            var slash = path.indexOf('/')
+            var overlap = false
+            while (slash >= 0 && !overlap) {
+                overlap = path.substring(0, slash) in keys
+                slash = path.indexOf('/', slash + 1)
+            }
+            overlap
+        }
     }
 
     fun disabled(path: String): Boolean = path.split('/').any { it.startsWith(".") }

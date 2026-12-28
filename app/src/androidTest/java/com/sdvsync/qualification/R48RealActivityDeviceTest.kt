@@ -3,6 +3,8 @@ package com.sdvsync.qualification
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
@@ -160,7 +162,10 @@ class R48RealActivityDeviceTest {
         rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
         rule.onNodeWithText("Nexus connection required").assertDoesNotExist()
         rule.onNodeWithTag("cinderbox.mods.search").assertDoesNotExist()
-        rule.onNodeWithTag("cinderbox.mods.section.discover").performClick()
+        checkpoint("tabs", "discover_shortcut")
+        rule.onNodeWithTag("cinderbox.mods.section.discover").performScrollTo().assertIsDisplayed()
+            .assert(hasContentDescription("Discover")).performClick()
+        checkpoint("tabs", "discover_destination")
         rule.onNodeWithTag("cinderbox.screen.discover").assertExists()
         rule.onNodeWithTag("cinderbox.screen.mods").assertDoesNotExist()
         tab(WorkspaceTab.EXPLORE).assertIsSelected()

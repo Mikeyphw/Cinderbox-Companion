@@ -11,8 +11,8 @@ class NativeLocalMods(unittest.TestCase):
     def test_local_selection_uses_shared_projection_and_review(self):
         s = self.read("ui/screens/MyModsScreen.kt")
         for marker in ("val installedMods = state.displayedMods", "items(installedMods, key = { it.folderName })",
-                       "viewModel::selectVisibleMods", "viewModel.previewSelectedMods(true)",
-                       "viewModel.previewSelectedMods(false)", "ReviewedBulkDialog(preview, viewModel",
+                       "viewModel::selectVisibleMods", "ProfileMembershipRequest(state.selectedModIds, true)",
+                       "ProfileMembershipRequest(state.selectedModIds, false)", "ReviewedBulkDialog(preview, viewModel",
                        "ModOrganizationDialog(viewModel, organizationSelection)", "viewModel.toggleSelectedMod("):
             self.assertIn(marker, s)
         for forbidden in ("installFromZip(", "applyProfile(", "toggleMod(", "deleteRecursively(", "NexusModSource"):
@@ -63,7 +63,7 @@ class NativeLocalMods(unittest.TestCase):
         body = store.split("suspend fun editReviewedProfile(", 1)[1].split("suspend fun duplicateProfile", 1)[0]
         self.assertIn("context.modDataStore.edit", body)
         self.assertIn("profiles.singleOrNull { it.id == source.id } == source", body)
-        self.assertIn("require(!source.isProtected)", body)
+        self.assertIn("require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source))", body)
         self.assertIn("replacement.enabledModIds == source.enabledModIds", body)
         panel = self.read("ui/screens/AdvancedLoadoutsDialog.kt")
         self.assertIn("model.deleteAdvancedLoadout(profile)", panel)

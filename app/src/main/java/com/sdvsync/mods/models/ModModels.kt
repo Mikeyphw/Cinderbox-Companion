@@ -26,7 +26,8 @@ data class InstalledMod(
     val enabled: Boolean,
     val installedAt: Long = 0,
     val installedFrom: String? = null,
-    val fileSize: Long = 0
+    val fileSize: Long = 0,
+    val hasConfig: Boolean? = null
 )
 
 /** Remote mod from Nexus or other source. */

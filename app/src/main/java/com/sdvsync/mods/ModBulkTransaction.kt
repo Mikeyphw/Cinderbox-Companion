@@ -59,7 +59,8 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
                                   private val backend: FolderTransactionBackend? = null) {
     companion object {
         private val processLock = Any()
-        private const val MAX_STEPS = 512
+        private const val MAX_STEPS = ModTreePaths.MAX_MOD_FOLDERS
+        private const val MAX_JOURNAL_BYTES = 16_777_216L
         private const val MAX_FILES = 100_000
         private const val MAX_DEPTH = 48
         private const val MAX_BYTES = 1024L * 1024L * 1024L // Fail closed, not partial hashing.
@@ -103,7 +104,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     /** Check shapes even during recovery, when exactly one side may exist. Empty is a sentinel,
      * never a resolved path or a reference to Mods root. */
     private fun validateShape(moves: List<ProfileFolderMove>, canonicalRoot: File, kind: BulkMoveKind) {
-        require(moves.size in 1..MAX_STEPS) { "Bulk size must be 1..512" }
+        require(moves.size in 1..MAX_STEPS) { "Bulk size must be 1..$MAX_STEPS" }
         if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE) {
             val move = moves.single()
             val path = if (kind == BulkMoveKind.CATEGORY_CREATE) {
@@ -332,6 +333,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
                 props.store(output, "Rollback-only mod folder journal")
                 output.fd.sync()
             }
+            check(temp.length() in 1..MAX_JOURNAL_BYTES) { "Bulk journal exceeds byte limit" }
             check(temp.renameTo(journal)) { "Bulk journal publish refused" }
             check(journal.isFile && !Files.isSymbolicLink(journal.toPath())) {
                 "Bulk journal witness unavailable" }
@@ -344,7 +346,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
                                    val kind: BulkMoveKind, val production: Boolean, val rootKey: String?)
     private fun readJournal(file: File = journal): JournalPlan? {
         if (!PlatformStoragePaths.inspect(privateRoot).safe || !file.isFile ||
-            Files.isSymbolicLink(file.toPath()) || file.length() !in 1..16_777_216L) return null
+            Files.isSymbolicLink(file.toPath()) || file.length() !in 1..MAX_JOURNAL_BYTES) return null
         val props = runCatching { Properties().apply { file.inputStream().use { load(it) } } }
             .getOrNull() ?: return null
         val schema = props.getProperty("schema")
@@ -398,7 +400,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     fun undoProvider(): String? = storedProvider(undoReceipt)
     private fun storedProvider(file: File): String? = synchronized(processLock) {
         if (!exists(file)) return@synchronized null
-        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() !in 1..16_777_216L)
+        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() !in 1..MAX_JOURNAL_BYTES)
             return@synchronized "UNKNOWN"
         runCatching {
             val props = Properties().apply { file.inputStream().use { load(it) } }

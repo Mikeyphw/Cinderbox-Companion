@@ -90,6 +90,17 @@ class ClassificationTests(TestCase):
             'app/src/main/java/com/sdvsync/mods/ModFileManager.kt',
         ])['source_tests'])
 
+    def test_game_deployment_changes_route_the_new_safety_suite(self):
+        for path in (
+            'app/src/main/java/com/sdvsync/fileaccess/PrivilegedGameDeploymentWorker.kt',
+            'app/src/main/java/com/sdvsync/fileaccess/PrivilegedGameDeploymentBackend.kt',
+            'app/src/main/java/com/sdvsync/download/GameDownloadRecovery.kt',
+            'scripts/devtool/test_cbfinal07_game_deployment.py',
+        ):
+            result = policy.classify([path])
+            self.assertIn('test_cbfinal07_game_deployment.py', result['source_tests'])
+            self.assertIn('r43c_gate.py', result['source_gates'])
+
     def test_workflow_edit_runs_all_source_gates_but_not_android(self):
         x = policy.classify(['.github/workflows/build.yml'])
         self.assertTrue(x['ci_sensitive'])

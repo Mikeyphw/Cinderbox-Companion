@@ -8,6 +8,8 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -21,16 +23,18 @@ import java.util.zip.GZIPOutputStream
  * paths, typed operations, and bounded byte witnesses cross the boundary.
  */
 internal object PrivilegedModFolderWorker {
-    const val MAX_REQUEST = 256 * 1024
-    const val MAX_RESPONSE = 384 * 1024
-    const val MAX_INFLATED = 12 * 1024 * 1024
-    private const val MAX_MANIFEST_TOTAL = 8 * 1024 * 1024
+    const val LEGACY_MAX_REQUEST = 256 * 1024
+    const val LEGACY_MAX_RESPONSE = 384 * 1024
+    const val MAX_REQUEST = 32 * 1024 * 1024
+    const val MAX_RESPONSE = 16 * 1024 * 1024
+    const val MAX_INFLATED = 48 * 1024 * 1024
+    private const val MAX_MANIFEST_TOTAL = ArchiveWire.MAX_MANIFEST_BYTES
     private val lock = Any()
     private val root get() = PrivilegedLocalRead.target("MODS", "")
 
     fun moves(json: JSONObject): List<ProfileFolderMove> {
         val array = json.getJSONArray("moves")
-        require(array.length() in 1..512)
+        require(array.length() in 1..ModTreePaths.MAX_MOD_FOLDERS)
         return (0 until array.length()).map { i ->
             val move = array.getJSONArray(i)
             require(move.length() == 2)
@@ -40,7 +44,7 @@ internal object PrivilegedModFolderWorker {
 
     fun hashes(json: JSONObject): List<String> {
         val array = json.getJSONArray("hashes")
-        require(array.length() in 1..512)
+        require(array.length() in 1..ModTreePaths.MAX_MOD_FOLDERS)
         return (0 until array.length()).map { array.getString(it).also(::requireHash) }
     }
 
@@ -69,6 +73,22 @@ internal object PrivilegedModFolderWorker {
             }
             JSONObject(output.toString("UTF-8"))
         }
+    }
+
+    /** Length-framed FD transport; reject a partial/oversized request before mutation. */
+    internal fun readFramedRequest(input: DataInputStream): ByteArray {
+        val length = input.readInt()
+        require(length in 1..MAX_REQUEST)
+        val request = ByteArray(length).also { input.readFully(it) }
+        require(input.read() == -1) { "Trailing folder request bytes" }
+        return request
+    }
+
+    fun executeFramed(input: DataInputStream, output: DataOutputStream) {
+        val response = execute(readFramedRequest(input))
+        output.writeInt(response.size)
+        output.write(response)
+        output.flush()
     }
 
     fun execute(request: ByteArray): ByteArray = synchronized(lock) {
@@ -174,9 +194,9 @@ internal object PrivilegedModFolderWorker {
 
     private fun inventory(folder: File): JSONObject {
         val folders = ModTreePaths.manifests(folder)
-        require(folders.size <= 4096)
+        require(folders.size <= ModTreePaths.MAX_MOD_FOLDERS)
         val categories = ModTreePaths.categories(folder)
-        require(categories.size <= 4096)
+        require(categories.size <= ModTreePaths.MAX_MOD_FOLDERS)
         var bytes = 0L
         val items = JSONArray()
         for (mod in folders) {

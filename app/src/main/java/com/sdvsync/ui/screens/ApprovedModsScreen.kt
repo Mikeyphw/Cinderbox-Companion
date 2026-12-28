@@ -774,24 +774,20 @@ internal fun ModsSectionHeading(title: String, subtitle: String) {
 
 @Composable
 internal fun ModsPanel(title: String, subtitle: String, content: @Composable () -> Unit = {}) {
-    Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp), border = null) {
-        Column(Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-            Text(subtitle, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-            content()
-        }
+    Column(Modifier.fillMaxWidth().padding(vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+        Text(subtitle, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+        content()
     }
 }
 
 @Composable
 internal fun ModsEntry(title: String, detail: String, status: String, onClick: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
-        color = Dark.Paper, shape = RoundedCornerShape(17.dp), border = null) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-            Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-            Text(status, color = Dark.Forest, style = MaterialTheme.typography.labelSmall)
-        }
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+        Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+        Text(status, color = Dark.Forest, style = MaterialTheme.typography.labelSmall)
     }
 }

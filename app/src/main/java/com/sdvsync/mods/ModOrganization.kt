@@ -56,14 +56,14 @@ internal object ModOrganization {
         val (kind, moves) = when (request.action) {
             OrganizationAction.ENABLE, OrganizationAction.DISABLE -> {
                 val preview = ModSelectionPolicy.preview(mods, request.selectedIds,
-                    request.action == OrganizationAction.ENABLE, maxInventory = 4096)
+                    request.action == OrganizationAction.ENABLE, maxInventory = ModSelectionPolicy.MAX_SELECTION)
                 require(preview.blockers.isEmpty()) { "Toggle blocked by the current mod dependencies" }
                 BulkMoveKind.TOGGLE to preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
             }
             OrganizationAction.MOVE -> {
                 requireCategory(request.destinationCategory)
                 val ids = request.selectedIds.map(::id).toSet()
-                require(ids.isNotEmpty() && ids.size <= ModSelectionPolicy.MAX_SELECTION) { "Select 1–512 mods" }
+                require(ids.isNotEmpty() && ids.size <= ModSelectionPolicy.MAX_SELECTION) { "Select 1–${ModSelectionPolicy.MAX_SELECTION} mods" }
                 val selected = mods.filter { id(it.manifest.uniqueID) in ids }
                 require(selected.size == ids.size) { "Selection changed; select the mods again" }
                 BulkMoveKind.RELOCATE to selected.mapNotNull { mod ->
@@ -115,7 +115,7 @@ internal object ModOrganization {
         require(moves.isNotEmpty()) { "No folder changes needed" }
         val endpoints = moves.flatMap { listOf(it.from, it.to) }.filter { it.isNotEmpty() }
         require(ModTreePaths.disjoint(endpoints)) { "Selected folders collide at the destination" }
-        val occupied = mods.map { id(it.folderName) }
+        val occupied = mods.map { id(it.folderName) }.toSet()
         require(moves.none { it.to.isNotEmpty() && id(it.to) in occupied }) { "Another mod occupies the destination" }
         return kind to moves
     }
@@ -133,7 +133,7 @@ internal object ModOrganization {
         val directions = moves.map { !ModTreePaths.disabled(it.to) }.distinct()
         require(directions.size == 1) { "Undo contains mixed enable/disable changes" }
         val plan = ModSelectionPolicy.preview(mods, selected.map { it.manifest.uniqueID }.toSet(),
-            directions.single(), maxInventory = 4096)
+            directions.single(), maxInventory = ModSelectionPolicy.MAX_SELECTION)
         require(plan.blockers.isEmpty() && plan.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }.toSet() == moves.toSet()) {
             "Undo is blocked by the current dependency graph; review mod health first"
         }

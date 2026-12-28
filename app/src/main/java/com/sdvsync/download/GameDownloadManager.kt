@@ -1,6 +1,8 @@
 package com.sdvsync.download
 
 import android.content.Context
+import com.sdvsync.fileaccess.PrivilegedGameDeploymentBackend
+import com.sdvsync.fileaccess.FileAccessDetector
 import com.sdvsync.cinderbox.CinderboxPaths
 import com.sdvsync.cinderbox.CinderboxInstallationAdapter
 import com.sdvsync.installation.InstallationCapability
@@ -207,7 +209,13 @@ class GameDownloadManager(
         _cinderboxProgress.value = CinderboxDownloadProgress()
     }
 
-    fun startDownload(
+    /** Availability hint only; startDownload performs the actual fixed-root probe. */
+    fun canTryPrivilegedDeployment(directory: File): Boolean =
+        CinderboxDownloadDestination.isExactDestination(directory.path) &&
+            (runCatching { recovery.pending()?.deploymentProvider != null }.getOrDefault(false) ||
+                PrivilegedGameDeploymentBackend.candidates(context).isNotEmpty())
+
+    @Synchronized fun startDownload(
         branch: String = "public",
         branchPassword: String? = null,
         installDirectory: String,
@@ -229,46 +237,78 @@ class GameDownloadManager(
             !CinderboxDownloadDestination.isExactDestination(directory.path)
         val scope = M23CinderboxFirstPolicy.assess(directory,
             CinderboxInstallationAdapter.location(InstallationLocation.ROOT))
-        if (debugAlternative) {
-            check(scope.code != M23CinderboxFirstPolicy.Code.PROTECTED_CINDERBOX_TREE &&
-                scope.code != M23CinderboxFirstPolicy.Code.UNSAFE_OR_NONABSOLUTE_DESTINATION &&
-                scope.code != M23CinderboxFirstPolicy.Code.DESTINATION_UNREADABLE) {
-                "Debug destination is protected, unsafe or unreadable"
+        val checkpoint = recovery.pending()
+        val directAssessment = if (debugAlternative) null else CinderboxDownloadDestination.inspect(directory)
+        val preferred = FileAccessDetector(context).getPreferredStrategy()?.uppercase(java.util.Locale.ROOT)
+        val privileged = if (checkpoint?.deploymentProvider != null) {
+            check(!debugAlternative && CinderboxDownloadDestination.isExactDestination(directory.path))
+            PrivilegedGameDeploymentBackend(context, checkpoint.deploymentProvider).also {
+                val probe = it.probe()
+                check(probe.parentKey == checkpoint.deploymentRootKey &&
+                    (probe.absent || checkpoint.deploymentDigest != null)) { "Reviewed GameFiles destination changed" }
+            } to checkpoint.deploymentRootKey!!
+        } else if (checkpoint == null && !debugAlternative &&
+            CinderboxDownloadDestination.isExactDestination(directory.path) &&
+            (preferred in setOf("ROOT", "SHIZUKU") || directAssessment?.canStartNewDownload != true)) {
+            PrivilegedGameDeploymentBackend.candidates(context).firstNotNullOfOrNull { id ->
+                val backend = PrivilegedGameDeploymentBackend(context, id)
+                val probe = runCatching { backend.probe() }.getOrNull()
+                if (probe == null) null else {
+                    check(probe.absent) { "Configured provider found an existing GameFiles directory; replacement refused" }
+                    backend to probe.parentKey
+                }
+            }
+        } else null
+        if (privileged != null) {
+            if (checkpoint == null) {
+                recovery.beginPrivileged(directory, branch, os, verifyAfterDownload, privileged.first.id, privileged.second)
+                recovery.bindSteamBuildId(branchBuildId)
+            } else {
+                recovery.requireMatching(directory, branch, os, verifyAfterDownload)
+                recovery.requireSteamBuildId(branchBuildId)
             }
         } else {
-            CinderboxDownloadDestination.requireWritableForInstall(
-                directory, isPublishedRecovery(directory))
-        }
-        StoragePreflight.requireWritable(directory)
-        GameDownloadRecovery.safeDestination(directory)
-        val checkpoint = recovery.pending()
-        if (checkpoint == null) {
             if (debugAlternative) {
-                check(scope.separateEmptyDestination) {
-                    "Debug destination must be an independent empty folder"
+                check(scope.code != M23CinderboxFirstPolicy.Code.PROTECTED_CINDERBOX_TREE &&
+                    scope.code != M23CinderboxFirstPolicy.Code.UNSAFE_OR_NONABSOLUTE_DESTINATION &&
+                    scope.code != M23CinderboxFirstPolicy.Code.DESTINATION_UNREADABLE) {
+                    "Debug destination is protected, unsafe or unreadable"
                 }
             } else {
-                check(CinderboxDownloadDestination.inspect(directory).canStartNewDownload) {
-                    "Cinderbox's GameFiles destination is no longer available for a new download"
+                CinderboxDownloadDestination.requireWritableForInstall(
+                    directory, isPublishedRecovery(directory))
+            }
+            StoragePreflight.requireWritable(directory)
+            GameDownloadRecovery.safeDestination(directory)
+            if (checkpoint == null) {
+                if (debugAlternative) {
+                    check(scope.separateEmptyDestination) {
+                        "Debug destination must be an independent empty folder"
+                    }
+                } else {
+                    check(CinderboxDownloadDestination.inspect(directory).canStartNewDownload) {
+                        "Cinderbox's GameFiles destination is no longer available for a new download"
+                    }
+                }
+                val health = InstallationScanner.game(directory).health
+                check(health != InstallHealth.INCOMPLETE && health != InstallHealth.INACCESSIBLE &&
+                    health != InstallHealth.DETECTED && health != InstallHealth.STRUCTURALLY_VALID) {
+                    "Selected folder already contains files; choose an empty destination"
+                }
+                // Journal before starting the service. A process death leaves a recoverable download.
+                recovery.beginStaged(directory, branch, os, verifyAfterDownload)
+                recovery.bindSteamBuildId(branchBuildId)
+            } else {
+                // Existing game bytes are usable ONLY if this exact session created them.
+                recovery.requireMatching(directory, branch, os, verifyAfterDownload)
+                recovery.requireSteamBuildId(branchBuildId)
+                check(checkpoint.stagingDirectory != null) {
+                    "Legacy direct-write checkpoint cannot authorize M24 staging; preserve bytes for review"
                 }
             }
-            val health = InstallationScanner.game(directory).health
-            check(health != InstallHealth.INCOMPLETE && health != InstallHealth.INACCESSIBLE &&
-                health != InstallHealth.DETECTED && health != InstallHealth.STRUCTURALLY_VALID) {
-                "Selected folder already contains files; choose an empty destination"
-            }
-            // Journal before starting the service. A process death leaves a recoverable download.
-            recovery.beginStaged(directory, branch, os, verifyAfterDownload)
-            recovery.bindSteamBuildId(branchBuildId)
-        } else {
-            // Existing game bytes are usable ONLY if this exact session created them.
-            recovery.requireMatching(directory, branch, os, verifyAfterDownload)
-            recovery.requireSteamBuildId(branchBuildId)
-            check(checkpoint.stagingDirectory != null) {
-                "Legacy direct-write checkpoint cannot authorize M24 staging; preserve bytes for review"
-            }
         }
-        GameDownloadService.start(
+        _progress.value = DownloadProgress(state = DownloadState.PREPARING)
+        try { GameDownloadService.start(
             context = context,
             branch = branch,
             password = branchPassword,
@@ -276,7 +316,10 @@ class GameDownloadManager(
             os = os,
             verify = verifyAfterDownload,
             expectedBuildId = branchBuildId
-        )
+        ) } catch (failure: Exception) {
+            _progress.value = DownloadProgress(state = DownloadState.ERROR, errorMessage = "Could not start game download")
+            throw failure
+        }
     }
 
     /** Explicit existing-game update. No debug path or accidental resume authority.

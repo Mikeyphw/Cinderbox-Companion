@@ -45,7 +45,15 @@ class GameFileIntegrity(private val privateRoot: File) {
     /** Hash twice and compare; abort on changed files or unreadable content. */
     fun verifyAndRecord(root: File, progress: (Int, Int, String) -> Unit = { _, _, _ -> },
                         phaseProgress: (String, Int, Int, String) -> Unit = { _, _, _, _ -> },
-                        persistLedger: Boolean = true): GameIntegrityResult {
+                        persistLedger: Boolean = true,
+                        recordedDestination: File = root): GameIntegrityResult {
+        // A provider-verified private stage may record the fixed installed
+        // destination only. Normal/direct callers still bind the actual root.
+        if (recordedDestination != root) {
+            require(recordedDestination.path == com.sdvsync.cinderbox.CinderboxPaths.GAME_FILES_DIR &&
+                root.canonicalFile.parentFile == privateRoot.canonicalFile &&
+                root.name.startsWith(".GameFiles.cinderbox-m24-stage-"))
+        }
         val selected = files(root)
         require(selected.isNotEmpty()) { "No downloaded game files to verify" }
         val first = LinkedHashMap<String, Pair<Long, String>>()
@@ -76,7 +84,8 @@ class GameFileIntegrity(private val privateRoot: File) {
         check(privateRoot.isDirectory || privateRoot.mkdirs()) { "Cannot store integrity ledger" }
         val props = Properties().apply {
             setProperty("schema", "1")
-            setProperty("directory", GameDownloadRecovery.safeDestination(root).path)
+            setProperty("directory", if (recordedDestination == root) GameDownloadRecovery.safeDestination(root).path
+                else recordedDestination.path)
             setProperty("count", first.size.toString())
             first.entries.forEachIndexed { i, (name, data) ->
                 setProperty("file.$i.path", name)

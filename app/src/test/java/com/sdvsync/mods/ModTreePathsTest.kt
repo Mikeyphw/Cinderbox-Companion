@@ -23,6 +23,8 @@ class ModTreePathsTest {
             assertTrue(runCatching { ModTreePaths.resolve(root, "../outside") }.isFailure)
             assertTrue(runCatching { ModTreePaths.resolve(root, "content/Packs/Alpha") }.isFailure)
             assertFalse(ModTreePaths.disjoint(listOf("Content/Packs", "Content/Packs/Alpha")))
+            assertFalse(ModTreePaths.disjoint(listOf("A", "A-b", "a/Child")))
+            assertTrue(ModTreePaths.disjoint(listOf("A", "A-b", "AA/Child")))
             assertFalse(ModTreePaths.disjoint(listOf("Content/Packs/Alpha", "content/packs/alpha")))
             Files.createSymbolicLink(File(root, "link").toPath(), File(root, "Content").toPath())
             assertTrue(runCatching { ModTreePaths.manifests(root) }.isFailure)

@@ -27,7 +27,8 @@ fun ModCard(
     hasUpdate: Boolean,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    toggleEnabled: Boolean = true
 ) {
     StardewCard(
         onClick = onClick,
@@ -96,6 +97,7 @@ fun ModCard(
             // Enable/Disable switch
             Switch(
                 checked = mod.enabled,
+                enabled = toggleEnabled,
                 onCheckedChange = onToggle,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,

@@ -37,6 +37,7 @@ internal object PrivilegedArchiveWorker {
                     bytes += text.toByteArray(Charsets.UTF_8).size
                     require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
                     output.writeUTF(path); output.writeBoolean(row.validLayout); ArchiveWire.writeText(output, text)
+                    output.writeByte(if (!row.validLayout) -1 else when (ModConfigBytes.present(row.file.parentFile!!)) { true -> 1; false -> 0; null -> -1 })
                 }
             }
             "category" -> {
