@@ -25,10 +25,32 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
+def local_first_start(activity: str, navigation: str) -> bool:
+    outer = activity.partition('fun SdvSyncNavGraph(')[2].partition('fun MainScreen(')[0]
+    main = activity.partition('fun MainScreen(')[2]
+    # WORK01–08: the main graph starts without authentication, and the
+    # nested graph starts on a validated remembered tab or local Library.
+    # Never accept an arbitrary preference, login, or unvalidated route.
+    return (
+        'startDestination = "main"' in outer
+        and 'startDestination = startupRoute' in main
+        and re.search(
+            r'val startupRoute = rememberSaveable \{\s*'
+            r'WorkspaceNavigationPolicy\.tabForRoute\(workspacePrefs\.getString\("active", null\)\)'
+            r'\?\.route \?: WorkspaceTab\.LIBRARY\.route\s*\}', main) is not None
+        and 'LIBRARY(Workspace.LOCAL, "mods", "Library")' in navigation
+        and 'fun tabForRoute(route: String?): WorkspaceTab? = WorkspaceTab.entries.firstOrNull { it.route == route }' in navigation
+        and 'composable(tab.route)' in main
+        and 'WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES' in main
+    )
+
+
 def verify() -> dict:
     tokens = (THEME / 'CinderboxDarkTokens.kt').read_text()
     theme = (THEME / 'Theme.kt').read_text()
     activity = (ROOT / 'app/src/main/java/com/sdvsync/MainActivity.kt').read_text()
+    navigation_path = ROOT / 'app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt'
+    navigation = navigation_path.read_text()
     settings = (ROOT / 'app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt').read_text()
     preferences = (THEME / 'AppearancePreferences.kt').read_text()
     coordinator = (ROOT / 'app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt').read_text()
@@ -54,7 +76,7 @@ def verify() -> dict:
         'effective_single_dark_scheme': 'colorScheme = CinderboxDarkTokens.colorScheme' in active_function,
         'approved_typography_and_shapes': 'typography = R44ProductTypography' in active_function and 'shapes = R44ProductShapes' in active_function,
         'no_legacy_theme_selection': all(x not in active_function for x in ('LightColorScheme', 'DarkColorScheme', 'EarthyLightColorScheme', 'EarthyDarkColorScheme', 'if (style', 'if (darkTheme')),
-        'local_first_start': 'startDestination = "main"' in activity and 'startDestination = "home"' in activity,
+        'local_first_start': local_first_start(activity, navigation),
         'active_theme_not_user_preference': 'SdvSyncTheme {' in activity and 'appearance.mode.resolve(' not in activity and 'appearanceStore.settings.collectAsState' not in activity,
         'more_has_fixed_dark_status': 'Dark · default' in settings and 'appearanceStore.setStyle(' not in settings and 'appearanceStore.setMode(' not in settings,
         'legacy_preferences_corruption_safe': 'ReplaceFileCorruptionHandler' in preferences and 'emptyPreferences()' in preferences,
@@ -72,6 +94,7 @@ def verify() -> dict:
     paths = [THEME / 'CinderboxDarkTokens.kt', THEME / 'Theme.kt',
              THEME / 'AppearancePreferences.kt',
              ROOT / 'app/src/main/java/com/sdvsync/MainActivity.kt',
+             navigation_path,
              ROOT / 'app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt',
              ROOT / 'docs/security/M3_RELEASE_POLICY.json',
              ROOT / 'app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt']

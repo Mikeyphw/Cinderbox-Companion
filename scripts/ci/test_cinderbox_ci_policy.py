@@ -48,6 +48,30 @@ class ClassificationTests(TestCase):
         self.assertIn('nex_r5_gate.py', x['source_gates'])
         self.assertIn('r43c_gate.py', x['source_gates'])
 
+    def test_legacy_full_build_contracts_run_on_relevant_prs(self):
+        for path in (
+            'app/src/main/java/com/sdvsync/installation/GameInstallationAdapter.kt',
+            'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt',
+            'app/src/main/java/com/sdvsync/ui/viewmodels/GameDownloadViewModel.kt',
+            'app/src/main/java/com/sdvsync/ui/screens/GameDownloadScreen.kt',
+            'scripts/devtool/m24_shared_depot_gate.py',
+            'scripts/devtool/test_m24_shared_depot_gate.py',
+        ):
+            with self.subTest(path=path):
+                x = policy.classify([path])
+                self.assertIn('m24_shared_depot_gate.py', x['source_gates'])
+                self.assertIn('test_m24_shared_depot_gate.py', x['source_tests'])
+        for path in ('app/src/main/java/com/sdvsync/MainActivity.kt',
+                     'app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt',
+                     'scripts/devtool/earthy_ui_source.py', 'scripts/devtool/ui_d01_gate.py',
+                     'scripts/devtool/test_ui_earthy.py'):
+            with self.subTest(path=path):
+                self.assertIn('test_ui_earthy.py', policy.classify([path])['source_tests'])
+        self.assertIn('test_ui_earthy.py', policy.classify([
+            'app/src/main/java/com/sdvsync/MainActivity.kt',
+            'app/src/main/java/com/sdvsync/mods/ModFileManager.kt',
+        ])['source_tests'])
+
     def test_workflow_edit_runs_all_source_gates_but_not_android(self):
         x = policy.classify(['.github/workflows/build.yml'])
         self.assertTrue(x['ci_sensitive'])

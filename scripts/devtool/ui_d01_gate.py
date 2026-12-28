@@ -19,6 +19,9 @@ TEST = ROOT / "scripts/devtool/test_ui_earthy.py"
 SOURCE_PATHS = (
     ".devtool.toml",
     "app/src/main/java/com/sdvsync/MainActivity.kt",
+    "app/src/main/java/com/sdvsync/ui/policy/WorkspaceNavigationPolicy.kt",
+    "app/src/main/java/com/sdvsync/ui/theme/CinderboxDarkTokens.kt",
+    "app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt",
     "app/src/main/java/com/sdvsync/ui/theme/AppearancePreferences.kt",
     "app/src/main/java/com/sdvsync/ui/theme/EarthyColorSchemes.kt",
     "app/src/main/java/com/sdvsync/ui/theme/EarthyDesignTokens.kt",

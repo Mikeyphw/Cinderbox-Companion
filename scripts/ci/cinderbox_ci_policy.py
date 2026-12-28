@@ -32,14 +32,14 @@ GROUP_SCRIPTS = {
     'nexus': ['nex_r5_gate.py', 'ux05bd_gate.py', 'cbnx01_gate.py'],
     'ui': ['ux08a_gate.py', 'r47_gate.py'],
     'mods': ['m25_profile_gate.py', 'cbnx02_source_gate.py'],
-    'storage': ['r43c_gate.py', 'r43d_gate.py'],
+    'storage': ['r43c_gate.py', 'r43d_gate.py', 'm24_shared_depot_gate.py'],
 }
 GROUP_TESTS = {
     'downloads': ['test_cbnx01_nxm_ingress.py', 'test_ux08a_gate.py'],
     'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py'],
-    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py'],
+    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py'],
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py'],
-    'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py'],
+    'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py'],
 }
 SENSITIVE_PATHS = ('.github/workflows/', 'scripts/ci/', 'scripts/devtool/ci_workflow_contract.py',
                    'scripts/devtool/test_a10_lane_consolidation.py')
@@ -82,13 +82,23 @@ def classify(paths: list[str]) -> dict:
             groups.add('downloads')
         if ('nexus' in low or 'nex_r' in low or 'moddetail' in low or 'htmltext' in low):
             groups.add('nexus')
-        if p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/')) or 'ux0' in low:
+        if (p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/'))
+                or p == 'app/src/main/java/com/sdvsync/MainActivity.kt'
+                or 'ux0' in low or 'ui_d01' in low or 'earthy_ui_source' in low or 'test_ui_earthy' in low):
             groups.add('ui')
         if (p.startswith(('app/src/main/java/com/sdvsync/mods/', 'app/src/test/java/com/sdvsync/mods/',
                           'app/src/main/java/com/sdvsync/installation/', 'app/src/test/java/com/sdvsync/installation/',
                           'app/src/main/java/com/sdvsync/cinderbox/')) or 'm25_' in low or 'cbwork' in low):
             groups.add('mods')
         if p.startswith(('app/src/main/java/com/sdvsync/local/', 'app/src/main/java/com/sdvsync/download/')) or p.startswith(('app/src/main/java/com/sdvsync/saves/', 'app/src/main/java/com/sdvsync/steam/')) or 'r43' in low:
+            groups.add('storage')
+        # The shared-depot gate also witnesses the adapter, package observation,
+        # setup UI and its own negative fixtures. Route these before full CI.
+        if (p.startswith(('app/src/main/java/com/sdvsync/installation/',
+                          'app/src/main/java/com/sdvsync/cinderbox/',
+                          'app/src/test/java/com/sdvsync/download/'))
+                or low.endswith(('/gamedownloadviewmodel.kt', '/gamedownloadscreen.kt'))
+                or 'm24_shared_depot' in low or 'm24shareddepot' in low):
             groups.add('storage')
     if sensitive or (android and not groups):
         groups.update(GROUP_SCRIPTS)
