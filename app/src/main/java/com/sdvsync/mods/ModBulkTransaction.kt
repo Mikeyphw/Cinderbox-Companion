@@ -30,7 +30,9 @@ internal data class BulkFolderReview(
     val moves: List<ProfileFolderMove>,
     val sourceHashes: List<String>,
     val kind: BulkMoveKind = BulkMoveKind.TOGGLE,
-    val undoReceiptDigest: String? = null
+    val undoReceiptDigest: String? = null,
+    val rootKey: String? = null,
+    val provider: String = "DIRECT"
 )
 
 /**
@@ -39,7 +41,22 @@ internal data class BulkFolderReview(
  * A successful production operation atomically promotes the journal to the last undo receipt.
  * Byte digests and root direct-child identity are checked before each mutation/recovery.
  */
-internal class ModBulkTransaction(private val privateRoot: File, private val modsDir: File) {
+internal data class FolderPhysicalReview(val root: String, val rootKey: String, val witness: String,
+                                         val hashes: List<String>)
+
+/** App-private journal stays local; only bounded physical observations and moves travel. */
+internal interface FolderTransactionBackend {
+    val id: String
+    fun rootIdentity(): Pair<String, String>
+    fun review(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview
+    fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind)
+    fun commit(review: BulkFolderReview)
+    fun rollback(moves: List<ProfileFolderMove>, hashes: List<String>, kind: BulkMoveKind, rootKey: String): Boolean
+    fun inventory(): OrganizationInventory
+}
+
+internal class ModBulkTransaction(private val privateRoot: File, private val modsDir: File,
+                                  private val backend: FolderTransactionBackend? = null) {
     companion object {
         private val processLock = Any()
         private const val MAX_STEPS = 512
@@ -53,6 +70,14 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private val usedTokens = mutableSetOf<String>()
 
     private fun exists(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+    // Files.exists alone collapses permission errors into "missing". A mutation
+    // boundary must distinguish positively absent from unreadable or unknown.
+    private fun physicalExists(f: File): Boolean {
+        val path = f.toPath()
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
+        check(Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) { "Cannot establish folder state" }
+        return false
+    }
     private fun sha(): MessageDigest = MessageDigest.getInstance("SHA-256")
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
     private fun MessageDigest.text(text: String) { update(text.toByteArray(Charsets.UTF_8)); update(0) }
@@ -139,7 +164,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         val source = moves.filter { it.from.isNotEmpty() }.map { child(it.from, canonicalRoot) }
         val target = moves.filter { it.to.isNotEmpty() }.map { child(it.to, canonicalRoot) }
         source.forEach { validatePresent(it, kind) }
-        target.forEach { require(!exists(it)) { "Destination already exists: ${it.name}" } }
+        target.forEach { require(!physicalExists(it)) { "Destination already exists: ${it.name}" } }
         return source
     }
 
@@ -233,6 +258,28 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         return sources.map { treeHash(it, aggregate) }
     }
 
+    // These physical-only methods are also used by the fixed-root privileged worker.
+    // They never access a journal or caller-controlled private path.
+    internal fun physicalRootIdentity(): Pair<String, String> {
+        val canonical = root()
+        return canonical.path to attrs(modsDir).fileKey()?.toString().orEmpty()
+    }
+
+    internal fun physicalReview(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview {
+        val canonical = root()
+        val sources = validateMoves(moves, canonical, kind)
+        val hashes = sourceHashes(sources, kind)
+        return FolderPhysicalReview(canonical.path, attrs(modsDir).fileKey()?.toString().orEmpty(),
+            rootWitness(canonical), hashes)
+    }
+
+    internal fun physicalValidate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
+        validateShape(moves, root(), kind)
+
+    private fun identity() = backend?.rootIdentity() ?: physicalRootIdentity()
+    private fun observe(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
+        backend?.review(moves, kind) ?: physicalReview(moves, kind)
+
     /** Non-mutating preflight. A metadata fingerprint is NOT a filesystem witness. */
     fun review(moves: List<ProfileFolderMove>, inventoryFingerprint: String,
                kind: BulkMoveKind = BulkMoveKind.TOGGLE): BulkFolderReview =
@@ -240,21 +287,19 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             check(!exists(journal)) { "Unresolved bulk transaction" }
             require(inventoryFingerprint.length == 64 && inventoryFingerprint.all {
                 it in "0123456789abcdef" }) { "Invalid inventory fingerprint" }
-            val root = root()
-            val sources = validateMoves(moves, root, kind)
-            val sourceHashes = sourceHashes(sources, kind)
-            val witness = rootWitness(root)
-            BulkFolderReview(UUID.randomUUID().toString(), inventoryFingerprint, witness,
-                moves.toList(), sourceHashes.toList(), kind)
+            val physical = observe(moves, kind)
+            BulkFolderReview(UUID.randomUUID().toString(), inventoryFingerprint, physical.witness,
+                moves.toList(), physical.hashes.toList(), kind, rootKey = physical.rootKey,
+                provider = backend?.id ?: "DIRECT")
         }
 
     private fun compareReview(review: BulkFolderReview) {
         require(review.identity !in usedTokens) { "Approval was already consumed" }
         if (review.undoReceiptDigest != null) check(receiptDigest() == review.undoReceiptDigest) { "Undo receipt changed" }
-        val root = root()
-        val sources = validateMoves(review.moves, root, review.kind)
-        check(rootWitness(root) == review.rootWitness &&
-            sourceHashes(sources, review.kind) == review.sourceHashes) {
+        check(review.provider == (backend?.id ?: "DIRECT")) { "Reviewed provider changed" }
+        val physical = observe(review.moves, review.kind)
+        check(physical.witness == review.rootWitness && physical.hashes == review.sourceHashes &&
+            (review.rootKey == null || physical.rootKey == review.rootKey)) {
             "Filesystem changed since review" }
     }
 
@@ -264,12 +309,15 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         require(PlatformStoragePaths.inspect(privateRoot).safe &&
             !Files.isSymbolicLink(privateRoot.toPath())) { "Unsafe private journal root" }
         val props = Properties().apply {
-            setProperty("schema", if (retained || plan.kind != BulkMoveKind.TOGGLE) "2" else "1")
-            if (retained || plan.kind != BulkMoveKind.TOGGLE) {
+            val rootIdentity = identity()
+            check(plan.rootKey == null || plan.rootKey == rootIdentity.second) { "Mods root changed" }
+            setProperty("schema", if (backend != null) "3" else if (retained || plan.kind != BulkMoveKind.TOGGLE) "2" else "1")
+            if (backend != null || retained || plan.kind != BulkMoveKind.TOGGLE) {
                 setProperty("kind", plan.kind.name)
-                setProperty("root_key", attrs(modsDir).fileKey()?.toString().orEmpty())
+                setProperty("root_key", rootIdentity.second)
             }
-            setProperty("root", root().path)
+            if (backend != null) setProperty("provider", backend.id)
+            setProperty("root", rootIdentity.first)
             setProperty("root_witness", plan.rootWitness)
             setProperty("count", plan.moves.size.toString())
             plan.moves.forEachIndexed { i, move ->
@@ -293,25 +341,29 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     }
 
     private data class JournalPlan(val moves: List<ProfileFolderMove>, val hashes: List<String>,
-                                   val kind: BulkMoveKind, val production: Boolean)
+                                   val kind: BulkMoveKind, val production: Boolean, val rootKey: String?)
     private fun readJournal(file: File = journal): JournalPlan? {
         if (!PlatformStoragePaths.inspect(privateRoot).safe || !file.isFile ||
             Files.isSymbolicLink(file.toPath()) || file.length() !in 1..16_777_216L) return null
         val props = runCatching { Properties().apply { file.inputStream().use { load(it) } } }
             .getOrNull() ?: return null
         val schema = props.getProperty("schema")
-        if (schema !in setOf("1", "2") ||
-            props.getProperty("root") != runCatching { root().path }.getOrNull()) return null
+        if (schema !in setOf("1", "2", "3")) return null
+        if (schema == "3") {
+            if (backend == null || props.getProperty("provider") != backend.id) return null
+        } else if (backend != null) return null
+        val currentIdentity = runCatching { identity() }.getOrNull() ?: return null
+        if (props.getProperty("root") != currentIdentity.first) return null
         val kind = if (schema == "1") BulkMoveKind.TOGGLE else
             runCatching { BulkMoveKind.valueOf(props.getProperty("kind") ?: "") }.getOrNull() ?: return null
-        if (schema == "2" && props.getProperty("root_key") !=
-            runCatching { attrs(modsDir).fileKey()?.toString().orEmpty() }.getOrNull()) return null
+        if (schema != "1" && props.getProperty("root_key") != currentIdentity.second) return null
         val witness = props.getProperty("root_witness") ?: return null
         if (witness.length != 64 || witness.any { it !in "0123456789abcdef" }) return null
         val count = props.getProperty("count")?.toIntOrNull() ?: return null
         if (count !in 1..MAX_STEPS) return null
         val keys = setOf("schema", "root", "root_witness", "count") +
-            (if (schema == "2") setOf("kind", "root_key") else emptySet()) +
+            (if (schema != "1") setOf("kind", "root_key") else emptySet()) +
+            (if (schema == "3") setOf("provider") else emptySet()) +
             (0 until count).flatMap { listOf("from.$it", "to.$it", "hash.$it") }
         if (props.stringPropertyNames() != keys.toSet()) return null
         val moves = (0 until count).map { i ->
@@ -324,11 +376,11 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             }
         }
         if (runCatching {
-            validateShape(moves, root(), kind)
+            if (backend == null) physicalValidate(moves, kind) else backend.validate(moves, kind)
             if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE)
                 require(hashes.single() == emptyHash())
         }.isFailure) return null
-        return JournalPlan(moves, hashes, kind, schema == "2")
+        return JournalPlan(moves, hashes, kind, schema != "1", props.getProperty("root_key"))
     }
 
     private fun receiptDigest(): String {
@@ -336,7 +388,27 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         return hex(sha().digest(undoReceipt.readBytes()))
     }
 
-    fun hasUndo(): Boolean = synchronized(processLock) { exists(undoReceipt) }
+    fun hasUndo(): Boolean = synchronized(processLock) {
+        exists(undoReceipt) && undoProvider() == (backend?.id ?: "DIRECT") &&
+            (backend == null || readJournal(undoReceipt) != null)
+    }
+
+    /** Only a private journal can choose a provider for recovery; never switch providers mid-commit. */
+    fun pendingProvider(): String? = storedProvider(journal)
+    fun undoProvider(): String? = storedProvider(undoReceipt)
+    private fun storedProvider(file: File): String? = synchronized(processLock) {
+        if (!exists(file)) return@synchronized null
+        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() !in 1..16_777_216L)
+            return@synchronized "UNKNOWN"
+        runCatching {
+            val props = Properties().apply { file.inputStream().use { load(it) } }
+            when (props.getProperty("schema")) {
+                "1", "2" -> "DIRECT"
+                "3" -> props.getProperty("provider")?.takeIf { it in setOf("ROOT", "SHIZUKU") } ?: "UNKNOWN"
+                else -> "UNKNOWN"
+            }
+        }.getOrDefault("UNKNOWN")
+    }
 
     /** The inverse is reviewed against current inventory and original byte hashes. */
     fun reviewUndo(inventoryFingerprint: String): BulkFolderReview = synchronized(processLock) {
@@ -349,20 +421,35 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
 
     /** Fail closed on a modified file, collision, unreadable folder, or suspicious path. */
     fun recover(): Boolean = recoverInternal(allowOrganization = false)
+    fun hasPendingRecovery(): Boolean = synchronized(processLock) {
+        !Files.notExists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
     fun hasInterruptedOrganization(): Boolean = synchronized(processLock) { exists(journal) }
     fun recoverOrganization(): Boolean = recoverInternal(allowOrganization = true)
 
     private fun recoverInternal(allowOrganization: Boolean): Boolean = synchronized(processLock) {
         if (!exists(journal)) return@synchronized true
-        val (moves, hashes, kind, production) = readJournal() ?: return@synchronized false
+        val plan = readJournal() ?: return@synchronized false
+        val (moves, hashes, kind, production) = plan
         if (production && !allowOrganization) return@synchronized false
-        val canonicalRoot = runCatching { root() }.getOrNull() ?: return@synchronized false
+        val restored = runCatching {
+            if (backend == null) physicalRollback(moves, hashes, kind, plan.rootKey)
+            else backend.rollback(moves, hashes, kind, checkNotNull(plan.rootKey))
+        }.getOrDefault(false)
+        restored && (journal.delete() || !exists(journal))
+    }
+
+    internal fun physicalRollback(moves: List<ProfileFolderMove>, hashes: List<String>,
+                                  kind: BulkMoveKind, rootKey: String?): Boolean {
+        if (moves.size != hashes.size || runCatching { physicalValidate(moves, kind) }.isFailure) return false
+        if (rootKey != null && runCatching { physicalRootIdentity().second }.getOrNull() != rootKey) return false
+        val canonicalRoot = runCatching { root() }.getOrNull() ?: return false
         if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE) {
             val move = moves.single()
             val path = if (kind == BulkMoveKind.CATEGORY_CREATE) move.to else move.from
-            val folder = runCatching { child(path, canonicalRoot) }.getOrNull() ?: return@synchronized false
+            val folder = runCatching { child(path, canonicalRoot) }.getOrNull() ?: return false
             try {
-                if (exists(folder)) {
+                if (physicalExists(folder)) {
                     validatePresent(folder, kind)
                     check(treeHash(folder) == hashes.single())
                     if (kind == BulkMoveKind.CATEGORY_CREATE) Files.delete(folder.toPath())
@@ -370,40 +457,40 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
                     Files.createDirectory(folder.toPath())
                     check(treeHash(folder) == hashes.single())
                 }
-                return@synchronized journal.delete() || !exists(journal)
-            } catch (_: Exception) { return@synchronized false }
+                return true
+            } catch (_: Exception) { return false }
         }
         // Pre-verify the ENTIRE transaction before touching anything.
         val moved = mutableListOf<Boolean>()
         val aggregate = longArrayOf(0L, 0L)
         for ((i, move) in moves.withIndex()) {
             val source = runCatching { child(move.from, canonicalRoot) }.getOrNull()
-                ?: return@synchronized false
+                ?: return false
             val target = runCatching { child(move.to, canonicalRoot) }.getOrNull()
-                ?: return@synchronized false
-            val old = exists(source)
-            val new = exists(target)
-            if (old == new) return@synchronized false
+                ?: return false
+            val old = physicalExists(source)
+            val new = physicalExists(target)
+            if (old == new) return false
             val present = if (old) source else target
             if (runCatching { validatePresent(present, kind); treeHash(present, aggregate) }.getOrNull() != hashes[i])
-                return@synchronized false
+                return false
             moved += new
         }
         for (i in moves.indices.reversed()) {
             if (!moved[i]) continue
             val move = moves[i]
             val source = runCatching { child(move.from, canonicalRoot) }.getOrNull()
-                ?: return@synchronized false
+                ?: return false
             val target = runCatching { child(move.to, canonicalRoot) }.getOrNull()
-                ?: return@synchronized false
-            if (exists(source) || runCatching { Files.move(target.toPath(), source.toPath()) }.isFailure)
-                return@synchronized false
+                ?: return false
+            if (physicalExists(source) || runCatching { Files.move(target.toPath(), source.toPath()) }.isFailure)
+                return false
         }
         for ((i, move) in moves.withIndex()) {
             if (runCatching { treeHash(child(move.from, canonicalRoot)) }.getOrNull() != hashes[i])
-                return@synchronized false
+                return false
         }
-        return@synchronized journal.delete() || !exists(journal)
+        return true
     }
 
     /** Tests can prepare and simulate real process death without catching an injected exception. */
@@ -420,6 +507,39 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     fun applyOrganization(review: BulkFolderReview, currentInventoryFingerprint: String): Int =
         applyInternal(review, currentInventoryFingerprint, retainUndo = true)
 
+    internal fun physicalCommit(review: BulkFolderReview) {
+        val actual = physicalReview(review.moves, review.kind)
+        check(actual.witness == review.rootWitness && actual.hashes == review.sourceHashes &&
+            (review.rootKey == null || actual.rootKey == review.rootKey)) { "Filesystem changed since review" }
+        val canonicalRoot = root()
+        review.moves.forEachIndexed { i, move ->
+            when (review.kind) {
+                BulkMoveKind.CATEGORY_CREATE -> {
+                    val target = child(move.to, canonicalRoot)
+                    check(!physicalExists(target))
+                    Files.createDirectory(target.toPath())
+                    check(treeHash(target) == review.sourceHashes[i])
+                }
+                BulkMoveKind.CATEGORY_REMOVE -> {
+                    val source = child(move.from, canonicalRoot)
+                    validatePresent(source, review.kind)
+                    check(treeHash(source) == review.sourceHashes[i])
+                    Files.delete(source.toPath()) // refuses nonempty directories; no recursive removal
+                }
+                else -> {
+                    val source = child(move.from, canonicalRoot)
+                    val target = child(move.to, canonicalRoot)
+                    validatePresent(source, review.kind)
+                    check(!physicalExists(target) && treeHash(source) == review.sourceHashes[i]) {
+                        "Mod changed during commit"
+                    }
+                    Files.move(source.toPath(), target.toPath()) // no replacement option
+                    check(treeHash(target) == review.sourceHashes[i]) { "Mod bytes changed during move" }
+                }
+            }
+        }
+    }
+
     private fun applyInternal(review: BulkFolderReview, currentInventoryFingerprint: String,
                               retainUndo: Boolean): Int = synchronized(processLock) {
         check(recover()) { "Bulk recovery ambiguous; manual inspection required" }
@@ -431,33 +551,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         store(review, retained = retainUndo)
         usedTokens.add(review.identity)
         try {
-            val canonicalRoot = root()
-            review.moves.forEachIndexed { i, move ->
-                when (review.kind) {
-                    BulkMoveKind.CATEGORY_CREATE -> {
-                        val target = child(move.to, canonicalRoot)
-                        check(!exists(target))
-                        Files.createDirectory(target.toPath())
-                        check(treeHash(target) == review.sourceHashes[i])
-                    }
-                    BulkMoveKind.CATEGORY_REMOVE -> {
-                        val source = child(move.from, canonicalRoot)
-                        validatePresent(source, review.kind)
-                        check(treeHash(source) == review.sourceHashes[i])
-                        Files.delete(source.toPath()) // refuses nonempty directories; no recursive removal
-                    }
-                    else -> {
-                        val source = child(move.from, canonicalRoot)
-                        val target = child(move.to, canonicalRoot)
-                        validatePresent(source, review.kind)
-                        check(!exists(target) && treeHash(source) == review.sourceHashes[i]) {
-                            "Mod changed during commit"
-                        }
-                        Files.move(source.toPath(), target.toPath()) // no replacement option
-                        check(treeHash(target) == review.sourceHashes[i]) { "Mod bytes changed during move" }
-                    }
-                }
-            }
+            if (backend == null) physicalCommit(review) else backend.commit(review)
             if (retainUndo) {
                 // Atomic same-directory promotion is the commit point. Before it, recovery rolls
                 // back. After it, the complete original journal is the durable undo receipt.

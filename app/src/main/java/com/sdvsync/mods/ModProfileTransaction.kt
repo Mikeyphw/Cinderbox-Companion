@@ -84,6 +84,9 @@ internal class ModProfileTransaction(private val privateRoot: File, private val 
     }
 
     /** Roll back a partially or fully applied profile after an unexpected process exit. */
+    fun hasPendingRecovery(): Boolean =
+        !java.nio.file.Files.notExists(journal.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
     @Synchronized fun recover(): Boolean {
         if (!exists(journal)) return true
         if (!journal.isFile || Files.isSymbolicLink(journal.toPath())) return false

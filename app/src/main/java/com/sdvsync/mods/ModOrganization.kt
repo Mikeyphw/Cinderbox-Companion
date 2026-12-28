@@ -3,7 +3,7 @@ package com.sdvsync.mods
 import com.sdvsync.mods.models.InstalledMod
 import java.util.Locale
 
-enum class OrganizationAction { MOVE, RENAME_CATEGORY, CREATE_CATEGORY, REMOVE_EMPTY_CATEGORY, UNDO }
+enum class OrganizationAction { ENABLE, DISABLE, MOVE, RENAME_CATEGORY, CREATE_CATEGORY, REMOVE_EMPTY_CATEGORY, UNDO }
 
 data class OrganizationRequest(
     val action: OrganizationAction,
@@ -17,7 +17,8 @@ data class OrganizationStep(val from: String, val to: String)
 data class OrganizationInventory(
     val categories: List<String>,
     val installed: List<InstalledMod>,
-    val hasUndo: Boolean
+    val hasUndo: Boolean,
+    val provider: String = "DIRECT"
 )
 
 data class OrganizationPreview(
@@ -25,7 +26,8 @@ data class OrganizationPreview(
     val steps: List<OrganizationStep>,
     val affectedMods: Int,
     val inventoryFingerprint: String,
-    val filesystemWitness: String
+    val filesystemWitness: String,
+    val provider: String = "DIRECT"
 )
 
 /** Paths and identities are checked again against disk and the transaction's exact byte review. */
@@ -52,6 +54,12 @@ internal object ModOrganization {
             require(categoryName(path) && path in existing) { "Select an existing visible category" }
         }
         val (kind, moves) = when (request.action) {
+            OrganizationAction.ENABLE, OrganizationAction.DISABLE -> {
+                val preview = ModSelectionPolicy.preview(mods, request.selectedIds,
+                    request.action == OrganizationAction.ENABLE, maxInventory = 4096)
+                require(preview.blockers.isEmpty()) { "Toggle blocked by the current mod dependencies" }
+                BulkMoveKind.TOGGLE to preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
+            }
             OrganizationAction.MOVE -> {
                 requireCategory(request.destinationCategory)
                 val ids = request.selectedIds.map(::id).toSet()

@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdvsync.ui.policy.PrimaryDestination
@@ -62,7 +64,7 @@ fun PrimaryTopBar(active: PrimaryDestination?, currentRoute: String?,
                                 trailingIcon = if (currentRoute == tab.route) {
                                     { Icon(Icons.Outlined.Check, contentDescription = "Current") }
                                 } else null,
-                                modifier = Modifier.testTag(tab.testTag),
+                                modifier = Modifier.testTag(tab.testTag).semantics { selected = currentRoute == tab.route },
                                 onClick = { expanded = false; onTool(tab) })
                         }
                     }

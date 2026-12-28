@@ -12,7 +12,14 @@ def main():
     b = TESTS.read_text()
     assert 'private const val JOURNAL_NAME = "m25-bulk-transaction.properties"' in a
     assert 'FileOutputStream(temp)' in a and 'output.fd.sync()' in a
-    assert 'fun recover(): Boolean' in a and 'return@synchronized journal.delete()' in a
+    assert 'fun recover(): Boolean' in a
+    # Recovery may retire the journal only after the selected physical backend
+    # confirms rollback; ambiguous privileged failures must preserve it.
+    recovery = a.split('private fun recoverInternal(', 1)[1].split('internal fun physicalRollback(', 1)[0]
+    assert 'physicalRollback(moves, hashes, kind, plan.rootKey)' in recovery
+    assert 'backend.rollback(moves, hashes, kind, checkNotNull(plan.rootKey))' in recovery
+    assert '.getOrDefault(false)' in recovery
+    assert 'restored && (journal.delete() || !exists(journal))' in recovery
     assert 'fun review(' in a and 'fun apply(' in a and 'private fun treeHash(' in a
     assert 'sourceHashes' in a and 'rootWitness' in a and 'inventoryFingerprint' in a
     assert 'ProfileFolderMove' in a and 'PlatformStoragePaths.inspect' in a

@@ -22,3 +22,6 @@
 -keepnames class com.sdvsync.steam.AuthState*
 -keepnames class com.sdvsync.steam.AuthEvent*
 -keepnames class com.sdvsync.steam.ConnectionState*
+
+# Fixed root-only app_process entry point; no arbitrary script input.
+-keep class com.sdvsync.fileaccess.RootModFolderProcess { public static void main(java.lang.String[]); }

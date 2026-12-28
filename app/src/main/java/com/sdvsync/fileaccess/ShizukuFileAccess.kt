@@ -54,7 +54,7 @@ class ShizukuFileAccess : FileAccessStrategy {
                 )
             )
                 .processNameSuffix("file_service")
-                .version(2)
+                .version(4)
         }
 
         fun isAvailable(): Boolean = try {
@@ -163,6 +163,16 @@ class ShizukuFileAccess : FileAccessStrategy {
                 delay(150L)
             }
             return lastFailure
+        }
+
+        /** Already-authorized access only; never request consent or disturb save operations. */
+        internal suspend fun localReadService(): IFileService? {
+            if (BuildConfig.CBNX_LAB || !isAvailable()) return null
+            val existing = fileService
+            if (existing != null && runCatching { existing.asBinder().pingBinder() }.getOrDefault(false))
+                return existing
+            bindService()
+            return withTimeoutOrNull(2500L) { awaitGameService() }
         }
 
         private suspend fun awaitGameService(): IFileService? {

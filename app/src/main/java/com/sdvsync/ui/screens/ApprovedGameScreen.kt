@@ -63,7 +63,8 @@ fun ApprovedGameScreen(
     onOpenSmapi: () -> Unit = {},
     onOpenRecovery: () -> Unit = {},
     viewModel: GameDownloadViewModel = koinViewModel(),
-    workspaceMode: Boolean = false
+    workspaceMode: Boolean = false,
+    onFixAccess: () -> Unit = onOpenInstallationHealth
 ) {
     val state by viewModel.state.collectAsState()
     LifecycleResumeEffect(viewModel) {
@@ -114,7 +115,7 @@ fun ApprovedGameScreen(
                             Text("Stardew Valley", color = Dark.Ink,
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                             Text(if (gameFound) "Local installation candidate · Not verified"
-                                 else "Local installation · ${R43DDestinationPresentation.installedLabel(state.primaryGameStatus)}",
+                                 else "Direct file check · ${R43DDestinationPresentation.installedLabel(state.primaryGameStatus)}",
                                 color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Surface(color = if (gameFound) Dark.Mint else Dark.Paper2,
@@ -217,6 +218,10 @@ fun ApprovedGameScreen(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                 Spacer(Modifier.height(4.dp))
                 Text(location.detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                com.sdvsync.ui.components.LocalFolderAccessPanel(
+                    destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.GAME_FILES,
+                    onFixAccess = onFixAccess,
+                    onRetryDirect = viewModel::refreshSelectedDirectoryHealth)
                 Spacer(Modifier.height(8.dp))
                 Text("Existing game files, saves and mods remain protected.", color = Dark.Muted,
                     style = MaterialTheme.typography.bodySmall)

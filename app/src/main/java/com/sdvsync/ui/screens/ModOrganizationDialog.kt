@@ -65,7 +65,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                 } else if (preview != null) {
                     Text("${preview.steps.size} folder changes · ${preview.affectedMods} affected mods",
                         style = MaterialTheme.typography.titleMedium)
-                    Text("File witness: ${preview.filesystemWitness.take(12)}…", style = MaterialTheme.typography.bodySmall)
+                    Text("${preview.provider} · File witness: ${preview.filesystemWitness.take(12)}…", style = MaterialTheme.typography.bodySmall)
                     Text("Original paths and file bytes are rechecked before committing. No overwrite or recursive deletion.",
                         style = MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -87,6 +87,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                             modifier = Modifier.weight(1f).testTag("cbmod10.apply")) { Text("Apply changes") }
                     }
                 } else if (inventory != null) {
+                    Text("Storage provider: ${inventory.provider}", style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Move mods") }
                         else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f), border = null) { Text("Move mods") }
@@ -125,6 +126,12 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                                     }
                                 }
                             }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.ENABLE,
+                                selectedIds = selected)) }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Enable") }
+                            TextButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.DISABLE,
+                                selectedIds = selected)) }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Disable") }
                         }
                         Button(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.MOVE,
                             selectedIds = selected, destinationCategory = category)) }, enabled = selected.isNotEmpty() && !busy,

@@ -31,7 +31,10 @@ CHECKPOINTS = {
         'select_mods', 'content_mods', 'capture_mods',
         'select_more', 'content_more', 'capture_more',
         'independent_discover', 'remember_workspace_tabs', 'recreate', 'all_workspace_tabs',
-        'return_home', 'done',
+        'route_library', 'route_profiles', 'route_updates', 'route_health', 'route_mod_backups',
+        'route_explore', 'route_search', 'route_categories', 'route_collections', 'route_saved',
+        'route_saves', 'route_cloud', 'route_save_backups', 'route_game_files', 'route_account',
+        'console', 'return_home', 'done',
     ),
     'realHomeShortcutsAndNestedBackNavigation': (
         'enter_offline', 'library', 'back_from_home', 'game', 'switch_from_home',

@@ -20,6 +20,9 @@ EXPECTED_FILES = [
     'app/src/main/java/com/sdvsync/MainActivity.kt',
     'app/src/main/java/com/sdvsync/local/StoragePreflight.kt',
     'app/src/main/java/com/sdvsync/fileaccess/FileAccessDetector.kt',
+    'app/src/main/java/com/sdvsync/fileaccess/PrivilegedLocalRead.kt',
+    'app/src/main/java/com/sdvsync/fileaccess/PrivilegedModFolderWorker.kt',
+    'app/src/main/java/com/sdvsync/fileaccess/PrivilegedFolderBackend.kt',
     'app/src/main/java/com/sdvsync/di/AppModule.kt',
     'app/src/main/java/com/sdvsync/saves/SaveFileManager.kt',
     'app/src/main/java/com/sdvsync/download/GameDownloadManager.kt',
@@ -47,6 +50,11 @@ class NegativeSources(unittest.TestCase):
         self.assertIn(from_text,text)
         file.write_text(text.replace(from_text,to_text,1))
         with self.assertRaisesRegex(Refused,reason):check(self.root)
+
+    def test_privileged_worker_lab_guard(self):
+        self.refuses('app/src/main/java/com/sdvsync/fileaccess/PrivilegedModFolderWorker.kt',
+                     'require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))',
+                     'require(android.os.Process.myUid() in setOf(0, 2000))','LAB_GUARD_MISSING')
 
     def test_wrong_lab_package_suffix(self):self.refuses('app/build.gradle.kts','.cbnx06lab','.prod', 'LAB_GRADLE_BUILD_VARIANT_INCOMPLETE')
     def test_lab_build_config_removed(self):self.refuses('app/build.gradle.kts','"CBNX_LAB", "true"','"CBNX_LAB", "false"','LAB_GRADLE_BUILD_VARIANT_INCOMPLETE')
