@@ -349,6 +349,9 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
 
     /** Fail closed on a modified file, collision, unreadable folder, or suspicious path. */
     fun recover(): Boolean = recoverInternal(allowOrganization = false)
+    fun hasPendingRecovery(): Boolean = synchronized(processLock) {
+        !Files.notExists(journal.toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
     fun hasInterruptedOrganization(): Boolean = synchronized(processLock) { exists(journal) }
     fun recoverOrganization(): Boolean = recoverInternal(allowOrganization = true)
 

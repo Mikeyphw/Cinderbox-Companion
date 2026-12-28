@@ -52,24 +52,31 @@ object CinderboxDownloadDestination {
             return Assessment(Code.UNSAFE_PATH,
                 "Cinderbox's game path contains an unsafe or unavailable storage link.")
         }
-        if (!root.isDirectory) {
-            return Assessment(Code.CINDERBOX_NOT_CONFIGURED,
+        // Missing and inaccessible must not be conflated: Android may conceal a
+        // directory even when the permission flag is present.
+        when (LocalFolderReadPolicy.state(root)) {
+            LocalFolderState.MISSING -> return Assessment(Code.CINDERBOX_NOT_CONFIGURED,
                 "Cinderbox's storage folder was not found. Open Cinderbox to set it up first.")
+            LocalFolderState.READABLE -> Unit
+            else -> return Assessment(Code.STORAGE_INACCESSIBLE,
+                "Cinderbox's storage folder cannot be inspected. Check Android file access.")
         }
-        if (!desktop.isDirectory) {
-            return Assessment(Code.DESKTOP_NOT_CONFIGURED,
+        when (LocalFolderReadPolicy.state(desktop)) {
+            LocalFolderState.MISSING -> return Assessment(Code.DESKTOP_NOT_CONFIGURED,
                 "Cinderbox's desktop folder was not found. Open Cinderbox before downloading.")
+            LocalFolderState.READABLE -> Unit
+            else -> return Assessment(Code.STORAGE_INACCESSIBLE,
+                "Cinderbox's desktop folder cannot be inspected. Check Android file access.")
         }
-        if (!desktop.canRead() || !desktop.canWrite()) {
-            return Assessment(Code.STORAGE_INACCESSIBLE,
-                "Cinderbox's storage isn't accessible for writing. Check Android file access.")
-        }
-        if (!selected.exists()) {
-            return Assessment(Code.READY_NEW_INSTALL,
+        if (!desktop.canWrite()) return Assessment(Code.STORAGE_INACCESSIBLE,
+            "Cinderbox's storage isn't accessible for writing. Check Android file access.")
+        when (LocalFolderReadPolicy.state(selected)) {
+            LocalFolderState.MISSING -> return Assessment(Code.READY_NEW_INSTALL,
                 "Game files will be installed in Cinderbox. Write access will be checked when you start.")
-        }
-        if (!selected.isDirectory || !selected.canRead()) {
-            return Assessment(Code.STORAGE_INACCESSIBLE,
+            LocalFolderState.READABLE -> Unit
+            LocalFolderState.UNSAFE -> return Assessment(Code.STORAGE_INACCESSIBLE,
+                "Cinderbox's GameFiles path is unsafe. No game files were changed.")
+            LocalFolderState.UNAVAILABLE -> return Assessment(Code.STORAGE_INACCESSIBLE,
                 "Cinderbox's GameFiles folder cannot be accessed. No game files were changed.")
         }
         return when (M23InstallationDiscovery.game(selected).status) {

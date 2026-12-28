@@ -184,7 +184,7 @@ fun ApprovedModsScreen(
                         }
                     }
                 }
-                item {
+                if (state.error == null && !state.isLoading) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                             enabled = !state.isImportingArchive && !state.isApplyingReview && !state.isPreparingReview &&
@@ -283,11 +283,22 @@ fun ApprovedModsScreen(
                 }
                 when {
                     state.isLoading -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
-                    state.error != null -> item { ModsPanel("Mods could not be loaded", state.error.orEmpty()) {
-                        TextButton(onClick = onFixAccess) { Text("Fix file access") }
-                        TextButton(onClick = viewModel::loadInstalledMods) { Text("Retry local inventory") }
+                    state.error != null -> item {
+                        ModsPanel("Mods could not be loaded", state.error.orEmpty()) {
+                            com.sdvsync.ui.components.LocalFolderAccessPanel(
+                                destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.MODS,
+                                onFixAccess = onFixAccess,
+                                onRetryDirect = viewModel::loadInstalledMods,
+                                showModPreview = true)
+                            TextButton(onClick = { healthTab = 0 }) { Text("Inspect mod health and recovery") }
+                        }
+                    }
+                    state.installedMods.isEmpty() -> item { ModsPanel("No installed mods found", "Import a local ZIP or use Discover Mods.") {
+                        com.sdvsync.ui.components.LocalFolderAccessPanel(
+                            destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.MODS,
+                            onFixAccess = onFixAccess,
+                            onRetryDirect = viewModel::loadInstalledMods, showModPreview = true)
                     } }
-                    state.installedMods.isEmpty() -> item { ModsPanel("No installed mods found", "Import a local ZIP or use Discover Mods.") }
                     installedMods.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
                     else -> {
                         // Every selectable row comes from the same ViewModel projection as Select visible.

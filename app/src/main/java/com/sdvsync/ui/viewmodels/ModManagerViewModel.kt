@@ -382,6 +382,20 @@ class ModManagerViewModel(
             }
             ensureLocalInventory()
             loadProfiles()
+            // Revalidate cached inventory after returning from settings, even if a
+            // previous scan succeeded and no filesystem transaction changed its revision.
+            viewModelScope.launch(Dispatchers.IO) {
+                val direct = fileManager.directModsState()
+                synchronized(inventoryLock) {
+                    if (!inventoryLoading && localInventoryVisible.get() && _state.value.error == null &&
+                        (direct == com.sdvsync.local.LocalFolderState.UNAVAILABLE ||
+                            direct == com.sdvsync.local.LocalFolderState.UNSAFE ||
+                            (direct == com.sdvsync.local.LocalFolderState.MISSING && _state.value.installedMods.isNotEmpty()))) {
+                        inventoryRevision = -1L
+                        ensureLocalInventory()
+                    }
+                }
+            }
         }
     }
 
@@ -458,7 +472,11 @@ class ModManagerViewModel(
             catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to load mods", e)
                 _state.update {
-                    if (generation == inventoryGeneration.get()) it.copy(isLoading = false, error = e.message ?: "Failed to load mods") else it
+                    if (generation == inventoryGeneration.get()) it.copy(isLoading = false,
+                        error = e.message ?: "Failed to load mods", installedMods = emptyList(),
+                        displayedMods = emptyList(), updates = emptyMap(), rawUpdates = emptyMap(),
+                        ignoredUpdates = emptyMap(), compatibilityIssues = emptyList(),
+                        selectedModIds = emptySet(), selectionMode = false, bulkPreview = null) else it
                 }
             } finally {
                 synchronized(inventoryLock) {

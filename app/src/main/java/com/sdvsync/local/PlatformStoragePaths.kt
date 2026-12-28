@@ -25,7 +25,8 @@ object PlatformStoragePaths {
         "/data/user_de", "/data/user_de/0"
     )
 
-    data class Inspection(val safe: Boolean, val reason: String = "", val component: File? = null)
+    data class Inspection(val safe: Boolean, val reason: String = "", val component: File? = null,
+                          val accessUnavailable: Boolean = false)
 
     /** Package-private test seam; production never accepts caller-supplied trust paths. */
     internal fun inspect(file: File, platformAliases: Set<String>): Inspection {
@@ -42,7 +43,7 @@ object PlatformStoragePaths {
                     if (node.path !in platformAliases)
                         return Inspection(false, "Untrusted symbolic link: $shown", node)
                     if (!Files.exists(node.toPath()))
-                        return Inspection(false, "Unavailable Android storage alias: $shown", node)
+                        return Inspection(false, "Unavailable Android storage alias: $shown", node, accessUnavailable = true)
                 }
                 node = node.parentFile
             }
@@ -52,9 +53,9 @@ object PlatformStoragePaths {
         } catch (_: InvalidPathException) {
             return Inspection(false, "Invalid destination path")
         } catch (_: IOException) {
-            return Inspection(false, "Cannot resolve destination path")
+            return Inspection(false, "Cannot resolve destination path", accessUnavailable = true)
         } catch (_: SecurityException) {
-            return Inspection(false, "Destination path access denied")
+            return Inspection(false, "Destination path access denied", accessUnavailable = true)
         }
         return Inspection(true)
     }

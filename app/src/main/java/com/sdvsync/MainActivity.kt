@@ -1102,7 +1102,8 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                     onOpenGameSetup = { parentNavController.navigate("game_setup_advanced") },
                     onOpenOperationCenter = { parentNavController.navigate("operation_center") },
                     onOpenSmapi = { parentNavController.navigate("smapi_overview") },
-                    onOpenRecovery = { parentNavController.navigate("recovery_overview") }
+                    onOpenRecovery = { parentNavController.navigate("recovery_overview") },
+                    onFixAccess = { parentNavController.navigate("file_access_overview") }
                 )
             }
 

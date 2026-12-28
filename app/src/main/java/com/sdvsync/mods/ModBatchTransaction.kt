@@ -167,6 +167,9 @@ internal class ModBatchTransaction(private val privateRoot: File, private val mo
         }
     }
     /** Recovery is idempotent across further process deaths during rollback. */
+    fun hasPendingRecovery(): Boolean =
+        !java.nio.file.Files.notExists(journal.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
     @Synchronized fun recover(): Boolean {
         if (!exists(journal)) return true
         val plan = runCatching { parse() }.getOrNull() ?: return false

@@ -131,6 +131,9 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
     }
 
     /** Only automatic recovery of a *missing* target; ambiguity is never deleted. */
+    fun hasPendingRecovery(): Boolean =
+        !java.nio.file.Files.notExists(journal.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
     fun recover(): Boolean {
         if (!journal.exists()) return true
         val data = Properties().apply { journal.inputStream().use { load(it) } }

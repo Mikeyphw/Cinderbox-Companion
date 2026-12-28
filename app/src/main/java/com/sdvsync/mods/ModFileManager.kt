@@ -8,6 +8,8 @@ import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.cinderbox.CinderboxLabBoundary
 import com.sdvsync.BuildConfig
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.local.LocalFolderReadPolicy
+import com.sdvsync.local.LocalFolderState
 import com.sdvsync.mods.models.InstallResult
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModProfile
@@ -74,7 +76,8 @@ class ModFileManager(
         _inventoryChanges.update { InventoryChange(it.revision + 1, installed) }
     }
 
-    fun isModsDirAccessible(): Boolean = modsDir.exists() && modsDir.isDirectory && modsDir.canRead()
+    fun directModsState(): LocalFolderState = LocalFolderReadPolicy.state(modsDir)
+    fun isModsDirAccessible(): Boolean = directModsState() == LocalFolderState.READABLE
 
     /** Independent observation, even when strict inventory or recovery fails. */
     @Synchronized fun scanHealth(): ModHealthReport = ModHealth.scan(modsDir, parser::parse)
@@ -215,17 +218,20 @@ class ModFileManager(
      * Scan the Mods/ directory and parse all installed mods.
      */
     @Synchronized fun listInstalledMods(): List<InstalledMod> {
+        // Do not recover or migrate anything until the actual Mods root is readable.
+        when (LocalFolderReadPolicy.state(modsDir)) {
+            LocalFolderState.MISSING -> {
+                check(!bulkTransactions.hasPendingRecovery() &&
+                    !batchTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() &&
+                    !safety.hasPendingRecovery()) { "Mods folder missing with pending recovery. Review existing transactions." }
+                return emptyList()
+            }
+            LocalFolderState.READABLE -> Unit
+            else -> error("Cannot read the Cinderbox Mods directory. Check direct file access.")
+        }
         check(bulkTransactions.recover()) { "Bulk recovery requires manual inspection" }
         check(batchTransactions.recover()) { "Mod batch recovery requires manual inspection" }
         check(profileTransactions.recover()) { "Profile recovery needs manual review" }
-        if (!modsDir.exists()) {
-            val parent = modsDir.parentFile
-            check(parent != null && parent.isDirectory && parent.canRead() &&
-                java.nio.file.Files.notExists(modsDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                "Cannot read the Cinderbox Mods directory. Grant direct file access and retry."
-            }
-            return emptyList()
-        }
 
         // Preserve legacy .disabled migration without moving the containing category.
         check(safety.recover()) { "An interrupted mod operation needs recovery" }
