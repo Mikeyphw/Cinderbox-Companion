@@ -76,12 +76,12 @@ class ModsUxContract(unittest.TestCase):
                          ['Explore','Search','Categories','Collections','Saved'])
         self.assertEqual([t[3] for t in tabs if t[1] == 'STEAM'],
                          ['Saves','Cloud','Backups','Game files','Account'])
-        self.assertIn('WorkspaceNavigationPolicy.tabs(selected.workspace)', chrome)
+        self.assertIn('PrimaryDestination.entries.chunked(columns)', chrome)
+        self.assertIn('PrimaryNavigationPolicy.tools(section)', chrome)
         self.assertIn('role = Role.Tab', chrome)
         self.assertIn('WorkspaceNavigationPolicy.primaryRoute(requested)', main)
-        self.assertIn('WorkspaceNavigationPolicy.rememberedTab(workspace, remembered)', main)
-        for key in ('lastLocal', 'lastDiscover', 'lastSteam'):
-            self.assertIn('var ' + key + ' by rememberSaveable', main)
+        self.assertIn('PrimaryNavigationPolicy.startupRoute(workspacePrefs.getString("active", null))', main)
+        self.assertIn('PrimaryBottomBar(activePrimary', main)
         self.assertIn('saveState = true', main)
         self.assertIn('restoreState = true', main)
         self.assertIn('showLegacyBottomBar = false', main)

@@ -38,7 +38,41 @@ object WorkspaceNavigationPolicy {
     /** Old parent requests continue to work. No arbitrary route may be supplied here. */
     fun primaryRoute(route: String?): String? = when (route) {
         "discover" -> WorkspaceTab.EXPLORE.route
-        OVERVIEW, SETTINGS -> route
+        OVERVIEW, SETTINGS, PrimaryNavigationPolicy.CONSOLE -> route
         else -> tabForRoute(route)?.route
     }
+}
+
+/** Visible destinations are independent of the legacy route grouping. */
+enum class PrimaryDestination(val title: String, val route: String, val testTag: String) {
+    GAME("Game", WorkspaceTab.GAME_FILES.route, WorkspaceTab.GAME_FILES.testTag),
+    MODS("Mods", WorkspaceTab.LIBRARY.route, WorkspaceTab.LIBRARY.testTag),
+    DISCOVER("Discover", WorkspaceTab.EXPLORE.route, WorkspaceTab.EXPLORE.testTag),
+    SAVES("Saves", WorkspaceTab.SAVES.route, WorkspaceTab.SAVES.testTag),
+    CONSOLE("Console", "smapi_console", "cbfinal.console")
+}
+
+object PrimaryNavigationPolicy {
+    const val CONSOLE = "smapi_console"
+
+    /** Every legacy destination has exactly one owner; Settings/Overview are overlays. */
+    fun owner(route: String?): PrimaryDestination? = when (WorkspaceNavigationPolicy.tabForRoute(route)) {
+        WorkspaceTab.GAME_FILES, WorkspaceTab.ACCOUNT -> PrimaryDestination.GAME
+        WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES,
+        WorkspaceTab.HEALTH, WorkspaceTab.MOD_BACKUPS -> PrimaryDestination.MODS
+        WorkspaceTab.EXPLORE, WorkspaceTab.SEARCH, WorkspaceTab.CATEGORIES,
+        WorkspaceTab.COLLECTIONS, WorkspaceTab.SAVED -> PrimaryDestination.DISCOVER
+        WorkspaceTab.SAVES, WorkspaceTab.CLOUD, WorkspaceTab.SAVE_BACKUPS -> PrimaryDestination.SAVES
+        null -> if (route == CONSOLE) PrimaryDestination.CONSOLE else null
+    }
+
+    fun tools(destination: PrimaryDestination): List<WorkspaceTab> =
+        WorkspaceTab.entries.filter { owner(it.route) == destination && it.route != destination.route }
+
+    /** Retain the v1 active route if still supported; never restore an overlay or arbitrary route. */
+    fun startupRoute(remembered: String?): String =
+        remembered?.takeIf { owner(it) != null } ?: PrimaryDestination.MODS.route
+
+    /** Five icon targets fit at 240dp. Smaller windows alone require a second row. */
+    fun columns(widthDp: Float): Int = if (widthDp >= 240f) 5 else 3
 }

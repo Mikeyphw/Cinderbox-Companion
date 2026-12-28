@@ -100,8 +100,10 @@ class NexR4OfflineSavedTest {
     }
 
     @Test fun offlineSavedDetailIsMetadataOnlyWithoutProviderTraffic() {
-        compose.onNodeWithTag("cbwork01.workspace.discover").performClick()
-        compose.onNodeWithTag(WorkspaceTab.SAVED.testTag).performClick().assertIsSelected()
+        compose.onNodeWithTag(WorkspaceTab.EXPLORE.testTag).performClick()
+        compose.onNodeWithTag("cbfinal.tools").performClick()
+        compose.onNodeWithTag(WorkspaceTab.SAVED.testTag).performClick()
+        compose.onNodeWithTag(WorkspaceTab.EXPLORE.testTag).assertIsSelected()
         compose.onNodeWithTag("cinderbox.screen.discover")
             .performScrollToNode(hasText(MOD_NAME))
         compose.onNodeWithText(MOD_NAME).assertIsDisplayed()

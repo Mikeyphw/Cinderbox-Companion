@@ -58,7 +58,7 @@ private suspend fun readLogTail(context: Context, uri: Uri): List<String> = with
 }
 
 @Composable
-fun SmapiConsoleScreen(onBack: () -> Unit) {
+fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var selectedUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -116,7 +116,7 @@ fun SmapiConsoleScreen(onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().testTag("cbfinal.console.screen").padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
             Text("Console", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = { picker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) }) {
                 Icon(Icons.Outlined.FolderOpen, "Open SMAPI log")

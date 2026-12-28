@@ -36,10 +36,10 @@ def local_first_start(activity: str, navigation: str) -> bool:
         and 'startDestination = startupRoute' in main
         and re.search(
             r'val startupRoute = rememberSaveable \{\s*'
-            r'WorkspaceNavigationPolicy\.tabForRoute\(workspacePrefs\.getString\("active", null\)\)'
-            r'\?\.route \?: WorkspaceTab\.LIBRARY\.route\s*\}', main) is not None
+            r'PrimaryNavigationPolicy\.startupRoute\(workspacePrefs\.getString\("active", null\)\)\s*\}', main) is not None
         and 'LIBRARY(Workspace.LOCAL, "mods", "Library")' in navigation
         and 'fun tabForRoute(route: String?): WorkspaceTab? = WorkspaceTab.entries.firstOrNull { it.route == route }' in navigation
+        and 'remembered?.takeIf { owner(it) != null } ?: PrimaryDestination.MODS.route' in navigation
         and 'composable(tab.route)' in main
         and 'WorkspaceTab.LIBRARY, WorkspaceTab.PROFILES, WorkspaceTab.UPDATES' in main
     )

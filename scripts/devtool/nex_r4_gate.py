@@ -47,8 +47,8 @@ def check(root:Path=ROOT)->list[str]:
          'NEX_R4_REAL_MAIN_ACTIVITY_SAVED_OFFLINE_PASS')) and
          android.count('NEX_R4_REFUSED_PROVIDER_CALL')>=2,
       'real user journey': all(s in android for s in (
-         'cbwork01.workspace.discover', 'WorkspaceTab.SAVED.testTag',
-         'performClick().assertIsSelected()', 'cinderbox.screen.discover',
+         'cbfinal.tools', 'WorkspaceTab.SAVED.testTag',
+         'WorkspaceTab.EXPLORE.testTag).assertIsSelected()', 'cinderbox.screen.discover',
          'onNodeWithTag("nex.r4.configure-nexus").assertExists()',
          'onNodeWithText("Open live Nexus details").assertDoesNotExist()',
          'hasText(MOD_NAME)', 'nex.r2.card',
