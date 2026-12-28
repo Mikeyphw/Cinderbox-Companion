@@ -83,7 +83,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                 Text(ModUpdateInsight.freshness(state.lastUpdateCheckMs, System.currentTimeMillis()) +
                     " · Cached versions are advisory; archives require review.", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { model.checkForUpdates() }, enabled = !busy && !state.isCheckingUpdates) { Text("Check metadata") }
+                    OutlinedButton(onClick = { model.checkForUpdates() }, enabled = !busy && !state.isCheckingUpdates, border = null) { Text("Check metadata") }
                     TextButton(onClick = { onClose(); onManage() }, enabled = !busy) { Text("Retained snapshots") }
                 }
                 if (busy || state.isCheckingUpdates) LinearProgressIndicator(Modifier.fillMaxWidth())

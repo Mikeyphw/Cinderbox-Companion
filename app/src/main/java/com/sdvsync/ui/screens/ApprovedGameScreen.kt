@@ -1,7 +1,6 @@
 package com.sdvsync.ui.screens
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -103,10 +102,10 @@ fun ApprovedGameScreen(
             viewModel.refreshInstalledVersions()
             viewModel.refreshSelectedDirectoryHealth()
             viewModel.refreshProtectedUpdateStatus()
-        }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.game.refresh")) { Text("Refresh local checks") }
+        }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.game.refresh"), border = null) { Text("Refresh local checks") }
         Spacer(Modifier.height(18.dp))
         Surface(Modifier.fillMaxWidth(), color = Dark.Paper, shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, Dark.Line)) {
+            border = null) {
             Column {
                 GameLandscape()
                 Column(Modifier.padding(14.dp)) {
@@ -153,7 +152,7 @@ fun ApprovedGameScreen(
         GameSection("Install & download")
         Spacer(Modifier.height(10.dp))
         Surface(Modifier.fillMaxWidth(), color = Dark.Paper,
-            shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Dark.Line)) {
+            shape = RoundedCornerShape(20.dp), border = null) {
             Column(Modifier.padding(15.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Dark.WarnBackground),
@@ -195,7 +194,7 @@ fun ApprovedGameScreen(
         GameSection("Modding environment")
         Spacer(Modifier.height(10.dp))
         Surface(Modifier.fillMaxWidth(), color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, Dark.Line)) {
+            border = null) {
             Column(Modifier.padding(15.dp)) {
                 Text("SMAPI & game support", color = Dark.Ink,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
@@ -212,7 +211,7 @@ fun ApprovedGameScreen(
         GameSection("Storage & recovery")
         Spacer(Modifier.height(10.dp))
         Surface(Modifier.fillMaxWidth(), color = Dark.Paper,
-            shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Dark.Line)) {
+            shape = RoundedCornerShape(18.dp), border = null) {
             Column(Modifier.padding(15.dp)) {
                 Text(location.title, color = Dark.Ink,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
@@ -299,7 +298,7 @@ private fun GameSmallAction(text: String, onClick: () -> Unit, modifier: Modifie
         }
     } else {
         OutlinedButton(onClick = onClick, modifier = modifier.heightIn(min = 44.dp),
-            shape = RoundedCornerShape(11.dp), border = BorderStroke(1.dp, Dark.Line)) {
+            shape = RoundedCornerShape(11.dp), border = null) {
             Text(text, color = Dark.Ink, style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.Center)
         }

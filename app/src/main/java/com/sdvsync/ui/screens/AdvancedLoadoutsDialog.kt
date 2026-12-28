@@ -119,7 +119,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("Profiles", "Saves", "Configs").forEachIndexed { i, title ->
                         FilterChip(selected = tab == i, onClick = { tab = i; search = "" },
-                            modifier = Modifier.weight(1f), label = { Text(title) })
+                            modifier = Modifier.weight(1f), label = { Text(title) }, border = null)
                     }
                 }
                 ProfilePicker("Selected profile", data?.profiles.orEmpty(), selectedId, !busy) { selectedId = it }
@@ -136,7 +136,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                     }) { Text("Save current") }
                                     OutlinedButton(enabled = !busy && data != null, onClick = {
                                         importLauncher.launch(arrayOf("application/json", "text/plain"))
-                                    }) { Text("Import JSON") }
+                                    }, border = null) { Text("Import JSON") }
                                 }
                             }
                             selected?.let { profile ->
@@ -185,7 +185,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                             check(receipt.status(mods) == "UNDO_AVAILABLE") { "Inventory changed" }
                                             pendingPlan = AdvancedLoadoutPolicy.plan(receipt.rollbackProfile(), mods, false, false) to receipt
                                         }
-                                    }) { Text("Review undo last switch") }
+                                    }, border = null) { Text("Review undo last switch") }
                                 }
                                 if (!embedded) TextButton(enabled = !busy, onClick = { onClose(); onManage() }) { Text("Open existing profile manager") }
                             }
@@ -358,7 +358,7 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
 private fun ProfilePicker(label: String, profiles: List<ModProfile>, selected: String?, enabled: Boolean, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(enabled = enabled && profiles.isNotEmpty(), onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(enabled = enabled && profiles.isNotEmpty(), onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(), border = null) {
             Text("$label: ${profiles.firstOrNull { it.id == selected }?.name ?: "Choose"}")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

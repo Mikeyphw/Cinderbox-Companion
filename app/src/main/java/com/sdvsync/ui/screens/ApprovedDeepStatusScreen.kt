@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -134,7 +133,7 @@ fun ApprovedDeepStatusContent(
             color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
 
         Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 if (isQueue) {
                     DeepStatusRow("Game transfer", state.gameTransfer,
@@ -180,7 +179,7 @@ fun ApprovedDeepStatusContent(
         } else {
             Button(onClick = onOpenAdvancedSettings, modifier = Modifier.fillMaxWidth()
                 .testTag("cinderbox.deep.open-settings")) { Text("Review access settings") }
-            OutlinedButton(onClick = onOpenHealth, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onOpenHealth, modifier = Modifier.fillMaxWidth(), border = null) {
                 Text("Inspect installation health")
             }
         }

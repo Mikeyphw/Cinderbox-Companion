@@ -97,9 +97,9 @@ internal fun NexusPairingPanel() {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { NexusPairingBridge.revoke(); state = NexusPairingBridge.snapshot() },
-                        modifier = Modifier.testTag("cbnx03.pairing.revoke")) { Text("Revoke") }
+                        modifier = Modifier.testTag("cbnx03.pairing.revoke"), border = null) { Text("Revoke") }
                     OutlinedButton(onClick = { NexusPairingBridge.stop(); state = NexusPairingBridge.snapshot() },
-                        modifier = Modifier.testTag("cbnx03.pairing.stop")) { Text("Stop") }
+                        modifier = Modifier.testTag("cbnx03.pairing.stop"), border = null) { Text("Stop") }
                 }
             }
         }
@@ -142,7 +142,7 @@ internal fun NexusPairingPanel() {
                     )
                     busy = false
                 }
-            }, modifier = Modifier.testTag("cbnx06.lab03a.preview-synthetic")) {
+            }, modifier = Modifier.testTag("cbnx06.lab03a.preview-synthetic"), border = null) {
                 Text("Preview synthetic ZIP (LAB only)")
             }
             lab03Outcome?.let { Text(it, modifier = Modifier.testTag("cbnx06.lab03a.result"),
@@ -164,7 +164,7 @@ internal fun NexusPairingPanel() {
                     )
                     busy = false
                 }
-            }, modifier = Modifier.testTag("cbnx06.lab03d.stage-synthetic")) {
+            }, modifier = Modifier.testTag("cbnx06.lab03d.stage-synthetic"), border = null) {
                 Text("Stage and verify synthetic archive (LAB only)")
             }
             lab03dOutcome?.let {
@@ -178,11 +178,11 @@ internal fun NexusPairingPanel() {
                 style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !busy, onClick = { lab04Action = "INSTALL" },
-                    modifier = Modifier.testTag("cbnx06.lab04.request-install")) {
+                    modifier = Modifier.testTag("cbnx06.lab04.request-install"), border = null) {
                     Text("Install synthetic mod (LAB)")
                 }
                 OutlinedButton(enabled = !busy, onClick = { lab04Action = "ROLLBACK" },
-                    modifier = Modifier.testTag("cbnx06.lab04.request-rollback")) {
+                    modifier = Modifier.testTag("cbnx06.lab04.request-rollback"), border = null) {
                     Text("Rollback synthetic mod (LAB)")
                 }
             }
@@ -262,7 +262,7 @@ internal fun NexusPairingPanel() {
                             refreshInbox()
                             busy = false
                         }
-                    }, modifier = Modifier.testTag("cbnx03b.handoff.open-exact")) {
+                    }, modifier = Modifier.testTag("cbnx03b.handoff.open-exact"), border = null) {
                         Text(if (BuildConfig.CBNX_LAB) "Review file page (LAB)" else "Open exact Nexus file")
                     }
                     if (BuildConfig.CBNX_LAB &&
@@ -394,7 +394,7 @@ internal fun NexusPairingPanel() {
                 state.connected, state.handoffEnabled, historyResult.isSuccess,
                 historyResult.getOrNull()?.map { it.status }.orEmpty(), journalResult.isSuccess,
                 journalResult.getOrNull().orEmpty())
-        }, modifier = Modifier.testTag("cbnx05b.diagnostics.preview")) { Text("Preview support summary") }
+        }, modifier = Modifier.testTag("cbnx05b.diagnostics.preview"), border = null) { Text("Preview support summary") }
         val ready = diagnosticPreview
         if (ready != null) {
             Text(ready, style = MaterialTheme.typography.bodySmall,
@@ -406,7 +406,7 @@ internal fun NexusPairingPanel() {
                 }
                 runCatching { context.startActivity(Intent.createChooser(share, "Share support summary")) }
                     .onFailure { problem = true }
-            }, modifier = Modifier.testTag("cbnx05b.diagnostics.share")) {
+            }, modifier = Modifier.testTag("cbnx05b.diagnostics.share"), border = null) {
                 Text("Share this summary")
             }
             TextButton(onClick = { diagnosticPreview = null }) { Text("Hide summary") }

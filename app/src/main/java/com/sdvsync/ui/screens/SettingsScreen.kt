@@ -329,7 +329,7 @@ fun SettingsScreen(
                             onClick = { viewModel.setFileAccessMode(null) },
                             label = { Text(stringResource(R.string.settings_file_access_auto)) },
                             colors = filterChipColors,
-                            shape = RectangleShape
+                            shape = RectangleShape, border = null
                         )
                         if (!BuildConfig.CBNX_LAB) {
                             // Root is never auto-probed. Selecting this chip is explicit opt-in.
@@ -338,7 +338,7 @@ fun SettingsScreen(
                             onClick = { confirmRoot = true },
                             label = { Text("Root (opt-in)") },
                             colors = filterChipColors,
-                            shape = RectangleShape
+                            shape = RectangleShape, border = null
                         )
                         }
                         state.availableModes.filterNot { it.equals("root", ignoreCase = true) }.forEach { mode ->
@@ -347,7 +347,7 @@ fun SettingsScreen(
                                 onClick = { viewModel.setFileAccessMode(mode) },
                                 label = { Text(strategyDisplayName(mode)) },
                                 colors = filterChipColors,
-                                shape = RectangleShape
+                                shape = RectangleShape, border = null
                             )
                         }
                     }
@@ -527,7 +527,7 @@ fun SettingsScreen(
             val legacyEnabled by NexusPairingBridge.legacyEnabled.collectAsState()
             if (!BuildConfig.CBNX_LAB) {
                 OutlinedButton(onClick = { NexusPairingBridge.setLegacyOptIn(!legacyEnabled) },
-                    modifier = Modifier.testTag("cbus05.legacy.toggle")) {
+                    modifier = Modifier.testTag("cbus05.legacy.toggle"), border = null) {
                     Text(if (legacyEnabled) "Disable legacy Firefox pairing" else "Enable temporary legacy pairing")
                 }
             }

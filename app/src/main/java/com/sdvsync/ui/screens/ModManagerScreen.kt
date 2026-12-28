@@ -390,26 +390,26 @@ fun ModManagerScreen(
                                     selected = state.filter == ModFilter.ALL,
                                     onClick = { viewModel.setFilter(ModFilter.ALL) },
                                     label = { Text(stringResource(R.string.mods_filter_all)) },
-                                    colors = filterChipColors
+                                    colors = filterChipColors, border = null
                                 )
                                 FilterChip(
                                     selected = state.filter == ModFilter.ENABLED,
                                     onClick = { viewModel.setFilter(ModFilter.ENABLED) },
                                     label = { Text(stringResource(R.string.mods_filter_enabled)) },
-                                    colors = filterChipColors
+                                    colors = filterChipColors, border = null
                                 )
                                 FilterChip(
                                     selected = state.filter == ModFilter.DISABLED,
                                     onClick = { viewModel.setFilter(ModFilter.DISABLED) },
                                     label = { Text(stringResource(R.string.mods_filter_disabled)) },
-                                    colors = filterChipColors
+                                    colors = filterChipColors, border = null
                                 )
                                 if (state.updates.isNotEmpty()) {
                                     FilterChip(
                                         selected = state.filter == ModFilter.HAS_UPDATE,
                                         onClick = { viewModel.setFilter(ModFilter.HAS_UPDATE) },
                                         label = { Text(stringResource(R.string.mods_filter_has_update)) },
-                                        colors = filterChipColors
+                                        colors = filterChipColors, border = null
                                     )
                                 }
                             }
@@ -771,7 +771,7 @@ private fun ProfileSection(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                            ), border = null
                         )
                         TextButton(onClick = { onExport(profile) }) { Text("Export") }
                         TextButton(onClick = { onNote(profile) }, enabled = !profile.isProtected) {

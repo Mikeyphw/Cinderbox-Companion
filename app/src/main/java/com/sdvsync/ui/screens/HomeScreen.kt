@@ -112,7 +112,7 @@ fun HomeScreen(
         Spacer(Modifier.height(12.dp))
         if (!isSteamConnected && !welcomeDismissed) {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(20.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line),
+                border = null,
                 modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(15.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
@@ -138,7 +138,7 @@ fun HomeScreen(
                         }
                         OutlinedButton(onClick = { welcomeDismissed = true },
                             shape = RoundedCornerShape(11.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line)) {
+                            border = null) {
                             Text("Not now", color = Dark.Ink, style = MaterialTheme.typography.labelMedium)
                         }
                     }
@@ -146,7 +146,7 @@ fun HomeScreen(
             }
         } else {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line)) {
+                border = null) {
                 Text(if (isSteamConnected)
                     "Steam is connected. Available features still require verified entitlement and access."
                 else "Using local mode. Connect Steam in More when you need it.",
@@ -165,7 +165,7 @@ fun HomeScreen(
         HomeSectionTitle("Quick actions")
         Spacer(Modifier.height(11.dp))
         Surface(color = Dark.Paper, shape = RoundedCornerShape(19.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line)) {
+            border = null) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
                 HomeAction("▣", "Open local saves", "Farmer details, backups and history", onOpenSaves)
                 HomeDivider()
@@ -178,7 +178,7 @@ fun HomeScreen(
         HomeSectionTitle("Recent activity", "All activity", onOpenOperationCenter)
         Spacer(Modifier.height(10.dp))
         Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line),
+            border = null,
             modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenOperationCenter)) {
             Column(Modifier.padding(16.dp)) {
                 Text("Activity & operations", color = Dark.Ink,
@@ -293,7 +293,7 @@ private fun ApprovedStatCard(title: String, count: String, desc: String,
                              onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier = modifier.heightIn(min = 99.dp).clickable(onClick = onClick),
         color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Dark.Line)) {
+        border = null) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = Dark.Muted,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp))

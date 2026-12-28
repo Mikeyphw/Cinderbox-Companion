@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -84,7 +83,7 @@ private fun CinderboxModsAction(label: String, key: String,
         modifier = modifier.heightIn(min = 48.dp)
             .testTag("cinderbox.advanced-mods.action.$key"),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Dark.Line),
+        border = null,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Dark.Ink)) {
         Text(label, style = MaterialTheme.typography.labelLarge)
     }
@@ -99,7 +98,7 @@ fun CinderboxAdvancedModsEmpty(
 ) {
     Surface(modifier = Modifier.fillMaxWidth().testTag("cinderbox.advanced-mods.empty"),
         color = Dark.Paper, shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Dark.Line)) {
+        border = null) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("YOUR MOD LIBRARY", color = Dark.Forest,
                 style = MaterialTheme.typography.labelSmall)
@@ -114,13 +113,13 @@ fun CinderboxAdvancedModsEmpty(
             OutlinedButton(onClick = onImportZip,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("cinderbox.advanced-mods.empty.import-zip"),
-                shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Dark.Line)) {
+                shape = RoundedCornerShape(12.dp), border = null) {
                 Text("Import ZIP", color = Dark.Ink)
             }
             OutlinedButton(onClick = onImportProfile,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("cinderbox.advanced-mods.empty.import-profile"),
-                shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Dark.Line)) {
+                shape = RoundedCornerShape(12.dp), border = null) {
                 Text("Import profile JSON", color = Dark.Ink)
             }
             Text("Imports require explicit review. No existing mod files are changed by this screen.",

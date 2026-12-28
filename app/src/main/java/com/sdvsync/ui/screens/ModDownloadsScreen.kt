@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -230,7 +229,7 @@ fun ModDownloadsScreen(
             style = MaterialTheme.typography.bodyMedium, color = Dark.Muted)
         if (!BuildConfig.CBNX_LAB) {
             var batchOpen by remember { mutableStateOf(false) }
-            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+            Surface(color = Dark.Paper, border = null,
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().testTag("cbusf07.dashboard")) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { batchOpen = !batchOpen }) {
@@ -266,7 +265,7 @@ fun ModDownloadsScreen(
                     }) { Text("Dismiss tracking") } },
                     dismissButton = { TextButton(onClick = { dismissRequest = null }) { Text("Keep") } })
             }
-            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+            Surface(color = Dark.Paper, border = null,
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
                     .testTag("cbus02.downloads.admission")) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -328,7 +327,7 @@ fun ModDownloadsScreen(
                 }
             }
         }
-        if (showLegacy) Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+        if (showLegacy) Surface(color = Dark.Paper, border = null,
             shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
                 .testTag("cbnx05b.downloads.companion")) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -346,9 +345,9 @@ fun ModDownloadsScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !showUpdates, onClick = { showUpdates = false },
-                label = { Text("Download queue") }, modifier = Modifier.testTag("cbnx04d.download-tab"))
+                label = { Text("Download queue") }, modifier = Modifier.testTag("cbnx04d.download-tab"), border = null)
             FilterChip(selected = showUpdates, onClick = { showUpdates = true },
-                label = { Text("Updates") }, modifier = Modifier.testTag("cbnx04d.updates-tab"))
+                label = { Text("Updates") }, modifier = Modifier.testTag("cbnx04d.updates-tab"), border = null)
         }
         if (showUpdates) {
             Cbnx04UpdatesDashboard(reviewState,
@@ -358,7 +357,7 @@ fun ModDownloadsScreen(
                 onOpenNexusMod = onOpenMod)
         } else {
         if (reviewCount > 0) {
-            Surface(color = Dark.Paper, border = BorderStroke(1.dp, Dark.Line),
+            Surface(color = Dark.Paper, border = null,
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Mod archive needs attention", color = Dark.Ink,
@@ -372,7 +371,7 @@ fun ModDownloadsScreen(
         }
 
         Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, Dark.Line)) {
+            border = null) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -396,13 +395,13 @@ fun ModDownloadsScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (option in listOf("All", "Active", "Attention", "Finished")) {
                 FilterChip(selected = filter == option, onClick = { filter = option },
-                    label = { Text(option, style = MaterialTheme.typography.labelSmall) })
+                    label = { Text(option, style = MaterialTheme.typography.labelSmall) }, border = null)
             }
         }
 
         if (visible.isEmpty()) {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+                border = null, modifier = Modifier.fillMaxWidth()) {
                 Text("No downloads in this view. New Nexus downloads appear here automatically.",
                     color = Dark.Muted, modifier = Modifier.padding(16.dp))
             }
@@ -427,11 +426,11 @@ fun ModDownloadsScreen(
         }
         if (records.any { it.status in setOf("INSTALLED", "COMPLETED", "CANCELLED", "FAILED", "DISCARDED") }) {
             if (historyError) Text("History retained: could not preserve exact batch outcome evidence.", color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = { historyError = runCatching { journal.clearHistory() }.isFailure }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { historyError = runCatching { journal.clearHistory() }.isFailure }, modifier = Modifier.fillMaxWidth(), border = null) {
                 Text("Clear finished history")
             }
         }
-        OutlinedButton(onClick = onOpenOperations, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = onOpenOperations, modifier = Modifier.fillMaxWidth(), border = null) {
             Text("Open operation center")
         }
         } // Download queue is hidden while the native Updates view is selected.
@@ -451,7 +450,7 @@ internal fun DownloadRecordCard(record: ModDownloadRecord, current: ModDownloadS
     val fraction = if (record.total > 0) (record.received.toFloat() / record.total)
         .coerceIn(0f, 1f) else null
     Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()
+        border = null, modifier = Modifier.fillMaxWidth()
             .testTag("cbnx02.downloads.job")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             if (fromNotification) Text("Opened from notification", color = Dark.Forest,
@@ -499,12 +498,12 @@ internal fun DownloadRecordCard(record: ModDownloadRecord, current: ModDownloadS
                         style = MaterialTheme.typography.labelSmall)
                 }
                 if (record.modId.isNotBlank()) {
-                    OutlinedButton(onClick = { onOpenMod(record.modId) }) { Text("Mod details") }
+                    OutlinedButton(onClick = { onOpenMod(record.modId) }, border = null) { Text("Mod details") }
                 }
                 if (record.source == "nexus" && record.modId.isNotBlank() &&
                     record.fileId.isNotBlank()) {
                     OutlinedButton(onClick = onInspectEvidence,
-                        modifier = Modifier.testTag("cbnx05.evidence.open")) {
+                        modifier = Modifier.testTag("cbnx05.evidence.open"), border = null) {
                         Text("Evidence details")
                     }
                 }

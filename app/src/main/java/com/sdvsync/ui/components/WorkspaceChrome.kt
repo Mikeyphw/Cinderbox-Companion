@@ -5,6 +5,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,7 +27,7 @@ import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
                     onSelect: (Workspace) -> Unit, onQueue: () -> Unit,
                     onSettings: () -> Unit, onOverview: () -> Unit,
-                    onOperations: () -> Unit, onInstallations: () -> Unit, onCheckUpdates: () -> Unit = {}) {
+                    onOperations: () -> Unit, onInstallations: () -> Unit, onCheckUpdates: () -> Unit = {}, onConsole: () -> Unit = {}) {
     var expanded by remember { mutableStateOf(false) }
     val switcher: @Composable (Modifier) -> Unit = { modifier ->
         Box(modifier) {
@@ -57,17 +60,21 @@ fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
     }
     val globalActions: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onQueue, contentPadding = PaddingValues(horizontal = 4.dp),
+            IconButton(onClick = onQueue,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cbwork01.global.downloads")) {
-                Text("Queue", color = Dark.Forest, textAlign = TextAlign.Center)
+                Icon(Icons.Outlined.Download, contentDescription = "Queue", tint = Dark.Ink)
             }
-            TextButton(onClick = onOperations, contentPadding = PaddingValues(horizontal = 4.dp),
+            IconButton(onClick = onOperations,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cbwork07.global.activity")) {
-                Text("Activity", color = Dark.Forest, textAlign = TextAlign.Center)
+                Icon(Icons.Outlined.History, contentDescription = "Activity", tint = Dark.Ink)
             }
-            TextButton(onClick = onSettings, contentPadding = PaddingValues(horizontal = 4.dp),
+            IconButton(onClick = onConsole,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cbfinal.console")) {
+                Icon(Icons.Outlined.Terminal, contentDescription = "SMAPI console", tint = Dark.Ink)
+            }
+            IconButton(onClick = onSettings,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cbwork01.global.settings")) {
-                Text("More", color = Dark.Forest, textAlign = TextAlign.Center)
+                Icon(Icons.Outlined.Settings, contentDescription = "More", tint = Dark.Ink)
             }
         }
     }
@@ -90,7 +97,6 @@ fun WorkspaceTopBar(active: Workspace?, globalTitle: String,
 fun WorkspaceBottomBar(selected: WorkspaceTab, onSelect: (WorkspaceTab) -> Unit) {
     Surface(color = Dark.Paper, modifier = Modifier.fillMaxWidth().testTag("cinderbox.shell.bottomnav")) {
         Column {
-            HorizontalDivider(color = Dark.Line)
             BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()
                 .selectableGroup().padding(horizontal = 4.dp, vertical = 4.dp)) {
                 val columns = WorkspaceLayoutPolicy.tabColumns(maxWidth.value, LocalDensity.current.fontScale)
@@ -106,9 +112,9 @@ fun WorkspaceBottomBar(selected: WorkspaceTab, onSelect: (WorkspaceTab) -> Unit)
                                         .selectable(selected = active, role = Role.Tab) { onSelect(tab) }) {
                                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 3.dp, vertical = 4.dp),
                                         contentAlignment = Alignment.Center) {
-                                        Text(tab.title, color = if (active) Dark.Forest else Dark.Muted,
-                                            textAlign = TextAlign.Center,
-                                            style = MaterialTheme.typography.labelMedium)
+                                        Icon(workspaceIcon(tab), contentDescription = tab.title,
+                                            tint = if (active) Dark.Forest else Dark.Muted,
+                                            modifier = Modifier.size(24.dp))
                                     }
                                 }
                             }
@@ -118,4 +124,23 @@ fun WorkspaceBottomBar(selected: WorkspaceTab, onSelect: (WorkspaceTab) -> Unit)
             }
         }
     }
+}
+
+/** Stable per-destination icon mapping; the semantic label stays available to TalkBack. */
+private fun workspaceIcon(tab: WorkspaceTab): ImageVector = when (tab) {
+    WorkspaceTab.LIBRARY -> Icons.Outlined.Folder
+    WorkspaceTab.PROFILES -> Icons.Outlined.Layers
+    WorkspaceTab.UPDATES -> Icons.Outlined.SystemUpdate
+    WorkspaceTab.HEALTH -> Icons.Outlined.HealthAndSafety
+    WorkspaceTab.MOD_BACKUPS -> Icons.Outlined.Inventory2
+    WorkspaceTab.EXPLORE -> Icons.Outlined.Explore
+    WorkspaceTab.SEARCH -> Icons.Outlined.Search
+    WorkspaceTab.CATEGORIES -> Icons.Outlined.Category
+    WorkspaceTab.COLLECTIONS -> Icons.Outlined.CollectionsBookmark
+    WorkspaceTab.SAVED -> Icons.Outlined.BookmarkBorder
+    WorkspaceTab.SAVES -> Icons.Outlined.Save
+    WorkspaceTab.CLOUD -> Icons.Outlined.Cloud
+    WorkspaceTab.SAVE_BACKUPS -> Icons.Outlined.Inventory2
+    WorkspaceTab.GAME_FILES -> Icons.Outlined.SportsEsports
+    WorkspaceTab.ACCOUNT -> Icons.Outlined.AccountCircle
 }

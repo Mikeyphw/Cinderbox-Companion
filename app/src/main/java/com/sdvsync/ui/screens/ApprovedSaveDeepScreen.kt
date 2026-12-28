@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -141,7 +140,7 @@ fun ApprovedSaveDeepContent(
             else "Backup inventory is read-only here. Listed snapshots are not proof that a restore will succeed.",
             color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
         Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, Dark.Line), modifier = Modifier.fillMaxWidth()) {
+            border = null, modifier = Modifier.fillMaxWidth()) {
             Column {
                 if (isSave) {
                     SaveDeepFinding("Local save", snapshot.localStatus,
@@ -168,23 +167,23 @@ fun ApprovedSaveDeepContent(
                     Text("View farm details")
                 }
                 if (onOpenLoadout != null) OutlinedButton(onClick = onOpenLoadout,
-                    modifier = Modifier.fillMaxWidth().testTag("cbmod14.save-loadout")) {
+                    modifier = Modifier.fillMaxWidth().testTag("cbmod14.save-loadout"), border = null) {
                     Text("Review mod loadout")
                 }
             }
             OutlinedButton(onClick = onOpenBackupReview, modifier = Modifier.fillMaxWidth()
-                .testTag("cinderbox.save-deep.backup-review")) {
+                .testTag("cinderbox.save-deep.backup-review"), border = null) {
                 Text("Review local backups")
             }
             if (snapshot.syncReviewReady && (snapshot.hasCloud || snapshot.hasLocal)) {
                 OutlinedButton(onClick = { onReviewSync(snapshot.hasCloud, snapshot.hasLocal) },
-                    modifier = Modifier.fillMaxWidth().testTag("cinderbox.save-deep.sync-review")) {
+                    modifier = Modifier.fillMaxWidth().testTag("cinderbox.save-deep.sync-review"), border = null) {
                     Text("Review sync options")
                 }
             }
         } else {
             OutlinedButton(onClick = onOpenLegacyBackups, modifier = Modifier.fillMaxWidth()
-                .testTag("cinderbox.save-deep.backups-advanced")) {
+                .testTag("cinderbox.save-deep.backups-advanced"), border = null) {
                 Text("Open existing backup manager")
             }
         }

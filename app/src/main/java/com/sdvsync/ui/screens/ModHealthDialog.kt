@@ -65,7 +65,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                         if (tab == index) Button(onClick = { tab = index }, modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(title) }
                         else OutlinedButton(onClick = { tab = index }, modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(title) }
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp), border = null) { Text(title) }
                     }
                 }
                 if (tab == 0) {
@@ -101,7 +101,7 @@ internal fun ModHealthDialog(model: ModManagerViewModel, initialTab: Int = 0,
                                             ModHealthSeverity.BLOCKING -> "Blockers"
                                             ModHealthSeverity.WARNING -> "Warn"
                                             ModHealthSeverity.INFO -> "Info"
-                                        }) })
+                                        }) }, border = null)
                                 }
                         }
                         if (copied) Text("Repair paths copied.", style = MaterialTheme.typography.bodySmall)

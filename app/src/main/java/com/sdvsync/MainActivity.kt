@@ -611,6 +611,9 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false }
             )
         }
+        composable("smapi_console") {
+            com.sdvsync.ui.screens.SmapiConsoleScreen(onBack = { navController.popBackStack() })
+        }
         composable("file_access_overview") {
             ApprovedDeepStatusScreen(
                 area = DeepStatusArea.FILE_ACCESS,
@@ -970,7 +973,8 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
             onOverview = { navigateToPrimaryTab("home") },
             onOperations = { parentNavController.openWorkspaceGlobal("operation_center") },
             onInstallations = { parentNavController.navigate("installation_health") { launchSingleTop = true } },
-            onCheckUpdates = updateViewModel::checkForUpdate)
+            onCheckUpdates = updateViewModel::checkForUpdate,
+            onConsole = { parentNavController.navigate("smapi_console") { launchSingleTop = true } })
         NavHost(
             navController = mainNavController,
             startDestination = startupRoute,
@@ -1038,6 +1042,7 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                         },
                         onOpenAdvancedMods = { parentNavController.navigate("mods_advanced") },
                         onOpenBackups = { navigateToPrimaryTab(WorkspaceTab.MOD_BACKUPS.route) },
+                        onFixAccess = { parentNavController.navigate("file_access_overview") },
                         onOpenQueue = { parentNavController.navigate("download_queue") },
                         onOpenOperationCenter = { parentNavController.navigate("operation_center") },
                         onOpenProfileDetail = { profileId ->

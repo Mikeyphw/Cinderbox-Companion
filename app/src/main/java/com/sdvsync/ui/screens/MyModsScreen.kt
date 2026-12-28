@@ -28,7 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,7 +75,8 @@ fun ApprovedModsScreen(
     viewModel: ModManagerViewModel = koinViewModel(),
     onOpenOperationCenter: () -> Unit = {},
     workspaceTab: WorkspaceTab? = null,
-    onOpenBackups: () -> Unit = onOpenAdvancedMods
+    onOpenBackups: () -> Unit = onOpenAdvancedMods,
+    onFixAccess: () -> Unit = onOpenAdvancedMods
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
@@ -192,14 +193,14 @@ fun ApprovedModsScreen(
                         OutlinedButton(onClick = {
                             organizationSelection = emptySet(); showOrganization = true
                         }, enabled = !state.isApplyingBulkSelection && !state.isApplyingReview,
-                            modifier = Modifier.weight(1f).testTag("cbwork04.library.organize")) { Text("Organize") }
+                            modifier = Modifier.weight(1f).testTag("cbwork04.library.organize"), border = null) { Text("Organize") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { reviewOpen = true; viewModel.openPendingReview() },
                             enabled = !state.isImportingArchive && !state.isApplyingReview && !state.isApplyingBulkSelection,
-                            modifier = Modifier.weight(1f).testTag("cbwork04.library.review")) { Text("Review archive") }
+                            modifier = Modifier.weight(1f).testTag("cbwork04.library.review"), border = null) { Text("Review archive") }
                         OutlinedButton(onClick = viewModel::loadInstalledMods, enabled = !inventoryBusy,
-                            modifier = Modifier.weight(1f)) { Text("Refresh mods") }
+                            modifier = Modifier.weight(1f), border = null) { Text("Refresh mods") }
                     }
                     if (state.isImportingArchive) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -222,9 +223,9 @@ fun ApprovedModsScreen(
                         ModsSummary("ENABLED", if (state.isLoading) "…" else state.installedMods.count { it.enabled }.toString(), Modifier.weight(1f))
                         ModsSummary("UPDATES", if (state.isLoading) "…" else state.updates.size.toString(), Modifier.weight(1f))
                     }
-                    OutlinedTextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
+                    TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
                         enabled = !state.isApplyingBulkSelection, singleLine = true, label = { Text("Search installed mods") },
-                        modifier = Modifier.fillMaxWidth().testTag("cbmod11.local.search"))
+                        modifier = Modifier.fillMaxWidth().testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(ModSortOrder.NAME to "Name", ModSortOrder.AUTHOR to "Author", ModSortOrder.STATUS to "Status")
                             .forEach { (order, label) ->
@@ -237,7 +238,7 @@ fun ApprovedModsScreen(
                         listOf(ModFilter.ALL to "All", ModFilter.ENABLED to "Enabled", ModFilter.DISABLED to "Disabled",
                             ModFilter.HAS_UPDATE to "Updates").forEach { (filter, label) ->
                             FilterChip(state.filter == filter, { viewModel.setFilter(filter) },
-                                enabled = !state.isApplyingBulkSelection, label = { Text(label) })
+                                enabled = !state.isApplyingBulkSelection, label = { Text(label) }, border = null)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -282,7 +283,8 @@ fun ApprovedModsScreen(
                 }
                 when {
                     state.isLoading -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
-                    state.error != null -> item { ModsPanel("Mods could not be loaded", "The local inventory is unavailable.") {
+                    state.error != null -> item { ModsPanel("Mods could not be loaded", state.error.orEmpty()) {
+                        TextButton(onClick = onFixAccess) { Text("Fix file access") }
                         TextButton(onClick = viewModel::loadInstalledMods) { Text("Retry local inventory") }
                     } }
                     state.installedMods.isEmpty() -> item { ModsPanel("No installed mods found", "Import a local ZIP or use Discover Mods.") }
@@ -324,7 +326,7 @@ fun ApprovedModsScreen(
                             .testTag("cbmod12.open-planner")) { Text("Plan updates") }
                         OutlinedButton(onClick = viewModel::checkForUpdates,
                             enabled = !state.isCheckingUpdates && !state.isLoading && state.installedMods.isNotEmpty(),
-                            modifier = Modifier.weight(1f)) { Text("Check update metadata") }
+                            modifier = Modifier.weight(1f), border = null) { Text("Check update metadata") }
                     }
                     Text(ModUpdateInsight.freshness(state.lastUpdateCheckMs, System.currentTimeMillis()),
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)

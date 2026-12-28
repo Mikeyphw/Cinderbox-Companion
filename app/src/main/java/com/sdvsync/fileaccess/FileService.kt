@@ -71,7 +71,7 @@ class FileService : IFileService.Stub() {
     override fun listDirectory(path: String): Array<String> {
         val dir = checked(path)
         if (!dir.isDirectory) throw RemoteException("Not a directory")
-        return (dir.listFiles() ?: return emptyArray())
+        return (dir.listFiles() ?: throw RemoteException("Directory is unreadable"))
             .filter { PrivilegedSavePaths.isWithin(dir, it) }
             .map { file -> (if (file.isDirectory) "D|" else "F|") + file.name }
             .toTypedArray()

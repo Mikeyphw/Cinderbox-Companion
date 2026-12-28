@@ -122,7 +122,7 @@ class SettingsViewModel(
                     shizukuPermissionGranted = shizukuPermission,
                     allFilesEligible = android.os.Build.VERSION.SDK_INT >= 30,
                     allFilesPermissionGranted = AllFilesAccess.isPermissionGranted(),
-                    allFilesAccessWorking = fileAccessDetector.isAllFilesUsable(),
+                    allFilesAccessWorking = fileAccessDetector.hasObservedAllFilesAccess(),
                     safEligible = SAFFileAccess.isDeviceEligible(),
                     safConfigured = SAFFileAccess.isAvailable(context),
                     safIsStaging = SAFFileAccess.isStaging(context),
@@ -170,7 +170,7 @@ class SettingsViewModel(
 
     fun onSafDirectorySelected(uri: Uri) {
         SAFFileAccess.persistUri(context, uri)
-        load()
+        setFileAccessMode("saf")
     }
 
     fun clearSafAccess() {
@@ -220,10 +220,8 @@ class SettingsViewModel(
 
     fun dismissStoragePermissionPrompt() {
         _state.update { it.copy(showStoragePermissionPrompt = false) }
-        if (fileAccessDetector.needsStoragePermission()) {
-            fileAccessDetector.setCinderboxMode(false)
-            load()
-        }
+        // Dismissing a permission prompt must not silently change the active game.
+        load()
     }
 
     fun setFileAccessMode(name: String?) {

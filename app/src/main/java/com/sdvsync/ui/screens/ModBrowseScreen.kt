@@ -175,17 +175,17 @@ fun ModBrowseScreen(
                         FilterChip(
                             selected = state.category == BrowseCategory.TRENDING,
                             onClick = { viewModel.loadCategory(BrowseCategory.TRENDING) },
-                            label = { Text(stringResource(R.string.mods_trending)) }
+                            label = { Text(stringResource(R.string.mods_trending)) }, border = null
                         )
                         FilterChip(
                             selected = state.category == BrowseCategory.LATEST,
                             onClick = { viewModel.loadCategory(BrowseCategory.LATEST) },
-                            label = { Text(stringResource(R.string.mods_latest)) }
+                            label = { Text(stringResource(R.string.mods_latest)) }, border = null
                         )
                         FilterChip(
                             selected = state.category == BrowseCategory.RECENTLY_UPDATED,
                             onClick = { viewModel.loadCategory(BrowseCategory.RECENTLY_UPDATED) },
-                            label = { Text(stringResource(R.string.mods_recently_updated)) }
+                            label = { Text(stringResource(R.string.mods_recently_updated)) }, border = null
                         )
                     }
                 }

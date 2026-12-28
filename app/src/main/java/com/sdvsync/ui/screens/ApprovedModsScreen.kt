@@ -5,7 +5,6 @@ import com.sdvsync.mods.ModDownloadJournal
 import com.sdvsync.mods.ModReviewQueue
 
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -189,14 +188,14 @@ fun ApprovedDiscoverScreen(
                 Text("Open by Nexus ID", style = MaterialTheme.typography.titleLarge)
                 Text("Jump straight to a Stardew Valley mod and optionally one exact file.",
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value = idLookupMod,
+                TextField(value = idLookupMod,
                     onValueChange = { idLookupMod = it.take(24) },
                     label = { Text("Mod ID") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.mod"))
-                OutlinedTextField(value = idLookupFile,
+                    modifier = Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.mod"), colors = com.sdvsync.ui.components.flatFieldColors())
+                TextField(value = idLookupFile,
                     onValueChange = { idLookupFile = it.take(24) },
                     label = { Text("File ID (optional)") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.file"))
+                    modifier = Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.file"), colors = com.sdvsync.ui.components.flatFieldColors())
                 if (idLookupTarget == null && (idLookupMod.isNotBlank() || idLookupFile.isNotBlank())) {
                     Text("Use positive decimal IDs of at most 12 digits; no leading zeros.",
                         color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
@@ -230,8 +229,8 @@ fun ApprovedDiscoverScreen(
             containerColor = Dark.Paper, contentColor = Dark.Ink) {
             Column(Modifier.fillMaxWidth().padding(14.dp)) {
                 Text("Nexus categories", style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(directoryQuery, { directoryQuery = it.take(64) },
-                    label = { Text("Find category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                TextField(directoryQuery, { directoryQuery = it.take(64) },
+                    label = { Text("Find category") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = com.sdvsync.ui.components.flatFieldColors())
                 if (browse.directoryLoading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                 browse.directoryError?.let { Text(androidx.compose.ui.res.stringResource(it.messageRes), color = Dark.Warn) }
                 TextButton(onClick = browseViewModel::loadCategoryDirectory,
@@ -294,7 +293,7 @@ fun ApprovedDiscoverScreen(
                 else Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()
                     .testTag("nex.r4.configure-nexus")) { Text("Configure Nexus access") }
                 OutlinedButton(onClick = { offlineSavedId = null },
-                    modifier = Modifier.fillMaxWidth().testTag("nex.r4.offline-close")) {
+                    modifier = Modifier.fillMaxWidth().testTag("nex.r4.offline-close"), border = null) {
                     Text("Close")
                 }
             }
@@ -323,9 +322,9 @@ fun ApprovedDiscoverScreen(
                 NexusCatalogSort.entries.forEach { option ->
                     ModsChoice(option.label, draftSort == option.name) { draftSort = option.name }
                 }
-                OutlinedTextField(value = draftCategory, onValueChange = { draftCategory = it.take(64) },
+                TextField(value = draftCategory, onValueChange = { draftCategory = it.take(64) },
                     label = { Text("Category (exact Nexus name)") },
-                    modifier = Modifier.fillMaxWidth().testTag("nex.r1.filter.category"), singleLine = true)
+                    modifier = Modifier.fillMaxWidth().testTag("nex.r1.filter.category"), singleLine = true, colors = com.sdvsync.ui.components.flatFieldColors())
                 val suggestedCategories = browse.mods.mapNotNull { it.categoryName?.takeIf(String::isNotBlank) }
                     .distinct().sorted().take(8)
                 if (suggestedCategories.isNotEmpty()) {
@@ -335,15 +334,15 @@ fun ApprovedDiscoverScreen(
                         ModsChoice(suggestion, draftCategory == suggestion) { draftCategory = suggestion }
                     }
                 }
-                OutlinedTextField(value = draftIncludeTag,
+                TextField(value = draftIncludeTag,
                     onValueChange = { draftIncludeTag = it.take(64) },
                     label = { Text("Include tag") }, modifier = Modifier.fillMaxWidth()
-                        .testTag("nex.r1.filter.include-tag"), singleLine = true)
-                OutlinedTextField(value = draftExcludeTag,
+                        .testTag("nex.r1.filter.include-tag"), singleLine = true, colors = com.sdvsync.ui.components.flatFieldColors())
+                TextField(value = draftExcludeTag,
                     onValueChange = { draftExcludeTag = it.take(64) },
                     label = { Text("Exclude tag (e.g. Translation)") },
                     modifier = Modifier.fillMaxWidth().testTag("nex.r1.filter.exclude-tag"),
-                    singleLine = true)
+                    singleLine = true, colors = com.sdvsync.ui.components.flatFieldColors())
                 Text("Updated within", color = Dark.Muted)
                 listOf(0 to "Any time", 7 to "7 days", 30 to "30 days", 365 to "1 year").forEach { (days, label) ->
                     ModsChoice(label, draftDays == days) { draftDays = days }
@@ -371,7 +370,7 @@ fun ApprovedDiscoverScreen(
                     draftCategory = ""; draftIncludeTag = ""; draftExcludeTag = ""
                     draftDays = 0; draftDownloads = 0; draftEndorsements = 0
                     draftSort = NexusCatalogSort.ENDORSEMENTS.name
-                }, modifier = Modifier.fillMaxWidth().testTag("nex.r1.filter.clear")) {
+                }, modifier = Modifier.fillMaxWidth().testTag("nex.r1.filter.clear"), border = null) {
                     Text("Clear provider filters")
                 }
                 Button(onClick = {
@@ -430,11 +429,11 @@ fun ApprovedDiscoverScreen(
             OutlinedButton(onClick = { idLookupOpen = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("cbnx01.mods.open-by-id"),
-                shape = RoundedCornerShape(12.dp)) { Text("Open by Nexus ID") }
+                shape = RoundedCornerShape(12.dp), border = null) { Text("Open by Nexus ID") }
         }
         if (workspaceTab == WorkspaceTab.SAVED) item {
-            OutlinedTextField(savedQuery, { savedQuery = it.take(120) }, singleLine = true,
-                label = { Text("Search saved mods") }, modifier = Modifier.fillMaxWidth().testTag("cbwork05.saved.search"))
+            TextField(savedQuery, { savedQuery = it.take(120) }, singleLine = true,
+                label = { Text("Search saved mods") }, modifier = Modifier.fillMaxWidth().testTag("cbwork05.saved.search"), colors = com.sdvsync.ui.components.flatFieldColors())
             TextButton(onClick = { savedByName = !savedByName }) { Text(if (savedByName) "Sort: Name" else "Sort: Recently saved") }
         }
         if (workspaceTab == WorkspaceTab.CATEGORIES) item {
@@ -458,7 +457,7 @@ fun ApprovedDiscoverScreen(
         if (workspaceTab == null || workspaceTab == WorkspaceTab.SEARCH) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                TextField(
                     value = browse.searchQuery,
                     onValueChange = { browseViewModel.search(it) },
                     enabled = browse.hasApiKey,
@@ -468,7 +467,7 @@ fun ApprovedDiscoverScreen(
                     isError = browse.searchNeedsMoreCharacters,
                     supportingText = if (browse.searchNeedsMoreCharacters) {
                         { Text("Enter more characters to search") }
-                    } else null
+                    } else null, colors = com.sdvsync.ui.components.flatFieldColors()
                 )
                 OutlinedButton(onClick = {
                     val f = browse.filters
@@ -481,14 +480,14 @@ fun ApprovedDiscoverScreen(
                     draftSort = f.sort.name
                     filterOpen = true
                 },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.mods.filter")) {
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("cinderbox.mods.filter"), border = null) {
                     Text(if (workspaceTab == WorkspaceTab.CATEGORIES) "Categories" else "Refine")
                 }
             }
         }
         if (workspaceTab == WorkspaceTab.EXPLORE) item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = onOpenSearch, modifier = Modifier.weight(1f)) { Text("Search mods") }
+                OutlinedButton(onClick = onOpenSearch, modifier = Modifier.weight(1f), border = null) { Text("Search mods") }
                 OutlinedButton(onClick = {
                     val f = browse.filters
                     draftCategory = f.categoryName
@@ -499,7 +498,7 @@ fun ApprovedDiscoverScreen(
                     draftEndorsements = f.minEndorsements
                     draftSort = f.sort.name
                     filterOpen = true
-                }, modifier = Modifier.weight(1f).testTag("cbwork05.explore.refine")) { Text("Refine Explore") }
+                }, modifier = Modifier.weight(1f).testTag("cbwork05.explore.refine"), border = null) { Text("Refine Explore") }
             }
         }
         if (workspaceTab == null || workspaceTab == WorkspaceTab.EXPLORE) item {
@@ -627,7 +626,7 @@ fun ApprovedDiscoverScreen(
                 } else {
                     OutlinedButton(onClick = browseViewModel::loadMore,
                         enabled = !browse.isLoadingMore,
-                        modifier = Modifier.fillMaxWidth().testTag("cinderbox.mods.load-more")) {
+                        modifier = Modifier.fillMaxWidth().testTag("cinderbox.mods.load-more"), border = null) {
                         Text(if (browse.isLoadingMore) "Loading…" else "Load more results")
                     }
                 }
@@ -665,7 +664,7 @@ internal fun ModQueueActivity(onOpenQueue: () -> Unit) {
 internal fun ModsSmallChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(color = if (selected) Dark.Mint else Dark.Paper,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (selected) Dark.Forest else Dark.Line),
+        border = null,
         modifier = Modifier.heightIn(min = 48.dp).selectable(selected = selected,
             role = Role.Button, onClick = onClick)) {
         Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -693,7 +692,7 @@ private fun RemoteModCard(mod: ModCardData, saved: Boolean, isInstalled: Boolean
     Surface(modifier = modifier.testTag("nex.r2.card")
             .clickable(role = Role.Button, onClick = onOpen),
         color = Dark.Paper, shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Dark.Line)) {
+        border = null) {
         Column {
             Box(Modifier.fillMaxWidth().height(if (compact) 76.dp else 112.dp)
                 .background(Dark.Paper3)) {
@@ -756,7 +755,7 @@ private fun RemoteModCard(mod: ModCardData, saved: Boolean, isInstalled: Boolean
 @Composable
 internal fun ModsSummary(label: String, count: String, modifier: Modifier = Modifier) {
     Surface(modifier = modifier, color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Dark.Line)) {
+        border = null) {
         Column(Modifier.padding(10.dp)) {
             Text(label, color = Dark.Muted, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp))
             Spacer(Modifier.height(4.dp))
@@ -775,7 +774,7 @@ internal fun ModsSectionHeading(title: String, subtitle: String) {
 
 @Composable
 internal fun ModsPanel(title: String, subtitle: String, content: @Composable () -> Unit = {}) {
-    Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Dark.Line)) {
+    Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp), border = null) {
         Column(Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
@@ -788,7 +787,7 @@ internal fun ModsPanel(title: String, subtitle: String, content: @Composable () 
 @Composable
 internal fun ModsEntry(title: String, detail: String, status: String, onClick: () -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
-        color = Dark.Paper, shape = RoundedCornerShape(17.dp), border = BorderStroke(1.dp, Dark.Line)) {
+        color = Dark.Paper, shape = RoundedCornerShape(17.dp), border = null) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
             Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)

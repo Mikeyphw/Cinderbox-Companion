@@ -1,6 +1,5 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.sdvsync.ui.policy.WorkspaceTab
@@ -127,7 +126,7 @@ fun ApprovedSavesScreen(
         }
         if (workspaceTab == null) item {
             Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Dark.Line),
+                border = null,
                 modifier = Modifier.testTag("cinderbox.saves.cloud-pane")) {
                 Row(Modifier.fillMaxWidth().padding(5.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -150,10 +149,10 @@ fun ApprovedSavesScreen(
                     Text(if (cloudSelected) "Check cloud" else "Scan saves")
                 }
                 OutlinedButton(onClick = if (cloudSelected) onOpenSyncHistory else onOpenBackupsWorkspace,
-                    modifier = Modifier.weight(1f)) { Text(if (cloudSelected) "Sync history" else "Backups") }
+                    modifier = Modifier.weight(1f), border = null) { Text(if (cloudSelected) "Sync history" else "Backups") }
             }
-            OutlinedTextField(search, { search = it.take(120) }, singleLine = true,
-                label = { Text("Find save") }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.saves.search"))
+            TextField(search, { search = it.take(120) }, singleLine = true,
+                label = { Text("Find save") }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.saves.search"), colors = com.sdvsync.ui.components.flatFieldColors())
             if (cloudSelected && state.cloudInventoryKnown && state.localInventoryKnown) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     listOf("All", "Cloud", "Local", "Both").forEach { value ->
@@ -179,7 +178,7 @@ fun ApprovedSavesScreen(
                     Text("${visible.size} local ${if (visible.size == 1) "farm" else "farms"}",
                         color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
                     OutlinedButton(onClick = onOpenSyncHistory,
-                        modifier = Modifier.testTag("cinderbox.saves.history")) {
+                        modifier = Modifier.testTag("cinderbox.saves.history"), border = null) {
                         Text("Sync history", color = Dark.Ink)
                     }
                 }
@@ -232,12 +231,12 @@ fun ApprovedSavesScreen(
         if (workspaceTab == null) item {
             OutlinedButton(
                 onClick = { if (cloudSelected) onOpenSyncHistory() else viewModel.refresh(isUserRefresh = true) },
-                modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.scan")) {
+                modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.scan"), border = null) {
                 Text(if (cloudSelected) "Sync history" else "Scan local saves", color = Dark.Ink)
             }
         }
         if (workspaceTab != WorkspaceTab.CLOUD) item {
-            OutlinedButton(onClick = onOpenAdvancedSaves, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onOpenAdvancedSaves, modifier = Modifier.fillMaxWidth(), border = null) {
                 Text("Import & manage saves", color = Dark.Muted)
             }
         }
@@ -273,7 +272,7 @@ private fun SavesNotice(title: String, detail: String) {
 private fun SavesEmptyCard(title: String, detail: String, buttonLabel: String? = null,
                            buttonAction: (() -> Unit)? = null) {
     Surface(color = Dark.Paper, shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Dark.Line)) {
+        border = null) {
         Column(Modifier.fillMaxWidth().padding(23.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text("☁", color = Dark.Forest, style = MaterialTheme.typography.headlineMedium)
@@ -307,7 +306,7 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
         else -> "Season unknown"
     }
     Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Dark.Line),
+        border = null,
         modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.farm-card")) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -335,15 +334,15 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (save.hasLocal) {
-                    OutlinedButton(onClick = onOpenSave, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = onOpenSave, modifier = Modifier.weight(1f), border = null) {
                         Text("View farm", color = Dark.Ink, fontSize = 12.sp)
                     }
-                    OutlinedButton(onClick = onOpenBackups, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = onOpenBackups, modifier = Modifier.weight(1f), border = null) {
                         Text("Backups", color = Dark.Ink, fontSize = 12.sp)
                     }
                 }
                 if (isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))) {
-                    OutlinedButton(onClick = onReviewSync, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = onReviewSync, modifier = Modifier.weight(1f), border = null) {
                         Text("Review sync", color = Dark.Ink, fontSize = 12.sp)
                     }
                 }
