@@ -33,7 +33,7 @@ for name in ('Group mods:', 'Select visible', 'Clear selection', 'Enable selecte
 # replaced by FINAL06's reviewed, provider-bound profile transaction.
 assert 'fun applyBulk' not in vm and 'fileManager.applyProfileSafely(' not in vm
 assert 'switchAdvancedLoadout(plan, stopped)' in vm
-assert 'fileManager.switchReviewedLoadout(plan, stopped, observation)' in vm
+assert 'fileManager.switchReviewedLoadoutWithInventory(plan, stopped, observation)' in vm
 manager=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
 assert 'ModOrganization.permitsReviewedWrite(stopped, observation)' in manager
 assert 'physicalWitness(physical) == plan.filesystemWitness' in manager
@@ -48,3 +48,4 @@ release=json.loads(read('docs/security/M3_RELEASE_POLICY.json'))
 for field in ('release_enabled','publication_enabled','automatic_device_install','device_qualification_complete'):
     assert release[field] is False
 print('M25_03_R1_GROUPING_SELECTION_NON_MUTATING_PLAN_PASS')
+

@@ -474,8 +474,9 @@ class ModManagerViewModel(
                 if (generation != inventoryGeneration.get()) return@launch
                 // Publish local inventory before reading optional update metadata.
                 _state.update {
+                    val versions = mods.map { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) to mod.manifest.version }.toSet()
                     fun current(updates: Map<String, ModUpdateInfo>) = updates.filterValues { update ->
-                        mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) && mod.manifest.version == update.installedVersion }
+                        (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
                     }
                     if (generation != inventoryGeneration.get()) it else it.copy(projectionPending = true, installedMods = mods, updates = current(it.updates), rawUpdates = current(it.rawUpdates),
                         ignoredUpdates = current(it.ignoredUpdates), selectedModIds = emptySet(), bulkPreview = null,
@@ -485,9 +486,9 @@ class ModManagerViewModel(
                 loadProfiles()
                 // Cached remote metadata is optional and must not mask a usable local inventory.
                 try {
+                    val versions = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.manifest.version }.toSet()
                     val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
-                        mods.any { installed -> installed.manifest.uniqueID.equals(
-                            update.uniqueID, ignoreCase = true) && installed.manifest.version == update.installedVersion }
+                        (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
                     }
                     val observations = dataStore.getUpdateObservations()
                     val lastSuccess = dataStore.getLastUpdateCheck()
@@ -508,6 +509,9 @@ class ModManagerViewModel(
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to load mods", e)
+                // A failed read invalidates the shared snapshot. Acknowledge that revision
+                // instead of retrying endlessly until the storage problem is resolved.
+                observedRevision = fileManager.inventoryChanges.value.revision
                 _state.update {
                     if (generation == inventoryGeneration.get()) it.copy(isLoading = false,
                         error = e.message ?: "Failed to load mods", installedMods = emptyList(),
@@ -891,9 +895,9 @@ class ModManagerViewModel(
         _state.update { state ->
             val mods = (if (complete) installed else state.installedMods.filterNot { it.folderName in folders } + installed)
                 .sortedBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
+            val versions = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.manifest.version }.toSet()
             fun current(updates: Map<String, ModUpdateInfo>) = updates.filterValues { update ->
-                mods.any { mod -> mod.manifest.uniqueID.equals(update.uniqueID, true) &&
-                    mod.manifest.version == update.installedVersion }
+                (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
             }
             state.copy(projectionPending = true, installedMods = mods, updates = current(state.updates),
                 rawUpdates = current(state.rawUpdates), ignoredUpdates = current(state.ignoredUpdates),
