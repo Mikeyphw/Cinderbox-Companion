@@ -12,6 +12,8 @@ public sealed class PerformanceConfig
     public bool ContentPatcherTexturePatches { get; set; }
     public bool ContentPatcherMapPatches { get; set; }
 
+    public bool DetailedProfilingEnabled { get; set; }
+
     public bool QualificationEnabled { get; set; }
     public string QualificationCacheState { get; set; } = "Unspecified";
     public string QualificationRoute { get; set; } = "standard";
@@ -50,6 +52,7 @@ public sealed class PerformanceConfig
     };
 
     internal bool SameRestartOptions(PerformanceConfig other) =>
+        DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
         ContentPatcherExpressions == other.ContentPatcherExpressions &&
         ContentPatcherPatchEvaluation == other.ContentPatcherPatchEvaluation &&
         ContentPatcherAssetCache == other.ContentPatcherAssetCache &&

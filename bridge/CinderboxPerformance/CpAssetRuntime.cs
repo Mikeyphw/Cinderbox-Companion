@@ -58,11 +58,12 @@ internal sealed class CpAssetRuntime
             Environment.Version);
     }
 
-    internal static CpAssetRuntime? Install(IModHelper helper, bool enabled, bool overlap, out string reason)
+    internal static CpAssetRuntime? Install(IModHelper helper, bool enabled, bool finalAssetOverlap, out string reason)
     {
         reason = "asset cache disabled";
         if (!enabled) return null;
-        if (overlap || active != null) { reason = "asset cache refused: overlap or already installed"; return null; }
+        if (finalAssetOverlap) { reason = "asset cache reserved: PureBinarySave final-asset snapshot ownership unverified"; return null; }
+        if (active != null) { reason = "asset cache already installed"; return null; }
         CpAssetRuntime? instance = null;
         try
         {
@@ -71,7 +72,7 @@ internal sealed class CpAssetRuntime
                 cp?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion != SupportedBuild ||
                 cp.ManifestModule.ModuleVersionId != SupportedMvid) { reason = "unqualified Content Patcher build"; return null; }
             instance = new CpAssetRuntime(helper, cp);
-            if (instance.Conflicts()) { reason = "asset cache refused: foreign Harmony owner"; return null; }
+            if (instance.Conflicts()) { reason = "asset cache refused: foreign Harmony owner " + CpHookOwnership.Summary(instance.guarded, Owner); return null; }
             active = instance;
             instance.harmony.Patch(instance.target, prefix: new HarmonyMethod(typeof(CpAssetRuntime), nameof(Prefix)),
                 postfix: new HarmonyMethod(typeof(CpAssetRuntime), nameof(Postfix)));
@@ -81,7 +82,7 @@ internal sealed class CpAssetRuntime
         catch (Exception ex) { instance?.Stop(); reason = "asset cache refused: " + ex.GetType().Name; return null; }
     }
 
-    private bool Conflicts() => guarded.Any(m => Harmony.GetPatchInfo(m)?.Owners.Any(o => o != Owner) == true);
+    private bool Conflicts() => guarded.Any(m => CpHookOwnership.HasForeign(m, Owner));
     private static object? Get(object o, string name) => o.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public)?.GetValue(o);
     private static bool Empty(FieldInfo field, object patch) => field.GetValue(patch) is Array { Length: 0 };
     private static bool ReadyStatic(object item) => Get(item, "IsReady") is true && Get(item, "IsMutable") is false;
@@ -208,7 +209,7 @@ internal sealed class CpAssetRuntime
     }
 
     internal bool IsActive => active == this && !Conflicts();
-    internal object Report() => new { active = IsActive, hits, misses, writes, bypasses, rejected, failures };
+    internal object Report() => new { active = IsActive, ownership = CpHookOwnership.Describe(guarded, Owner), hits, misses, writes, bypasses, rejected, failures };
     internal void Stop()
     {
         if (active == this) active = null;

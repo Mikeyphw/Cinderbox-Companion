@@ -23,7 +23,6 @@ internal sealed class CpRuntime
     private readonly Type model;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
     private readonly string identity;
-    private readonly bool overlap;
     private readonly MethodBase[] methods;
     private readonly Harmony harmony = new(Owner);
     private CpMode mode;
@@ -32,11 +31,10 @@ internal sealed class CpRuntime
         includeParseCalls, includeParseTicks, hotHits, diskHits, hotPromotions;
     private string reason = "not installed";
 
-    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, bool overlap, CpMode mode, MethodBase[] methods, bool hotEnabled)
+    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled)
     {
         this.model = model;
         this.cache = cache;
-        this.overlap = overlap;
         this.mode = mode;
         this.methods = methods;
         SetHotCache(hotEnabled);
@@ -45,7 +43,7 @@ internal sealed class CpRuntime
             Environment.Version);
     }
 
-    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool overlap, bool hotEnabled, out string reason)
+    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool hotEnabled, out string reason)
     {
         reason = "disabled";
         if (mode == CpMode.Off) return null;
@@ -68,14 +66,13 @@ internal sealed class CpRuntime
                 || json.IsGenericMethod || root.IsStatic || include.IsStatic || !json.IsStatic)
             { reason = "unsupported method signatures"; return null; }
             MethodBase[] targets = [root, include, json];
-            if (targets.Any(HasForeignOwner)) { reason = "existing Harmony owner on CP/JSON target"; return null; }
-            if (overlap && mode == CpMode.Replay) mode = CpMode.Profile;
-            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), overlap, mode, targets, hotEnabled);
+            if (targets.Any(HasForeignOwner)) { reason = "existing Harmony owner on CP/JSON target: " + CpHookOwnership.Summary(targets, Owner); return null; }
+            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), mode, targets, hotEnabled);
             active = instance;
             instance.Patch(root, nameof(RootPrefix), null, nameof(ScopeFinalizer));
             instance.Patch(include, nameof(IncludePrefix), null, nameof(ScopeFinalizer));
             instance.Patch(json, nameof(JsonPrefix), nameof(JsonPostfix), nameof(JsonFinalizer));
-            reason = instance.reason = overlap ? "profile only: potential optimizer overlap" : "scoped CP JSON hooks installed";
+            reason = instance.reason = "scoped CP JSON hooks installed";
             return instance;
         }
         catch (Exception ex)
@@ -88,7 +85,7 @@ internal sealed class CpRuntime
     }
 
     private static bool HasForeignOwner(MethodBase method) =>
-        Harmony.GetPatchInfo(method)?.Owners.Any(owner => owner != Owner) == true;
+        CpHookOwnership.HasForeign(method, Owner);
 
     private void Patch(MethodBase method, string prefix, string? postfix, string finalizer)
     {
@@ -107,7 +104,7 @@ internal sealed class CpRuntime
 
     internal bool SetMode(CpMode requested)
     {
-        if (requested == CpMode.Replay && (overlap || methods.Any(HasForeignOwner))) return false;
+        if (requested == CpMode.Replay && methods.Any(HasForeignOwner)) return false;
         mode = requested;
         hot.SetEnabled(hotConfigured && mode == CpMode.Replay);
         return true;
@@ -164,7 +161,7 @@ internal sealed class CpRuntime
         if (runtime.mode != CpMode.Replay) return true;
         try
         {
-            if (runtime.overlap || runtime.methods.Any(HasForeignOwner))
+            if (runtime.methods.Any(HasForeignOwner))
             { runtime.SetMode(CpMode.Profile); runtime.reason = "profile only: conflicting owner detected"; return true; }
             if (value == null || value.Length > CpTokenCache.MaxSourceChars || !runtime.SettingsMatch(settings))
             { Interlocked.Increment(ref runtime.bypasses); return true; }
@@ -272,7 +269,7 @@ internal sealed class CpRuntime
         var ram = hot.Snapshot();
         return new
         {
-            mode = mode.ToString(), reason, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
+            mode = mode.ToString(), reason, ownership = CpHookOwnership.Describe(methods, Owner), rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
             parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
             includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions,
             hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions

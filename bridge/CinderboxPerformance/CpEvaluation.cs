@@ -21,11 +21,10 @@ internal sealed class CpEvaluation
         internal string State = "pending";
     }
 
-    internal static CpEvaluation? Install(IModHelper helper, IMonitor monitor, bool cp03, bool cp04, bool overlap, out string reason)
+    internal static CpEvaluation? Install(IModHelper helper, IMonitor monitor, bool cp03, bool cp04, out string reason)
     {
         reason = "evaluation disabled";
         if (!cp03 && !cp04) return null;
-        if (overlap) { reason = "evaluation refused: potential optimizer overlap"; return null; }
         if (active != null) { reason = "evaluation already installed"; return null; }
         CpEvaluation? adapter = null;
         try
@@ -98,7 +97,7 @@ internal sealed class CpEvaluation
         targets.Add(method, new Target(id, rewrite));
     }
 
-    private static bool HasForeignOwner(MethodBase method) => Harmony.GetPatchInfo(method)?.Owners.Any(x => x != Owner) == true;
+    private static bool HasForeignOwner(MethodBase method) => CpHookOwnership.HasForeign(method, Owner);
 
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator, MethodBase __originalMethod)
     {
@@ -135,6 +134,7 @@ internal sealed class CpEvaluation
     {
         targets = targets.Select(t => new { id = t.Value.Id, state = HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State })
             .Concat(unsupported.Select(id => new { id, state = "signature mismatch" })).ToArray(),
+        ownership = CpHookOwnership.Describe(targets.Keys, Owner),
         counters = CpEvaluationOps.Report()
     };
     internal void Stop()

@@ -14,6 +14,8 @@
     <Compile Include="../CinderboxPerformance/CpVisualOps.cs" Link="CpVisualOps.cs" />
     <Compile Include="../CinderboxPerformance/PerformanceConfig.cs" Link="PerformanceConfig.cs" />
     <Compile Include="../CinderboxPerformance/PerformanceMenu.cs" Link="PerformanceMenu.cs" />
+    <Compile Include="../CinderboxPerformance/CpProfileMetrics.cs" Link="CpProfileMetrics.cs" />
+    <Compile Include="../CinderboxPerformance/CpHookOwnership.cs" Link="CpHookOwnership.cs" />
     <Compile Include="../CinderboxPerformance/QualificationMetrics.cs" Link="QualificationMetrics.cs" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />

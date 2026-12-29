@@ -98,6 +98,7 @@ try
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();
+    Cp08Cp09Tests.Run();
     QualificationTests.Run(dir);
     PackReplayQualification.Run(dir);
 }

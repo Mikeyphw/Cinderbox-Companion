@@ -69,6 +69,11 @@ internal static class PerformanceMenu
             "CP06: cache tilesheet path normalization and optimize valid warp checks.",
             c => c.ContentPatcherMapPatches, (c, v) => c.ContentPatcherMapPatches = v);
 
+        Section("CP09 detailed profiling (restart required)");
+        Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",
+            "Measure supported CP patch phases and registered save/day handlers. Reports are written after day start or on return to title.",
+            c => c.DetailedProfilingEnabled, (c, v) => c.DetailedProfilingEnabled = v);
+
         Section("CP07 benchmark capture (restart required)");
         Toggle(nameof(PerformanceConfig.QualificationEnabled), "Record qualification run",
             "After restarting, load a save, follow a repeatable route, then return to title. A JSON report is saved in this mod's qualification folder.",

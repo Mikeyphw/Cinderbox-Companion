@@ -1,0 +1,301 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using HarmonyLib;
+using StardewModdingAPI;
+using StardewModdingAPI.Events;
+
+namespace CinderboxPerformance;
+
+// CP09 is opt-in and strictly observational. No generic method rewriting, no replacement
+// delegates, no changes to event order, no asset requests, no per-call log or disk I/O.
+internal sealed class CpDetailedProfiler
+{
+    internal const string Owner = "Mikeyphw.CinderboxPerformance.CP09.Observer";
+    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private const string CpBuild = "2.9.1+b2d750f944dff2c0a540a02dd2af653b09e378c4";
+    private static readonly Guid CpMvid = new("d26326d5-5063-4482-a4b9-474ca1d7f1b1");
+    private static CpDetailedProfiler? active;
+    private readonly IModHelper helper;
+    private readonly IMonitor monitor;
+    private readonly Func<object> adapters;
+    private readonly Harmony harmony = new(Owner);
+    private readonly CpProfileMetrics metrics = new();
+    private readonly ConcurrentDictionary<MethodBase, Target> targets = new();
+    private readonly List<string> coverage = [];
+    private readonly QualificationTrace trace = new();
+    private readonly string path;
+    private PropertyInfo? packProperty, assetProperty, indexProperty;
+    private bool pending, stopped;
+    private readonly List<object> stages = [];
+    private readonly long started = Stopwatch.GetTimestamp();
+    private long failures;
+    private const int HandlerLimit = 1024;
+    private sealed record Target(string Phase, bool Patch, string Pack = "", string Method = "");
+    private readonly record struct Frame(CpDetailedProfiler Runtime, CpProfileKey Key, long Started);
+
+    private CpDetailedProfiler(IModHelper helper, IMonitor monitor, Func<object> adapters)
+    {
+        this.helper = helper; this.monitor = monitor; this.adapters = adapters;
+        path = Path.Combine(helper.DirectoryPath, "qualification", "cp09-" +
+            DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+    }
+
+    internal static CpDetailedProfiler? Install(IModHelper helper, IMonitor monitor, Func<object> adapters, out string reason)
+    {
+        if (active != null) { reason = "already installed"; return null; }
+        var r = new CpDetailedProfiler(helper, monitor, adapters);
+        try
+        {
+            active = r;
+            r.InstallCp();
+            r.InstallWorld();
+            r.RefreshHandlers();
+            helper.Events.Specialized.LoadStageChanged += r.OnStage;
+            helper.Events.GameLoop.SaveLoaded += r.OnSaveLoaded;
+            helper.Events.GameLoop.DayStarted += r.OnDay;
+            helper.Events.GameLoop.OneSecondUpdateTicked += r.OnSecond;
+            helper.Events.GameLoop.ReturnedToTitle += r.OnTitle;
+            helper.Events.Content.AssetReady += r.OnAssetReady;
+            helper.Events.Content.AssetsInvalidated += r.OnInvalidated;
+            reason = "enabled; " + r.targets.Count + " initial observational hooks";
+            return r;
+        }
+        catch { r.Stop(); reason = "installation refused"; return null; }
+    }
+
+    private void InstallCp()
+    {
+        try
+        {
+            var cp = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(a => a.GetName().Name == "ContentPatcher");
+            if (cp?.ManifestModule.ModuleVersionId != CpMvid ||
+                cp.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion != CpBuild)
+            { coverage.Add("CP methods: unqualified build"); return; }
+            const string prefix = "ContentPatcher.Framework.";
+            var patch = cp.GetType(prefix + "Patches.Patch", true)!;
+            packProperty = patch.GetProperty("ContentPack", Instance);
+            assetProperty = patch.GetProperty("TargetAsset", Instance);
+            indexProperty = patch.GetProperty("IndexPath", Instance);
+            if (packProperty?.PropertyType != typeof(IContentPack) || assetProperty?.PropertyType != typeof(IAssetName) ||
+                indexProperty?.PropertyType != typeof(int[]))
+                throw new InvalidOperationException("patch attribution signature");
+            AddCp(cp, prefix + "Patches.Patch", "UpdateContext", "patch-context", true);
+            AddCp(cp, prefix + "Patches.EditDataPatch", "ApplyEdits", "data-edits", true);
+            AddCp(cp, prefix + "Patches.EditMapPatch", "TryApplyMapPatch", "map-merge", true);
+            AddCp(cp, prefix + "Patches.EditMapPatch", "ApplyWarps", "map-warps", true);
+            AddCp(cp, prefix + "Patches.EditImagePatch", "LoadSourceImage", "image-source", true);
+            AddCp(cp, prefix + "Patches.IncludePatch", "AttemptLoad", "include", true);
+            AddCp(cp, prefix + "PatchManager", "OnAssetRequested", "asset-dispatch", false);
+            AddCp(cp, prefix + "PatchManager", "UpdateContext", "context-update", false);
+            AddCp(cp, prefix + "Conditions.Condition", "UpdateContext", "condition", false);
+            AddCp(cp, prefix + "Conditions.TokenString", "TryGetTokenText", "token-text", false);
+        }
+        catch (Exception ex) { coverage.Add("CP methods: " + ex.GetType().Name); }
+    }
+
+    private void AddCp(Assembly cp, string type, string name, string phase, bool patch)
+    {
+        try
+        {
+            var methods = cp.GetType(type, true)!.GetMethods(Instance | BindingFlags.DeclaredOnly)
+                .Where(m => m.Name == name && !m.IsStatic && !m.ContainsGenericParameters && !m.IsGenericMethod).ToArray();
+            if (methods.Length != 1) { coverage.Add(phase + ": signature unavailable"); return; }
+            Add(methods[0], new Target(phase, patch), !patch && phase != "asset-dispatch");
+        }
+        catch (Exception ex) { coverage.Add(phase + ": " + ex.GetType().Name); }
+    }
+
+    private void InstallWorld()
+    {
+        // Passive non-generic game methods only; never patch the compiler-generated
+        // save enumerator or generic content loaders. Refuse ambiguous overloads.
+        var game = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Stardew Valley");
+        if (game == null) { Note("world: game assembly unavailable"); return; }
+        foreach (var (type, name, phase) in new[] {
+            ("StardewValley.Game1", "loadForNewGame", "world-initialization"),
+            ("StardewValley.GameLocation", "reloadMap", "location-reload"),
+            ("StardewValley.Game1", "doMorningStuff", "morning-setup") })
+        {
+            try
+            {
+                var methods = game.GetType(type, true)!.GetMethods(Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                    .Where(m => m.Name == name && !m.IsGenericMethod && !m.ContainsGenericParameters && m.GetMethodBody() != null).ToArray();
+                if (methods.Length != 1) { Note(phase + ": signature unavailable"); continue; }
+                Add(methods[0], new Target(phase, false), true);
+            }
+            catch (Exception ex) { Note(phase + ": " + ex.GetType().Name); }
+        }
+    }
+
+    private bool PinnedSmapi()
+    {
+        var pin = typeof(CpDetailedProfiler).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .SingleOrDefault(a => a.Key == "CinderboxSmapiMvid")?.Value;
+        return Guid.TryParse(pin, out var expected) && typeof(IModHelper).Assembly.ManifestModule.ModuleVersionId == expected;
+    }
+
+    private void RefreshHandlers()
+    {
+        // Inspect the pinned SMAPI registration lists, but never patch generic ManagedEvent<T>
+        // (Mono shares generic bodies). Instrument only concrete handler methods.
+        try
+        {
+            if (!PinnedSmapi()) { Note("event handlers: unqualified SMAPI"); return; }
+            var coreType = typeof(IModHelper).Assembly.GetType("StardewModdingAPI.Framework.SCore", true)!;
+            var core = coreType.GetProperty("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
+            var manager = coreType.GetField("EventManager", Instance)?.GetValue(core);
+            if (manager == null) { Note("event manager unavailable"); return; }
+            var candidates = new Dictionary<MethodBase, Target>();
+            var ambiguous = new HashSet<MethodBase>();
+            foreach (var (name, args) in new[] { ("SaveLoaded", typeof(SaveLoadedEventArgs)), ("DayStarted", typeof(DayStartedEventArgs)) })
+            {
+                var evt = manager.GetType().GetField(name, Instance)?.GetValue(manager);
+                var handlers = evt?.GetType().GetField("Handlers", Instance)?.GetValue(evt);
+                if (handlers is not IList list) { Note(name + ": registrations unavailable"); continue; }
+                object?[] snapshot;
+                lock (list) snapshot = list.Cast<object?>().Take(HandlerLimit + 1).ToArray();
+                if (snapshot.Length > HandlerLimit) { Note(name + ": registration cap reached"); continue; }
+                foreach (var item in snapshot)
+                {
+                    if (item == null) continue;
+                    var type = item.GetType();
+                    if (type.GetProperty("Handler", Instance)?.GetValue(item) is not Delegate handler ||
+                        handler.GetInvocationList().Length != 1) continue;
+                    var sourceProp = type.GetProperty("SourceMod", Instance);
+                    var source = sourceProp?.GetValue(item);
+                    var manifest = (source as IModInfo)?.Manifest;
+                    if (manifest == null || manifest.UniqueID == "Mikeyphw.CinderboxPerformance") continue;
+                    var method = handler.Method;
+                    var parameters = method.GetParameters();
+                    if (method.IsGenericMethod || method.ContainsGenericParameters || method.DeclaringType?.IsGenericType != false ||
+                        method.IsAbstract || method.ReturnType != typeof(void) || parameters.Length != 2 ||
+                        parameters[0].ParameterType != typeof(object) || parameters[1].ParameterType != args ||
+                        method.GetMethodBody() == null) continue;
+                    var candidate = new Target(name, false, Bound(manifest.UniqueID), Bound(method.DeclaringType.FullName + "." + method.Name));
+                    if (candidates.TryGetValue(method, out var prior) && prior != candidate) ambiguous.Add(method);
+                    else candidates[method] = candidate;
+                }
+            }
+            // Reconcile registrations without touching them. Ambiguous shared methods are excluded.
+            foreach (var entry in targets.ToArray())
+                if (entry.Value.Phase is "SaveLoaded" or "DayStarted" &&
+                    (!candidates.TryGetValue(entry.Key, out var current) || current != entry.Value || ambiguous.Contains(entry.Key)))
+                    Remove(entry.Key);
+            foreach (var entry in candidates)
+                if (!ambiguous.Contains(entry.Key) && !targets.ContainsKey(entry.Key) && targets.Count < HandlerLimit)
+                    Add(entry.Key, entry.Value, true);
+            if (ambiguous.Count > 0) Note("ambiguous shared handler methods excluded");
+            Note("registered concrete SaveLoaded/DayStarted methods sampled at launch and SaveParsed");
+        }
+        catch (Exception ex) { Note("event handler discovery: " + ex.GetType().Name); }
+    }
+
+    private void Note(string message)
+    {
+        if (coverage.Count < 96 && !coverage.Contains(message)) coverage.Add(message);
+    }
+
+    private void Add(MethodBase method, Target target, bool handler)
+    {
+        if (!targets.TryAdd(method, target)) return;
+        try
+        {
+            var pre = new HarmonyMethod(typeof(CpDetailedProfiler), handler ? nameof(EventPrefix) : nameof(Prefix)) { priority = Priority.First };
+            var post = new HarmonyMethod(typeof(CpDetailedProfiler), nameof(Finalizer)) { priority = Priority.Last };
+            harmony.Patch(method, prefix: pre, finalizer: post);
+        }
+        catch (Exception ex) { Remove(method); Note(target.Phase + ": hook refused " + ex.GetType().Name); }
+    }
+
+    private void Remove(MethodBase method)
+    {
+        targets.TryRemove(method, out _);
+        try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { }
+    }
+
+    private static string Bound(string? value) =>
+        value == null ? "" : value.Length <= 256 ? value : value[..256];
+
+    private static void Prefix(object __instance, MethodBase __originalMethod, object[] __args, out Frame? __state)
+    {
+        __state = null;
+        var r = active;
+        if (r == null || !r.targets.TryGetValue(__originalMethod, out var t)) return;
+        try
+        {
+            var pack = t.Patch ? (r.packProperty!.GetValue(__instance) as IContentPack)?.Manifest.UniqueID : "";
+            var asset = t.Patch ? (r.assetProperty!.GetValue(__instance) as IAssetName)?.Name :
+                __args.Length > 0 && __args[0] is AssetRequestedEventArgs request ? request.Name.Name : "";
+            var patch = t.Patch && r.indexProperty!.GetValue(__instance) is int[] index
+                ? string.Join(".", index.Take(16)) : "";
+            __state = new Frame(r, new(t.Phase, Bound(pack), Bound(patch), Bound(asset)), Stopwatch.GetTimestamp());
+        }
+        catch { Interlocked.Increment(ref r.failures); }
+    }
+
+    private static void EventPrefix(MethodBase __originalMethod, out Frame? __state)
+    {
+        __state = null;
+        var r = active;
+        if (r == null || !r.targets.TryGetValue(__originalMethod, out var t)) return;
+        __state = new Frame(r, new(t.Phase, t.Pack, t.Method, ""), Stopwatch.GetTimestamp());
+    }
+
+    private static Exception? Finalizer(Exception? __exception, Frame? __state)
+    {
+        if (__state is Frame f)
+            try { f.Runtime.metrics.Record(f.Key, Stopwatch.GetTimestamp() - f.Started, __exception != null); }
+            catch { Interlocked.Increment(ref f.Runtime.failures); }
+        return __exception;
+    }
+
+    private void OnStage(object? s, LoadStageChangedEventArgs e)
+    {
+        string stage = e.NewStage.ToString();
+        if (stages.Count < 128) stages.Add(new { stage, atMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3) });
+        if (stage == "SaveParsed") { RefreshHandlers(); Checkpoint("save-parsed"); }
+        else if (stage == "SaveLoadedLocations") Checkpoint("locations-loaded");
+    }
+    private void OnSaveLoaded(object? s, SaveLoadedEventArgs e) => Checkpoint("save-loaded-handler");
+    private void OnDay(object? s, DayStartedEventArgs e) => pending = true;
+    private void OnSecond(object? s, OneSecondUpdateTickedEventArgs e)
+    { if (pending) { pending = false; Checkpoint("after-day-start"); } }
+    private void OnTitle(object? s, ReturnedToTitleEventArgs e) => Checkpoint("returned-to-title");
+    private void OnAssetReady(object? s, AssetReadyEventArgs e) => trace.Ready(e.Name.Name);
+    private void OnInvalidated(object? s, AssetsInvalidatedEventArgs e) => trace.Invalidated(e.Names.Count);
+    internal object Status() => new { hooks = targets.Count, failures, coverage = coverage.ToArray(), report = Path.GetFileName(path) };
+
+    internal void Checkpoint(string checkpoint)
+    {
+        if (stopped) return;
+        try
+        {
+            QualificationFiles.Write(path, new { schema = 1, kind = "cp09-detailed", checkpoint, status = Status(),
+                timings = metrics.Report(), stages = stages.ToArray(), assetActivity = trace.Report(), adapters = adapters(),
+                hooks = targets.Select(t => new { phase = t.Value.Phase, pack = t.Value.Pack,
+                    method = t.Key.DeclaringType?.FullName + "." + t.Key.Name }).ToArray() });
+            foreach (var old in new DirectoryInfo(Path.GetDirectoryName(path)!).GetFiles("cp09-*.json")
+                .Where(f => f.FullName != path).OrderByDescending(f => f.LastWriteTimeUtc).Skip(23))
+                old.Delete();
+            monitor.Log("CP09 " + checkpoint + ": qualification/" + Path.GetFileName(path), LogLevel.Info);
+        }
+        catch (Exception ex) { Interlocked.Increment(ref failures); monitor.Log("CP09 report unavailable: " + ex.GetType().Name, LogLevel.Warn); }
+    }
+
+    internal void Stop()
+    {
+        if (stopped) return;
+        stopped = true;
+        if (active == this) active = null;
+        helper.Events.Specialized.LoadStageChanged -= OnStage;
+        helper.Events.GameLoop.SaveLoaded -= OnSaveLoaded;
+        helper.Events.GameLoop.DayStarted -= OnDay;
+        helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond;
+        helper.Events.GameLoop.ReturnedToTitle -= OnTitle;
+        helper.Events.Content.AssetReady -= OnAssetReady;
+        helper.Events.Content.AssetsInvalidated -= OnInvalidated;
+        foreach (var method in targets.Keys) Remove(method);
+    }
+}

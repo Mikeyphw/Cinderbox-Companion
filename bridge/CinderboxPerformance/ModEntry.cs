@@ -21,6 +21,9 @@ public sealed class ModEntry : Mod
     private string menuSaveStatus = "";
     private IGenericModConfigMenuApi? configMenu;
     private CpQualificationRuntime? qualification;
+    private CpDetailedProfiler? detailed;
+    private string detailedReason = "disabled";
+    private string[] optimizerHints = [];
 
     public override void Entry(IModHelper helper)
     {
@@ -37,6 +40,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_eval", "Configure CP03/CP04: expressions|patches on|off; restart required.", OnCpEvaluation);
         helper.ConsoleCommands.Add("cb_cp_assets", "Enable eligible persistent patched-asset cache: on|off; restart required.", OnCpAssets);
         helper.ConsoleCommands.Add("cb_cp_visual", "Configure CP06: texture|map on|off; restart required.", OnCpVisual);
+        helper.ConsoleCommands.Add("cb_cp_profile", "Write CP09 detailed profile snapshot.", OnDetailedProfile);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
@@ -65,11 +69,15 @@ public sealed class ModEntry : Mod
             status = Compatibility.Inspect(versions, hints);
             ready = true;
             CpMode selected = ParseMode(config.ContentPatcherMode);
-            bool overlap = hints.Contains("ultrasmooth") || hints.Contains("purebinarysave");
-            cp = CpRuntime.Install(Helper, Monitor, selected, overlap, config.ContentPatcherHotCache, out cpReason);
-            evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, overlap, out evaluationReason);
-            assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, overlap, out assetCacheReason);
-            visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, overlap, out visualReason);
+            optimizerHints = hints.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            // CP08: package hints do not establish ownership of unrelated hooks.
+            // PureBinarySave may replay complete assets outside CP leaf methods; reserve
+            // CP05 until its snapshot cache can be positively coordinated.
+            bool finalAssetOverlap = hints.Contains("purebinarysave");
+            cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, out cpReason);
+            evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
+            assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
+            visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -83,6 +91,12 @@ public sealed class ModEntry : Mod
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
         }
         // Registration is independent of CP admission: settings are available even if CP is absent or refused.
+        if (config.DetailedProfilingEnabled)
+        {
+            try { detailed = CpDetailedProfiler.Install(Helper, Monitor, QualificationAdapters, out detailedReason); }
+            catch (Exception ex) { detailedReason = "unavailable: " + ex.GetType().Name; }
+        }
+        if (config.DetailedProfilingEnabled) qualification?.MarkChanged("CP09 instrumentation enabled; use separate CP07 baseline runs");
         qualification?.Launched();
         RegisterConfigMenu();
     }
@@ -109,6 +123,7 @@ public sealed class ModEntry : Mod
             contentPatcherReason = cpReason,
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
+            optimizerHints, detailedReason, detailed = detailed?.Status(),
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -176,7 +191,7 @@ public sealed class ModEntry : Mod
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
             $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\n" +
-            (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
+            (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
     private object QualificationAdapters() => new
@@ -186,13 +201,21 @@ public sealed class ModEntry : Mod
         patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
+        optimizerHints, detailedReason,
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
 
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, detailedReason, detailed = detailed?.Status(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+    }
+
+    private void OnDetailedProfile(string command, string[] args)
+    {
+        if (args.Length != 0) { Monitor.Log("Usage: cb_cp_profile", LogLevel.Info); return; }
+        if (detailed == null) { Monitor.Log("CP09: " + detailedReason + "; enable detailed profiling and restart.", LogLevel.Info); return; }
+        detailed.Checkpoint("manual");
     }
 
     private void OnCpMode(string command, string[] args)
@@ -268,6 +291,7 @@ public sealed class ModEntry : Mod
         {
             try { configMenu?.Unregister(ModManifest); } catch { }
             configMenu = null;
+            detailed?.Stop(); detailed = null;
             qualification?.Stop(); qualification = null;
             cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop();
         }
