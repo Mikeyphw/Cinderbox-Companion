@@ -96,6 +96,7 @@ try
     Console.WriteLine("CP02 session include cache contracts passed.");
     EvaluationTests.Run();
     AssetCacheTests.Run(dir);
+    VisualTests.Run();
 }
 finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
 

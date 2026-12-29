@@ -18,6 +18,9 @@
     <Reference Include="StardewValley.GameData" HintPath="$(GameReferenceDir)/StardewValley.GameData.dll" Private="false" />
     <Reference Include="MonoGame.Framework" HintPath="$(GameReferenceDir)/MonoGame.Framework.dll" Private="false" />
   </ItemGroup>
+  <ItemGroup Condition="'$(CinderboxSmapiMvid)' != ''">
+    <AssemblyMetadata Include="CinderboxSmapiMvid" Value="$(CinderboxSmapiMvid)" />
+  </ItemGroup>
   <Target Name="RequireSmapiReference" BeforeTargets="ResolveReferences">
     <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll')" Text="Set SmapiReferenceDir to the extracted Cinderbox SMAPI Android release directory." />
     <Error Condition="!Exists('$(SmapiReferenceDir)/SMAPI.Toolkit.CoreInterfaces.dll')" Text="The pinned Android SMAPI release must contain SMAPI.Toolkit.CoreInterfaces.dll." />

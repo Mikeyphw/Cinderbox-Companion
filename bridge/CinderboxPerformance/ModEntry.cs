@@ -11,6 +11,8 @@ public sealed class ModEntry : Mod
     private CpRuntime? cp;
     private CpEvaluation? evaluation;
     private CpAssetRuntime? assetCache;
+    private CpVisualRuntime? visual;
+    private string visualReason = "not initialized";
     private string assetCacheReason = "not initialized";
     private string evaluationReason = "not initialized";
     private PerformanceConfig config = new();
@@ -25,6 +27,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_hot", "Enable or disable the session include cache: on|off.", OnCpHot);
         helper.ConsoleCommands.Add("cb_cp_eval", "Configure CP03/CP04: expressions|patches on|off; restart required.", OnCpEvaluation);
         helper.ConsoleCommands.Add("cb_cp_assets", "Enable eligible persistent patched-asset cache: on|off; restart required.", OnCpAssets);
+        helper.ConsoleCommands.Add("cb_cp_visual", "Configure CP06: texture|map on|off; restart required.", OnCpVisual);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
@@ -56,6 +59,7 @@ public sealed class ModEntry : Mod
             cp = CpRuntime.Install(Helper, Monitor, selected, overlap, config.ContentPatcherHotCache, out cpReason);
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, overlap, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, overlap, out assetCacheReason);
+            visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, overlap, out visualReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -63,6 +67,7 @@ public sealed class ModEntry : Mod
             cp?.Stop(); cp = null;
             evaluation?.Stop(); evaluation = null;
             assetCache?.Stop(); assetCache = null;
+            visual?.Stop(); visual = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
@@ -85,12 +90,12 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = cp == null && evaluation == null && assetCache == null ? "diagnostic" : "cp-supported",
-            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true ? 1 : 0,
+            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true ? 1 : 0,
             contentPatcher = cp?.Report(),
             contentPatcherReason = cpReason,
             evaluation = evaluation?.Report(), evaluationReason,
-            assetCache = assetCache?.Report(), assetCacheReason,
+            assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -105,7 +110,7 @@ public sealed class ModEntry : Mod
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
     }
 
     private void OnCpMode(string command, string[] args)
@@ -157,8 +162,21 @@ public sealed class ModEntry : Mod
         Monitor.Log("Asset cache preference saved; restart Cinderbox to apply.", LogLevel.Info);
     }
 
+    private void OnCpVisual(string command, string[] args)
+    {
+        if (args.Length != 2 || args[0].ToLowerInvariant() is not ("texture" or "map") ||
+            args[1].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_visual texture|map on|off", LogLevel.Info); return; }
+        bool enabled = args[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+        if (args[0].Equals("texture", StringComparison.OrdinalIgnoreCase)) config.ContentPatcherTexturePatches = enabled;
+        else config.ContentPatcherMapPatches = enabled;
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist visual preference: " + ex.GetType().Name, LogLevel.Warn); return; }
+        Monitor.Log("CP visual preference saved; restart Cinderbox to apply.", LogLevel.Info);
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); }
+        if (disposing) { cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop(); }
     }
 }

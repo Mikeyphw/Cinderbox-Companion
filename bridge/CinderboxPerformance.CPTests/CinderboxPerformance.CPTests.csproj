@@ -11,6 +11,7 @@
     <Compile Include="../CinderboxPerformance/CpEvaluationOps.cs" Link="CpEvaluationOps.cs" />
     <Compile Include="../CinderboxPerformance/CpEvaluationTransforms.cs" Link="CpEvaluationTransforms.cs" />
     <Compile Include="../CinderboxPerformance/CpAssetPlan.cs" Link="CpAssetPlan.cs" />
+    <Compile Include="../CinderboxPerformance/CpVisualOps.cs" Link="CpVisualOps.cs" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
   </ItemGroup>

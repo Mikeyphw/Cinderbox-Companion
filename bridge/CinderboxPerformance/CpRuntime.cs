@@ -18,6 +18,8 @@ public sealed class PerformanceConfig
     public bool ContentPatcherExpressions { get; set; }
     public bool ContentPatcherPatchEvaluation { get; set; }
     public bool ContentPatcherAssetCache { get; set; }
+    public bool ContentPatcherTexturePatches { get; set; }
+    public bool ContentPatcherMapPatches { get; set; }
 }
 
 // One narrow non-generic Newtonsoft entry point, scoped by the verified CP call sites.
