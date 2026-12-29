@@ -15,10 +15,14 @@ internal sealed class CpRuntime
 {
     private const string Owner = "Mikeyphw.CinderboxPerformance.CP01CP02";
     private const string SupportedBuild = "2.9.1+b2d750f944dff2c0a540a02dd2af653b09e378c4";
+    private static readonly Guid SupportedMvid = new("d26326d5-5063-4482-a4b9-474ca1d7f1b1");
     private static CpRuntime? active;
     [ThreadStatic] private static int scope; // 1=root, 2=include; 0=unrelated.
     private readonly CpTokenCache cache;
     private readonly CpHotCache hot = new();
+    private readonly CpAdaptiveReplayCache adaptive = new();
+    private readonly bool adaptiveConfigured, adaptiveRequested;
+    private long tapeAdmissionTicks, tapeReplayTicks, tapeQualified, tapeParityRefused, tapeFailures;
     private bool hotConfigured;
     private readonly Type model;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
@@ -65,19 +69,21 @@ internal sealed class CpRuntime
         includeParseCalls, includeParseTicks, hotHits, diskHits, hotPromotions, negativeHits, negativeWrites, paritySamples;
     private string reason = "not installed";
 
-    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled)
+    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled, bool adaptiveEnabled)
     {
         this.model = model;
         this.cache = cache;
         this.mode = mode;
         this.methods = methods;
+        adaptiveRequested = adaptiveEnabled;
+        adaptiveConfigured = adaptiveEnabled && cp.ManifestModule.ModuleVersionId == SupportedMvid;
         SetHotCache(hotEnabled);
         identity = string.Join("|", "CP-token-v3", SupportedBuild, cp.ManifestModule.ModuleVersionId,
             typeof(IModHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonConvert).Assembly.ManifestModule.ModuleVersionId,
             Environment.Version);
     }
 
-    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool hotEnabled, out string reason)
+    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool hotEnabled, bool adaptiveEnabled, out string reason)
     {
         reason = "disabled";
         if (mode == CpMode.Off) return null;
@@ -101,7 +107,7 @@ internal sealed class CpRuntime
             { reason = "unsupported method signatures"; return null; }
             MethodBase[] targets = [root, include, json];
             if (targets.Any(HasForeignOwner)) { reason = "existing Harmony owner on CP/JSON target: " + CpHookOwnership.Summary(targets, Owner); return null; }
-            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), mode, targets, hotEnabled);
+            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), mode, targets, hotEnabled, adaptiveEnabled);
             active = instance;
             instance.Patch(root, nameof(RootPrefix), null, nameof(ScopeFinalizer));
             instance.Patch(include, nameof(IncludePrefix), null, nameof(ScopeFinalizer));
@@ -131,6 +137,7 @@ internal sealed class CpRuntime
     {
         mode = CpMode.Off;
         hot.SetEnabled(false);
+        adaptive.SetEnabled(false);
         if (active == this) active = null;
         foreach (var method in methods)
             try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { /* fail closed: active is null */ }
@@ -140,14 +147,15 @@ internal sealed class CpRuntime
     {
         if (requested == CpMode.Replay && methods.Any(HasForeignOwner)) return false;
         mode = requested;
-        hot.SetEnabled(hotConfigured && mode == CpMode.Replay);
+        SetHotCache(hotConfigured);
         return true;
     }
 
     internal void SetHotCache(bool enabled)
     {
         hotConfigured = enabled;
-        hot.SetEnabled(enabled && mode == CpMode.Replay);
+        hot.SetEnabled(enabled && mode == CpMode.Replay && !adaptiveConfigured);
+        adaptive.SetEnabled(enabled && mode == CpMode.Replay && adaptiveConfigured);
     }
 
     private sealed record ScopeFrame(int Previous, int Kind, long Start, CpRuntime Runtime);
@@ -212,6 +220,29 @@ internal sealed class CpRuntime
                 __state.Key = null;
                 return true;
             }
+            // A tape failure falls back to the verified legacy disk path, not a
+            // stale or partially materialized model. The persistent key is unchanged.
+            if (__state.Include && runtime.adaptive.TryGet(__state.Key, out var tape))
+            {
+                long replayStart = Stopwatch.GetTimestamp();
+                try
+                {
+                    using var reader = tape!.OpenReader();
+                    var result = Newtonsoft.Json.JsonSerializer.CreateDefault(settings!).Deserialize(reader, type);
+                    if (result != null)
+                    {
+                        __result = result;
+                        __state.Replayed = true;
+                        Interlocked.Increment(ref runtime.hits);
+                        Interlocked.Increment(ref runtime.hotHits);
+                        return false;
+                    }
+                    Interlocked.Increment(ref runtime.tapeFailures);
+                }
+                catch (Exception) { Interlocked.Increment(ref runtime.tapeFailures); }
+                finally { Interlocked.Add(ref runtime.tapeReplayTicks, Stopwatch.GetTimestamp() - replayStart); }
+                runtime.adaptive.Reject(__state.Key);
+            }
             JToken? token = null;
             bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
             if (fromHot || runtime.cache.TryRead(__state.Key, out token))
@@ -219,7 +250,36 @@ internal sealed class CpRuntime
                 // Promote only disk-verified trees; isolate before deserializing.
                 if (!fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!))
                     Interlocked.Increment(ref runtime.hotPromotions);
-                object? result = Replay(token!, type, settings!);
+                // Snapshot only a repeated, validated disk entry, before handing
+                // its tree to any converter. The legacy result remains authoritative.
+                CpReplayTape? candidate = null;
+                long qualificationStart = 0;
+                if (!fromHot && __state.Include && runtime.adaptive.ShouldQualify(__state.Key))
+                {
+                    qualificationStart = Stopwatch.GetTimestamp();
+                    try { candidate = CpReplayTape.Create(token!, runtime.adaptive.CandidateBudget); }
+                    catch (Exception) { Interlocked.Increment(ref runtime.tapeFailures); }
+                    if (candidate == null)
+                    {
+                        runtime.adaptive.Reject(__state.Key);
+                        Interlocked.Add(ref runtime.tapeAdmissionTicks, Stopwatch.GetTimestamp() - qualificationStart);
+                        qualificationStart = 0;
+                    }
+                }
+                long qualificationBuildTicks = qualificationStart == 0 ? 0 : Stopwatch.GetTimestamp() - qualificationStart;
+                object? result;
+                try { result = Replay(token!, type, settings!); }
+                catch
+                {
+                    if (candidate != null) runtime.adaptive.Reject(__state.Key);
+                    throw;
+                }
+                if (candidate != null)
+                {
+                    // Do not include baseline replay in admission overhead.
+                    if (qualificationStart != 0) Interlocked.Add(ref runtime.tapeAdmissionTicks, qualificationBuildTicks);
+                    runtime.QualifyTape(__state.Key, candidate, result, type, settings!);
+                }
                 if (result != null)
                 {
                     __result = result;
@@ -236,7 +296,7 @@ internal sealed class CpRuntime
         catch (Exception)
         {
             // Never fail CP or retain an uncertain cache admission.
-            if (__state.Key != null) runtime.hot.Forget(__state.Key);
+            if (__state.Key != null) { runtime.hot.Forget(__state.Key); runtime.adaptive.Reject(__state.Key); }
             __state.Key = null;
             runtime.CountFailure("cache-lookup");
         }
@@ -284,6 +344,33 @@ internal sealed class CpRuntime
         finally { Interlocked.Add(ref runtime.admissionTicks, Stopwatch.GetTimestamp() - now); }
     }
 
+    private void QualifyTape(string key, CpReplayTape candidate, object? baseline, Type type, JsonSerializerSettings settings)
+    {
+        long start = Stopwatch.GetTimestamp();
+        try
+        {
+            if (baseline != null)
+            {
+                using var reader = candidate.OpenReader();
+                object? replay = Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(reader, type);
+                if (replay != null && string.Equals(JsonConvert.SerializeObject(baseline, type, settings),
+                    JsonConvert.SerializeObject(replay, type, settings), StringComparison.Ordinal))
+                {
+                    if (adaptive.Promote(key, candidate))
+                    {
+                        Interlocked.Increment(ref tapeQualified);
+                        Interlocked.Increment(ref hotPromotions);
+                        return;
+                    }
+                }
+            }
+            Interlocked.Increment(ref tapeParityRefused);
+        }
+        catch (Exception) { Interlocked.Increment(ref tapeFailures); }
+        finally { Interlocked.Add(ref tapeAdmissionTicks, Stopwatch.GetTimestamp() - start); }
+        adaptive.Reject(key);
+    }
+
     private void Reject(string key, string why)
     {
         Bypass(why);
@@ -317,15 +404,18 @@ internal sealed class CpRuntime
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
     internal CpMode CurrentMode => mode;
     internal bool IsActive => mode != CpMode.Off;
+    internal bool AdaptiveActive => adaptiveConfigured && mode == CpMode.Replay && hotConfigured && !methods.Any(HasForeignOwner);
     internal object Report(bool inspectOwnership = true)
     {
-        var ram = hot.Snapshot();
+        var ram = adaptiveConfigured ? adaptive.Snapshot() : hot.Snapshot();
         return new
         {
             mode = mode.ToString(), reason, ownership = inspectOwnership ? CpHookOwnership.Describe(methods, Owner) : null, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
             parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
             coreSettingsQualified = coreExpected != null, admissionReasons = admissionReasons.ToArray().ToDictionary(p => p.Key, p => p.Value),
             includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions, negativeHits, negativeWrites, paritySamples, persistentCache = cache.Report(),
+            adaptiveRequested, adaptiveReplay = adaptiveConfigured && ram.Enabled, adaptiveMetrics = adaptive.Report(),
+            tapeQualified, tapeParityRefused, tapeFailures, tapeAdmissionMs = Ms(tapeAdmissionTicks), tapeReplayMs = Ms(tapeReplayTicks),
             hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions
         };
     }

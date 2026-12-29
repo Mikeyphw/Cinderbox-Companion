@@ -11,7 +11,7 @@ class Cp03(unittest.TestCase):
                        "__state.Include && runtime.hot.TryGet",
                        "!fromHot && __state.Include && runtime.hot.TryPromote",
                        "runtime.cache.TryRead(__state.Key",
-                       "hot.SetEnabled(hotConfigured && mode == CpMode.Replay)",
+                       "hot.SetEnabled(enabled && mode == CpMode.Replay && !adaptiveConfigured)",
                        "runtime.hot.Forget(__state.Key)",
                        "runtime.SetMode(CpMode.Profile)"):
             self.assertIn(marker, runtime)

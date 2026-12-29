@@ -18,6 +18,7 @@ SCENARIOS = {
     "combined": ("Replay", True, True, True, True, True),
     "cp10": ("Off", False, False, False, False, False),
     "cp11": ("Off", False, False, False, False, False),
+    "cp12": ("Replay", False, False, False, False, False),
 }
 FIELDS = ("mode", "expressions", "patchEvaluation", "assetCache", "texture", "map")
 METRICS = {
@@ -71,13 +72,17 @@ def admit(report):
             return "CP10 adapter admission mismatch: " + key
         if actual.get("includeStructure", False) is not (report["scenario"] == "cp11"):
             return "CP11 adapter admission mismatch: " + key
+        if actual.get("adaptiveReplay", False) is not (report["scenario"] == "cp12"):
+            return "CP12 adapter admission mismatch: " + key
         if actual.get("scenario") != report["scenario"]:
             return "scenario changed"
     if requested.get("ContentPatcherIncludeOptimization", False) is not (report["scenario"] in ("cp10", "cp11")):
         return "CP10 requested state mismatch"
     if requested.get("ContentPatcherIncludeStructure", False) is not (report["scenario"] == "cp11"):
         return "CP11 requested state mismatch"
-    if report["scenario"] in ("cp01-02", "combined") and requested.get("ContentPatcherHotCache") is not True:
+    if requested.get("ContentPatcherAdaptiveReplay", False) is not (report["scenario"] == "cp12"):
+        return "CP12 requested state mismatch"
+    if report["scenario"] in ("cp01-02", "combined", "cp12") and requested.get("ContentPatcherHotCache") is not True:
         return "hot cache must be enabled"
     if report["scenario"] == "cp01-02-disk" and requested.get("ContentPatcherHotCache") is not False:
         return "hot cache must be disabled"
@@ -143,7 +148,7 @@ def compare(reports, min_repeats=3):
         for name in SCENARIOS:
             if name == "baseline":
                 continue
-            baseline_name = "cp10" if name == "cp11" else "baseline"
+            baseline_name = "cp10" if name == "cp11" else "cp01-02" if name == "cp12" else "baseline"
             baseline = scenarios.get(baseline_name, [])
             rows = scenarios.get(name, [])
             if len(baseline) < min_repeats or len(rows) < min_repeats:

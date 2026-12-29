@@ -81,7 +81,7 @@ public sealed class ModEntry : Mod
             // PureBinarySave may replay complete assets outside CP leaf methods; reserve
             // CP05 until its snapshot cache can be positively coordinated.
             bool finalAssetOverlap = hints.Contains("purebinarysave");
-            cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, out cpReason);
+            cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, config.ContentPatcherAdaptiveReplay, out cpReason);
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
@@ -188,7 +188,7 @@ public sealed class ModEntry : Mod
                 Monitor.Log(menuSaveStatus, LogLevel.Warn);
             }
         }
-        Monitor.Log(menuSaveStatus + " CP03–CP11 hook changes require restart.", LogLevel.Info);
+        Monitor.Log(menuSaveStatus + " CP03–CP12 hook changes require restart.", LogLevel.Info);
     }
 
     private string MenuStatus()
@@ -222,6 +222,7 @@ public sealed class ModEntry : Mod
         patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
         includeOptimization = includes?.IsActive == true, includeAnyActive = includes?.AnyActive == true,
         includeStructure = includes?.StructureActive == true,
+        adaptiveReplay = cp?.AdaptiveActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
         optimizerHints, nativePerformance, detailedReason, includeReason, includeMetrics = includes?.Report(),

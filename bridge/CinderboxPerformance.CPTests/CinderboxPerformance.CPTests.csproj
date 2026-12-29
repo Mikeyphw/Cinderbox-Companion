@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../CinderboxPerformance/CpTokenCache.cs" Link="CpTokenCache.cs" />
+    <Compile Include="../CinderboxPerformance/CpReplayTape.cs" Link="CpReplayTape.cs" />
+    <Compile Include="../CinderboxPerformance/CpAdaptiveReplayCache.cs" Link="CpAdaptiveReplayCache.cs" />
     <Compile Include="../CinderboxPerformance/CpHotCache.cs" Link="CpHotCache.cs" />
     <Compile Include="../CinderboxPerformance/CpEvaluationOps.cs" Link="CpEvaluationOps.cs" />
     <Compile Include="../CinderboxPerformance/CpEvaluationTransforms.cs" Link="CpEvaluationTransforms.cs" />

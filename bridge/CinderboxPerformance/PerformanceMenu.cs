@@ -38,7 +38,7 @@ internal static class PerformanceMenu
         void Toggle(string id, string label, string tooltip, Func<PerformanceConfig, bool> getter, Action<PerformanceConfig, bool> setter) =>
             api.AddBoolOption(manifest, () => getter(Read()), value => setter(Edit(), value), () => label, () => tooltip, fieldId: id);
 
-        api.AddParagraph(manifest, () => "Save here from the title screen or in-game. Restart Cinderbox to activate CP03–CP11 changes and to apply initial-load settings. All optimizations remain subject to compatibility checks.");
+        api.AddParagraph(manifest, () => "Save here from the title screen or in-game. Restart Cinderbox to activate CP03–CP12 changes and to apply initial-load settings. All optimizations remain subject to compatibility checks.");
         Section("Content Patcher: profiling and JSON cache");
         api.AddTextOption(manifest,
             () => PerformanceConfig.ParseMode(Read().ContentPatcherMode).ToString(),
@@ -49,6 +49,10 @@ internal static class PerformanceMenu
         Toggle(nameof(PerformanceConfig.ContentPatcherHotCache), "Include memory cache",
             "Keep recently used include JSON in bounded memory. Active only in Replay mode; changes apply on save if the adapter is installed.",
             c => c.ContentPatcherHotCache, (c, v) => c.ContentPatcherHotCache = v);
+
+        Toggle(nameof(PerformanceConfig.ContentPatcherAdaptiveReplay), "Adaptive include replay (CP12)",
+            "Requires Replay and Include memory cache. Reuse qualified immutable token streams for repeated includes; restart required.",
+            c => c.ContentPatcherAdaptiveReplay, (c, v) => c.ContentPatcherAdaptiveReplay = v);
 
         Section("Content Patcher: evaluation (restart required)");
         Toggle(nameof(PerformanceConfig.ContentPatcherExpressions), "Condition and token expressions",
