@@ -11,6 +11,7 @@ internal sealed class CpEvaluation
 {
     private const string Owner = "Mikeyphw.CinderboxPerformance.CP03CP04";
     private const string SupportedBuild = "2.9.1+b2d750f944dff2c0a540a02dd2af653b09e378c4";
+    private static readonly Guid SupportedMvid = new("d26326d5-5063-4482-a4b9-474ca1d7f1b1");
     private static CpEvaluation? active;
     private readonly Harmony harmony = new(Owner);
     private readonly Dictionary<MethodBase, Target> targets = new();
@@ -32,7 +33,7 @@ internal sealed class CpEvaluation
             if (helper.ModRegistry.Get("Pathoschild.ContentPatcher")?.Manifest.Version.ToString() != "2.9.1")
             { reason = "requires Content Patcher 2.9.1"; return null; }
             Assembly? cp = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(a => a.GetName().Name == "ContentPatcher");
-            if (cp?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion != SupportedBuild)
+            if (cp?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion != SupportedBuild || cp.ManifestModule.ModuleVersionId != SupportedMvid)
             { reason = "unqualified Content Patcher build"; return null; }
             adapter = new CpEvaluation();
             active = adapter;

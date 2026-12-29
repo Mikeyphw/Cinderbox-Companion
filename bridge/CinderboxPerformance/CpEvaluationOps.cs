@@ -16,6 +16,7 @@ internal static class CpEvaluationOps
 
     internal static bool AnyCondition<T, TSet>(IEnumerable<string> values, T condition) where TSet : IReadOnlySet<string>
     {
+        ArgumentNullException.ThrowIfNull(values, "source");
         Interlocked.Increment(ref conditions);
         // Read the live set for each value, just like the original bound predicate.
         foreach (string value in values)
@@ -25,6 +26,7 @@ internal static class CpEvaluationOps
 
     internal static string JoinValues(IEnumerable<string> values)
     {
+        ArgumentNullException.ThrowIfNull(values, "source");
         Interlocked.Increment(ref joins);
         // Keep CopyTo semantics of unknown custom collections; ordinary arrays and
         // lists can be joined directly, and lazy token providers are enumerated once.

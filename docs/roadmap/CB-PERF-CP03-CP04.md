@@ -2,6 +2,12 @@
 
 User-corrected overlay scope; previous session include cache is retained as CP02 addendum.
 Source anchor: Pathoschild/StardewMods b2d750f944dff2c0a540a02dd2af653b09e378c4 (CP 2.9.1).
+The supplied DLL was independently inspected: SHA-256
+5203af255c6a826a598470a642e0eb488fd943196354f79fe05fcd08bf6c941f,
+MVID d26326d5-5063-4482-a4b9-474ca1d7f1b1. The exact method IL contains
+the Condition.Any at 0xBF, token ToArray/Join at 0x100/0x110,
+pending Contains at 0x287, and loader Where/OfType at 0xA0/0xA5.
+The MVID is also required for experimental CP03/CP04 admission.
 
 ## CP03: condition and token expression processing
 

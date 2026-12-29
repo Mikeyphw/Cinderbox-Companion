@@ -64,7 +64,13 @@ internal static class EvaluationTests
 
         var manager = typeof(ManagerFixture).GetMethod(nameof(ManagerFixture.UpdateContext))!;
         var pending = FixtureInstructions.Read(manager);
-        Check(CpEvaluationTransforms.Pending(pending, typeof(object), manager), "pending snapshot compiler shape");
+        if (!CpEvaluationTransforms.Pending(pending, typeof(object), manager))
+        {
+            Console.WriteLine("Pending fixture locals: " + string.Join(", ", manager.GetMethodBody()!.LocalVariables.Select(v => v.LocalIndex + ":" + v.LocalType)));
+            for (int i = 0; i < pending.Count; i++)
+                Console.WriteLine(i + " " + pending[i].opcode.Name + " " + pending[i].operand + " labels=" + pending[i].labels.Count);
+            throw new Exception("pending snapshot compiler shape");
+        }
         Check(!CpEvaluationTransforms.Pending(pending, typeof(object), manager), "pending idempotent refusal");
 
         var loaders = typeof(EvaluationTests).GetMethod(nameof(LoaderFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -97,11 +103,11 @@ internal static class EvaluationTests
         private readonly HashSet<object> PendingPatches = [];
         public int UpdateContext(IEnumerable<object> queue)
         {
-            object[] wasPending = PendingPatches.ToArray();
+            object[] wasPending = Enumerable.ToArray(PendingPatches);
             PendingPatches.Clear();
             int count = 0;
             foreach (object patch in queue)
-                if (wasPending.Contains(patch)) count++;
+                if (Enumerable.Contains(wasPending, patch)) count++;
             return count;
         }
     }
