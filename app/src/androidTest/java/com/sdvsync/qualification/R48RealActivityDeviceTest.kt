@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -41,17 +42,33 @@ class R48RealActivityDeviceTest {
     private fun primary(destination: PrimaryDestination) = rule.onNodeWithTag(destination.testTag)
     private fun tab(tab: WorkspaceTab) = rule.onNodeWithTag(tab.testTag)
 
+    private fun awaitRoute(route: String) {
+        // Selected bottom tab identifies the owner, not the exact tool/root.
+        // Wait for the actual route to compose before acting on the next menu.
+        val tag = "cbfinal.route.$route"
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithTag(tag).assertExists()
+    }
+
+    private fun selectPrimary(destination: PrimaryDestination) {
+        primary(destination).performClick()
+        awaitRoute(destination.route)
+        primary(destination).assertIsSelected().assertIsDisplayed()
+    }
+
     private fun select(tab: WorkspaceTab) {
         val owner = checkNotNull(PrimaryNavigationPolicy.owner(tab.route))
-        primary(owner).performClick().assertIsSelected().assertIsDisplayed()
+        selectPrimary(owner)
         if (tab.route != owner.route) {
             rule.onNodeWithTag("cbfinal.tools").performClick()
             tab(tab).performScrollTo().performClick()
+            awaitRoute(tab.route)
             primary(owner).assertIsSelected()
             // The selected tool is reported in the menu, not as an extra bottom tab.
             rule.onNodeWithTag("cbfinal.tools").performClick()
             tab(tab).performScrollTo().assertIsDisplayed().assertIsSelected()
             Espresso.pressBack()
+            rule.onNodeWithTag("cbfinal.tools.menu").assertDoesNotExist()
         }
     }
 
@@ -175,14 +192,22 @@ class R48RealActivityDeviceTest {
         tab(WorkspaceTab.EXPLORE).assertIsSelected()
         select(WorkspaceTab.SAVED)
         checkpoint("tabs", "primary_roots")
-        primary(PrimaryDestination.MODS).performClick()
+        checkpoint("tabs", "primary_mods_from_saved")
+        selectPrimary(PrimaryDestination.MODS)
+        rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        checkpoint("tabs", "primary_profiles_from_mods")
         select(WorkspaceTab.PROFILES)
-        primary(PrimaryDestination.DISCOVER).performClick()
+        checkpoint("tabs", "primary_discover_from_profiles")
+        selectPrimary(PrimaryDestination.DISCOVER)
+        rule.onNodeWithTag("cinderbox.screen.discover").assertExists()
         tab(WorkspaceTab.EXPLORE).assertIsSelected()
         // Primary taps intentionally open their root, rather than the previous contextual page.
-        primary(PrimaryDestination.MODS).performClick()
+        checkpoint("tabs", "primary_mods_from_discover")
+        selectPrimary(PrimaryDestination.MODS)
+        rule.onNodeWithTag("cinderbox.screen.mods").assertExists()
         tab(WorkspaceTab.LIBRARY).assertIsSelected()
+        checkpoint("tabs", "primary_profiles_final")
         select(WorkspaceTab.PROFILES)
         checkpoint("tabs", "recreate")
         rule.activityRule.scenario.recreate()

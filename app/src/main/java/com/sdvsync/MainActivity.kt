@@ -955,6 +955,20 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                         launchSingleTop = true
                     }
                 }
+                // Navigation may restore a saved stack whose key is the requested
+                // destination but whose top is a contextual route. An explicit
+                // root/tool tap must land on that exact route, not just its owner.
+                // Keep a valid restored stack; discard only a mismatched restore.
+                if (targetPrimary != null && mainNavController.currentDestination?.route != route) {
+                    mainNavController.popBackStack(route, inclusive = false, saveState = false)
+                    if (mainNavController.currentDestination?.route != route) {
+                        mainNavController.navigate(route) {
+                            popUpTo(mainNavController.graph.findStartDestination().id) { saveState = false }
+                            restoreState = false
+                            launchSingleTop = true
+                        }
+                    }
+                }
             }
         }
     }
