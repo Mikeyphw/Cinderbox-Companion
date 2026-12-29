@@ -107,6 +107,18 @@ class ClassificationTests(TestCase):
         self.assertFalse(x['needs_android'])
         self.assertIn('cbnx02_source_gate.py', x['source_gates'])
 
+    def test_workflow_and_integrity_pin_changes_run_full_contracts(self):
+        for path in ('.github/workflows/build.yml', '.github/workflows/devtool-android-build.yml',
+                     'scripts/devtool/ci_workflow_contract.py', 'scripts/devtool/test_a10_lane_consolidation.py',
+                     'scripts/devtool/test_m3g_devtool_ci.py'):
+            with self.subTest(path=path):
+                plan = policy.classify([path])
+                self.assertTrue(plan['ci_sensitive'])
+                self.assertFalse(plan['needs_android'])
+                for test in ('test_a10_lane_consolidation.py', 'test_m3g_devtool_ci.py'):
+                    self.assertIn(test, plan['source_tests'])
+                    self.assertIn(test, policy.ALLOWED_SOURCE_TESTS)
+
     def test_deleted_gate_is_not_silently_ignored(self):
         x = policy.classify(['scripts/ci/cinderbox_ci_policy.py'])
         self.assertIn('nex_r5_gate.py', x['source_gates'])
