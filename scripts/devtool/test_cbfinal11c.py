@@ -47,6 +47,31 @@ class Final11C(unittest.TestCase):
             self.assertIn("state.sectionStarts[mod.folderName]", ui)
         self.assertIn('Text("Filter & sort")', read("ui/screens/MyModsScreen.kt"))
 
+    def test_fast_membership_and_recovery(self):
+        manager = read("mods/ModFileManager.kt")
+        vm = read("ui/viewmodels/ModManagerViewModel.kt")
+        tx = read("mods/ModBulkTransaction.kt")
+        control = read("ui/screens/LocalProfileControls.kt")
+        preview = manager.split("fun previewMembership(", 1)[1].split("private fun commitLoadout", 1)[0]
+        self.assertIn("cachedDisplayInventory()", preview)
+        self.assertIn("?: profileInventoryReview(provider, ids).mods", preview)
+        self.assertIn("displayRevision = snapshot?.revision", preview)
+        commit = manager.split("private fun commitLoadout(", 1)[1].split("fun switchReviewedLoadout(", 1)[0]
+        self.assertIn("cached?.revision == plan.displayRevision", commit)
+        self.assertIn("physicalWitness(physical) == plan.filesystemWitness", commit)
+        self.assertIn("AdvancedLoadoutPolicy.postimage(current, fresh.preview)", commit)
+        self.assertNotIn("profileInventory(provider)", commit.split("applyOrganization", 1)[1])
+        self.assertIn("physical.manifestFingerprints == physical.moves.map", manager)
+        self.assertIn("PROFILE_TOGGLE", tx)
+        self.assertIn("profileIdentity(directory, aggregate).first", tx)
+        self.assertIn("profileRecoveryPending = selected.pending && !live", vm)
+        self.assertIn("kotlinx.coroutines.NonCancellable", vm)
+        self.assertIn("Profile selection metadata", vm)
+        self.assertIn("model.recoverReviewedStorage(stopped)", control)
+        self.assertIn("combinedClickable", read("ui/screens/LocalModInlineRow.kt"))
+        self.assertIn("startModSelection", vm)
+        self.assertIn("state.pendingMembership[id] ?: mod.enabled", read("ui/screens/LocalModInlineRow.kt"))
+
     def test_upload_only_full_bounded_log_and_fixed_endpoint(self):
         files = read("console/ConsoleLogFiles.kt")
         self.assertIn("readExactly(channel, 0, size.toInt())", files)

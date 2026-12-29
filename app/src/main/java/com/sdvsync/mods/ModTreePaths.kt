@@ -28,8 +28,17 @@ internal object ModTreePaths {
 
     private fun exists(file: File) = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
+    /** One case-folded directory index per read/rename phase; never retained across operations. */
+    internal class ResolveCache {
+        private val directories = HashMap<String, Map<String, List<File>>>()
+        fun entries(parent: File): Map<String, List<File>> = directories.getOrPut(parent.absolutePath) {
+            requireNotNull(parent.listFiles()) { "Unreadable mod parent" }
+                .groupBy { it.name.lowercase(Locale.ROOT) }
+        }
+    }
+
     /** Parents must already be real directories, not mod roots or aliases. */
-    fun resolve(root: File, path: String): File {
+    fun resolve(root: File, path: String, cache: ResolveCache? = null): File {
         require(valid(path) && PlatformStoragePaths.inspect(root).safe &&
             !Files.isSymbolicLink(root.toPath())) { "Unsafe mod path" }
         val canonical = root.canonicalFile
@@ -37,8 +46,9 @@ internal object ModTreePaths {
         val parts = path.split('/')
         for ((index, segment) in parts.withIndex()) {
             if (current.isDirectory) {
-                val names = requireNotNull(current.listFiles()) { "Unreadable mod parent" }
-                val matches = names.filter { it.name.equals(segment, ignoreCase = true) }
+                val matches = if (cache != null) cache.entries(current)[segment.lowercase(Locale.ROOT)].orEmpty()
+                    else requireNotNull(current.listFiles()) { "Unreadable mod parent" }
+                        .filter { it.name.equals(segment, ignoreCase = true) }
                 require(matches.size <= 1 && (matches.isEmpty() || matches.single().name == segment)) {
                     "Case-ambiguous mod path"
                 }
@@ -46,7 +56,8 @@ internal object ModTreePaths {
             current = File(current, segment)
             require(!Files.isSymbolicLink(current.toPath())) { "Linked mod path" }
             if (index != parts.lastIndex) {
-                require(current.isDirectory && requireNotNull(current.listFiles()).none { it.name.equals("manifest.json", true) }) {
+                require(current.isDirectory && (if (cache != null) "manifest.json" !in cache.entries(current)
+                    else requireNotNull(current.listFiles()).none { it.name.equals("manifest.json", true) })) {
                     "Category must be an existing organizational folder"
                 }
             }

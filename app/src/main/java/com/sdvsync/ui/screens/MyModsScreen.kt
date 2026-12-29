@@ -168,7 +168,7 @@ fun ApprovedModsScreen(
     }
 
     val localScroll = rememberLazyListState()
-    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.localModAction != null
+    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
     val installedMods = state.displayedMods
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -266,7 +266,7 @@ fun ApprovedModsScreen(
                             TextButton(onClick = viewModel::clearProfileMessage) { Text("Dismiss") }
                         }
                     }
-                    if (state.isLoading && state.installedMods.isEmpty() || state.isApplyingBulkSelection) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.isLoading && state.installedMods.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (state.selectionMode) {
@@ -318,18 +318,19 @@ fun ApprovedModsScreen(
                     installedMods.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
                     else -> {
                         // Every selectable row comes from the same ViewModel projection as Select visible.
-                        items(installedMods, key = { it.folderName }) { mod ->
+                        items(installedMods, key = { localModRowKey(it, ModSelectionPolicy.normalized(it.manifest.uniqueID) in duplicateIds) }) { mod ->
                             val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
                             val duplicate = id in duplicateIds
                             state.sectionStarts[mod.folderName]?.let { groupTitle ->
                                 Text(groupTitle, color = Dark.Muted, style = MaterialTheme.typography.titleSmall)
                             }
-                            val key = localModRowKey(mod)
+                            val key = localModRowKey(mod, id in duplicateIds)
                             LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
                                 updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
                                 duplicate, expandedModKey == key, inventoryBusy,
                                 onExpand = { expandedModKey = if (expandedModKey == key) null else key },
                                 onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
+                                onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
                                 onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
                                 onOpenNexus = onOpenNexusMod,
                                 onCheckUpdates = viewModel::checkForUpdates,

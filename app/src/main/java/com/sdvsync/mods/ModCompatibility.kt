@@ -54,7 +54,13 @@ object ModCompatibility {
                 .joinToString("\\u0000")
         }.sorted().joinToString("\\u000a")
         val bytes = MessageDigest.getInstance("SHA-256").digest(entries.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
+        val alphabet = "0123456789abcdef"
+        return buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val value = byte.toInt() and 255
+                append(alphabet[value ushr 4]); append(alphabet[value and 15])
+            }
+        }
     }
 
     /** Evaluate the proposed enabled set, not merely currently enabled mods. */

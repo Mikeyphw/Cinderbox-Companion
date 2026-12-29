@@ -62,6 +62,21 @@ class LocalModInlineRowDeviceTest {
         rule.onNodeWithContentDescription("Remove mod").assertIsNotEnabled()
     }
 
+    @Test fun longPressSelectsWithoutExpandingOrToggling() {
+        var selections = 0
+        var expansions = 0
+        var toggles = 0
+        rule.setContent { MaterialTheme {
+            LocalModInlineRow(mod, ModManagerState(installedMods = listOf(mod)), emptyList(),
+                null, false, false, false, { expansions++ }, {}, { toggles++ }, {}, {},
+                {}, {}, {}, onLongSelect = { selections++ })
+        } }
+        rule.onNodeWithTag("cbfinal10.r1.mod.expand").performTouchInput { longClick() }
+        assertEquals(1, selections)
+        assertEquals(0, expansions)
+        assertEquals(0, toggles)
+    }
+
     @Test fun holdingIconShowsLabelWithoutInvokingAction() {
         var calls = 0
         rule.setContent { MaterialTheme {

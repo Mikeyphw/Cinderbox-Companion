@@ -2,6 +2,8 @@ package com.sdvsync.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,11 +35,13 @@ import com.sdvsync.ui.viewmodels.ModManagerState
 import java.text.DateFormat
 import java.util.Date
 
-internal fun localModRowKey(mod: InstalledMod) =
-    ModSelectionPolicy.normalized(mod.manifest.uniqueID) + "\u0000" + mod.folderName
+internal fun localModRowKey(mod: InstalledMod, duplicate: Boolean = false): String {
+    val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
+    return "mod:" + id + if (duplicate) "\u0000" + mod.folderName else ""
+}
 
 /** Uses the existing inventory and update cache. Expanding never starts IO or navigates. */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun LocalModInlineRow(
     mod: InstalledMod,
@@ -55,7 +59,8 @@ internal fun LocalModInlineRow(
     onBackup: () -> Unit,
     onRemove: () -> Unit,
     onAdvanced: () -> Unit,
-    contentPackHostName: String? = null
+    contentPackHostName: String? = null,
+    onLongSelect: () -> Unit = {}
 ) {
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     val requirements = remember(mod.manifest) { ModDependencyPolicy.requirements(mod.manifest) }
@@ -72,8 +77,9 @@ internal fun LocalModInlineRow(
             verticalAlignment = Alignment.CenterVertically) {
             if (selection) Checkbox(checked = id in state.selectedModIds, enabled = !busy && !duplicate,
                 onCheckedChange = { onSelect() })
-            Column(Modifier.weight(1f).clickable(enabled = !busy && (!selection || !duplicate),
+            Column(Modifier.weight(1f).combinedClickable(enabled = !busy && (!selection || !duplicate),
                 role = Role.Button, onClickLabel = if (selection) "Select mod" else if (open) "Collapse details" else "Expand details",
+                onLongClickLabel = "Select mod", onLongClick = if (duplicate) null else onLongSelect,
                 onClick = if (selection) onSelect else onExpand)
                 .semantics { if (!selection) stateDescription = if (open) "Expanded" else "Collapsed" }
                 .testTag("cbfinal10.r1.mod.expand").padding(vertical = 6.dp, horizontal = 4.dp)) {
@@ -100,7 +106,7 @@ internal fun LocalModInlineRow(
             if (!selection) {
                 InlineAction(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     if (open) "Collapse details" else "Expand details", !busy, onExpand)
-                Switch(checked = mod.enabled, enabled = !duplicate && !busy, onCheckedChange = onToggle,
+                Switch(checked = state.pendingMembership[id] ?: mod.enabled, enabled = !duplicate && !busy, onCheckedChange = onToggle,
                     modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })

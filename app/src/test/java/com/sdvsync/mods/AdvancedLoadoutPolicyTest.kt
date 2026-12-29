@@ -109,6 +109,19 @@ class AdvancedLoadoutPolicyTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun verifiedPostimagePreservesUntouchedRowsAndMetadata() {
+        val a = mod("a").copy(folderName = "Category/a", folderPath = "/mods/Category/a",
+            fileSize = 123L, installedAt = 456L, hasConfig = true)
+        val b = mod("b")
+        val before = listOf(a, b)
+        val plan = AdvancedLoadoutPolicy.plan(ModProfile("Only B", setOf("b")), before, false, false)
+        assertTrue(plan.canSwitch)
+        val after = AdvancedLoadoutPolicy.postimage(before, plan.preview)
+        assertEquals(a.copy(folderName = "Category/.a", folderPath = "/mods/Category/.a", enabled = false), after[0])
+        assertSame(b, after[1])
+        assertEquals(AdvancedLoadoutPolicy.afterFingerprint(before, plan.preview), ModCompatibility.fingerprint(after))
+    }
+
     @Test fun privateConfigRestoreRetainsPreimageAndRefusesStaleReview() {
         val root = Files.createTempDirectory("cbmod14-config").toFile()
         try {

@@ -63,7 +63,7 @@ fun InstalledModDetailScreen(
         // Exactly the same preview/apply dialog and provider-bound profile transaction as the library.
         LocalProfileControls(profileModel, onAdvanced = {}, request = request,
             onRequestConsumed = { request = null }, onBusyChanged = { profileBusy = it },
-            showSelector = false, onApplied = viewModel::refresh)
+            showSelector = false, onApplied = viewModel::refreshAfterMembership)
         if (state.isLoading || profileBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (mod == null) {
             if (!state.isLoading) {
@@ -73,7 +73,7 @@ fun InstalledModDetailScreen(
             return@Column
         }
         val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
-            !profileState.profileRecoveryPending && !state.removalBusy && !state.showRemoveDialog
+            !profileState.profileRecoveryPending && !profileState.profileTransitionActive && !state.removalBusy && !state.showRemoveDialog
         val nexusId = ProfileWorkspacePolicy.nexusId(mod)
             ?: state.metadata?.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
 
@@ -88,7 +88,7 @@ fun InstalledModDetailScreen(
                     Text(profileState.activeProfileName ?: "Default", color = Dark.Muted,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = mod.enabled, enabled = canAct,
+                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canAct,
                     onCheckedChange = { request = ProfileMembershipRequest(setOf(ModSelectionPolicy.normalized(mod.manifest.uniqueID)), it) },
                     modifier = Modifier.testTag("cbfinal08.detail.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"

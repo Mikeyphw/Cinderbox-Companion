@@ -57,15 +57,18 @@ class InstalledModDetailViewModel(
     val state: StateFlow<InstalledModDetailState> = _state.asStateFlow()
 
     init {
-        loadMod()
+        loadMod(preferCache = true)
     }
+
+    fun refreshAfterMembership() { if (!_state.value.isLoading && !_state.value.removalBusy) loadMod(preferCache = true) }
 
     fun refresh() { if (!_state.value.isLoading && !_state.value.removalBusy) loadMod() }
 
-    private fun loadMod() {
+    private fun loadMod(preferCache: Boolean = false) {
         _state.update { it.copy(isLoading = true, loadError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val mods = try { fileManager.listInstalledModsForDisplay() }
+            val mods = try { (if (preferCache) fileManager.cachedDisplayInventory()?.mods else null)
+                ?: fileManager.listInstalledModsForDisplay() }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) {
                 _state.update { it.copy(isLoading = false, loadError = e.message ?: "Storage unavailable") }

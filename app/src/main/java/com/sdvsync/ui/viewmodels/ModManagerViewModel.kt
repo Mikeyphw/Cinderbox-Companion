@@ -69,6 +69,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -169,6 +171,8 @@ data class ModManagerState(
     val activeProfileName: String? = "Default",
     val activeProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
     val profileRecoveryPending: Boolean = false,
+    val profileTransitionActive: Boolean = false,
+    val pendingMembership: Map<String, Boolean> = emptyMap(),
     val autoEnableNewMods: Boolean = true,
     val isApplyingProfile: Boolean = false,
     val compatibilityIssues: List<ModCompatibilityIssue> = emptyList(),
@@ -221,6 +225,7 @@ class ModManagerViewModel(
     companion object {
         private const val TAG = "ModManagerVM"
         private val workspaceProfileLock = kotlinx.coroutines.sync.Mutex()
+        private val workspaceProfileActive = MutableStateFlow(false)
     }
 
     private val pending = ModReviewQueue(context.filesDir)
@@ -280,10 +285,15 @@ class ModManagerViewModel(
         viewModelScope.launch {
             try {
                 dataStore.ensureDefaultProfile()
-                dataStore.profileSelection.collect { selected ->
+                dataStore.profileSelection.combine(workspaceProfileActive) { selected, _ ->
+                    // Read both current witnesses; do not call a normal pending write interrupted
+                    // if the two flows deliver their events in a different order.
+                    val latest = if (workspaceProfileActive.value) selected else dataStore.profileSelection.first()
+                    latest to workspaceProfileActive.value
+                }.collect { (selected, live) ->
                     val active = selected.profiles.single { it.id == selected.activeId }
                     _state.update { it.copy(profiles = selected.profiles, activeProfileId = active.id,
-                        activeProfileName = active.name, profileRecoveryPending = selected.pending) }
+                        activeProfileName = active.name, profileRecoveryPending = selected.pending && !live, profileTransitionActive = live) }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) { _state.update { it.copy(profileMessage = "Profiles unreadable: ${e.message}") } }
@@ -299,7 +309,7 @@ class ModManagerViewModel(
                 ensureLocalInventory()
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             fileManager.inventoryChanges.collect { change ->
                 reconcileInventoryChange(change)
                 ensureLocalInventory()
@@ -456,7 +466,8 @@ class ModManagerViewModel(
     /** Downloads uses the review state only; local inventory is loaded on local screen entry. */
     fun setLocalInventoryVisible(visible: Boolean) {
         val wasVisible = localInventoryVisible.getAndSet(visible)
-        if (visible && !wasVisible) {
+        if (visible && !wasVisible) viewModelScope.launch(Dispatchers.Default) {
+            if (!localInventoryVisible.get()) return@launch
             // Navigation is not a filesystem mutation. Reuse the singleton snapshot
             // even if the navigation destination created a fresh ViewModel.
             synchronized(inventoryLock) {
@@ -1120,13 +1131,18 @@ class ModManagerViewModel(
     }
 
     suspend fun pendingStorageRecovery() = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        fileManager.pendingStorageRecovery()
+        val journals = fileManager.pendingStorageRecovery()
+        if (dataStore.profileSelection.first().pending) (journals + "Profile selection metadata").distinct() else journals
     }
 
     suspend fun recoverReviewedStorage(stopped: Boolean) = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val observed = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
-            else fileManager.installation.observeGameSession(context)
-        fileManager.recoverReviewedStorage(stopped, observed)
+        workspaceProfileLock.withLock {
+            val observed = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                else fileManager.installation.observeGameSession(context)
+            fileManager.recoverReviewedStorage(stopped, observed)
+            if (dataStore.profileSelection.first().pending)
+                dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(fileManager.observeProfileInventory()))
+        }
         refreshRetainedSnapshots()
         if (localInventoryVisible.get()) ensureLocalInventory()
     }
@@ -1226,6 +1242,17 @@ class ModManagerViewModel(
 
     fun setSelectionMode(enabled: Boolean) {
         _state.update { it.copy(selectionMode = enabled, selectedModIds = emptySet(), bulkPreview = null) }
+    }
+
+    fun startModSelection(uniqueId: String) {
+        val id = ModSelectionPolicy.normalized(uniqueId)
+        _state.update { old ->
+            if (old.projectionPending || old.isApplyingBulkSelection || old.profileRecoveryPending ||
+                old.profileTransitionActive || !AdvancedLoadoutPolicy.validId(id) ||
+                old.installedMods.count { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id } != 1 ||
+                old.displayedMods.none { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }) old
+            else old.copy(selectionMode = true, selectedModIds = old.selectedModIds + id, bulkPreview = null)
+        }
     }
 
     fun clearModSelection() {
@@ -1607,12 +1634,14 @@ class ModManagerViewModel(
     fun changeWorkspaceMembership(ids: Set<String>, enable: Boolean, onComplete: () -> Unit = {}) {
         if (ids.isEmpty() || _state.value.isApplyingBulkSelection ||
             (localInventoryVisible.get() && (_state.value.isLoading || _state.value.projectionPending)) ||
-            _state.value.profileRecoveryPending) return
-        _state.update { it.copy(isApplyingBulkSelection = true, profileMessage = null) }
+            _state.value.profileRecoveryPending || _state.value.profileTransitionActive) { onComplete(); return }
+        _state.update { it.copy(isApplyingBulkSelection = true, profileMessage = null,
+            pendingMembership = ids.associate { id -> ModSelectionPolicy.normalized(id) to enable }) }
         viewModelScope.launch {
+            var committed = false
             try {
                 val review = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val displayed = fileManager.cachedDisplayInventory()?.mods ?: fileManager.observeProfileInventory()
+                    val displayed = fileManager.cachedDisplayInventory()?.mods ?: fileManager.listInstalledModsForDisplay()
                     val selection = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(displayed).filter(AdvancedLoadoutPolicy::validId).toSet())
                     check(selection.seeded && !selection.pending) { "Profile is not ready; refresh storage" }
                     val source = selection.profiles.single { it.id == selection.activeId }
@@ -1624,12 +1653,18 @@ class ModManagerViewModel(
                 // The explicitly labelled toggle action is the user's request to change
                 // membership. A detected running game is still refused by applyWorkspaceProfile.
                 val count = applyWorkspaceProfile(review, stopped = true)
+                committed = true
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    reconcileInventoryChange(fileManager.inventoryChanges.value)
+                    ensureLocalInventory()
+                }
                 _state.update { it.copy(profileMessage = if (count == 0) "Already in requested state" else "$count mod(s) " + if (enable) "enabled" else "disabled") }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 _state.update { it.copy(profileMessage = error.message ?: "Could not change mod state") }
             } finally {
-                _state.update { it.copy(isApplyingBulkSelection = false) }
+                _state.update { it.copy(isApplyingBulkSelection = false,
+                    pendingMembership = if (committed && it.projectionPending) it.pendingMembership else emptyMap()) }
                 onComplete()
             }
         }
@@ -1638,30 +1673,47 @@ class ModManagerViewModel(
     suspend fun applyWorkspaceProfile(review: WorkspaceProfileReview, stopped: Boolean): Int =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             workspaceProfileLock.withLock {
-                val selection = dataStore.ensureDefaultProfile()
-                check(!selection.pending && selection.activeId == review.activeId)
-                check(selection.profiles.singleOrNull { it.id == review.source.id } == review.source)
-                val plan = review.plan
-                check(plan.canSwitch)
-                val current = review.observed ?: fileManager.observeProfileInventory()
-                val before = ModCompatibility.fingerprint(current)
-                check(before == plan.preview.fingerprint)
-                val after = AdvancedLoadoutPolicy.afterFingerprint(current, plan.preview)
-                val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
-                    else fileManager.installation.observeGameSession(context)
-                check(com.sdvsync.mods.ModOrganization.permitsReviewedWrite(stopped, observation))
-                val target = review.source.copy(enabledModIds = plan.target.enabledModIds + review.retainedMissingIds, modifiedAt = System.currentTimeMillis())
-                dataStore.beginWorkspaceProfileTransition(review.source, target, before, after)
+                workspaceProfileActive.value = true
                 try {
-                    val (count, postimage) = fileManager.switchReviewedLoadoutWithInventory(plan, stopped, observation)
-                    val actual = ModCompatibility.fingerprint(postimage)
-                    check(actual == after) { "Profile postimage changed; inspect recovery" }
-                    dataStore.reconcileWorkspaceProfileTransition(actual)
-                    count
-                } catch (failure: Exception) {
-                    runCatching { dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(fileManager.observeProfileInventory())) }
-                    throw failure
-                }
+                    val selection = dataStore.ensureDefaultProfile()
+                    check(!selection.pending && selection.activeId == review.activeId)
+                    check(selection.profiles.singleOrNull { it.id == review.source.id } == review.source)
+                    val plan = review.plan
+                    check(plan.canSwitch)
+                    val (current, revision) = review.observed?.let { it to plan.displayRevision }
+                        ?: synchronized(fileManager) { fileManager.observeProfileInventory() to fileManager.inventoryChanges.value.revision }
+                    val before = ModCompatibility.fingerprint(current)
+                    check(before == plan.preview.fingerprint) { "Loadout changed; review again" }
+                    val after = AdvancedLoadoutPolicy.afterFingerprint(current, plan.preview)
+                    val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
+                        else fileManager.installation.observeGameSession(context)
+                    check(com.sdvsync.mods.ModOrganization.permitsReviewedWrite(stopped, observation)) { "Fully close the game before changing mods" }
+                    val target = review.source.copy(enabledModIds = plan.target.enabledModIds + review.retainedMissingIds, modifiedAt = System.currentTimeMillis())
+                    try {
+                        dataStore.beginWorkspaceProfileTransition(review.source, target, before, after)
+                        val (count, postimage) = fileManager.switchReviewedLoadoutWithInventory(plan, stopped, observation, current, revision)
+                        val actual = ModCompatibility.fingerprint(postimage)
+                        check(actual == after) { "Profile postimage changed; inspect recovery" }
+                        // A cancelled UI must not leave a successfully committed switch pending.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            dataStore.reconcileWorkspaceProfileTransition(actual)
+                        }
+                        count
+                    } catch (failure: Exception) {
+                        // A true interruption still requires fresh recovery evidence. Never clear an
+                        // intent on a guessed outcome, or let cancellation skip reconciliation.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            try {
+                                if (dataStore.profileSelection.first().pending)
+                                    dataStore.reconcileWorkspaceProfileTransition(
+                                        ModCompatibility.fingerprint(fileManager.observeProfileInventory()))
+                            } catch (recovery: Exception) {
+                                AppLogger.e(TAG, "Profile transition recovery remains pending", recovery)
+                            }
+                        }
+                        throw failure
+                    }
+                } finally { workspaceProfileActive.value = false }
             }
         }
 
@@ -1875,6 +1927,7 @@ class ModManagerViewModel(
                 else {
                     val remainingSelected = current.selectedModIds.intersect(visibleIds)
                     current.copy(displayedMods = mods, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
+                        pendingMembership = if (!current.isApplyingBulkSelection) emptyMap() else current.pendingMembership,
                         bulkPreview = if (remainingSelected != current.selectedModIds) null else current.bulkPreview)
                 }
             }
