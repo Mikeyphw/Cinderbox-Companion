@@ -77,7 +77,7 @@ class R48RealActivityDeviceTest {
      * the collector permits only this bounded diagnostic instead of raw logs.
      */
     private fun checkpoint(test: String, phase: String) {
-        require(test == "tabs" || test == "operations" || test == "navigation")
+        require(test in setOf("tabs", "operations", "navigation", "settings"))
         require(phase.matches(Regex("[a-z0-9_]{1,48}")))
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         ctx.openFileOutput("r48-checkpoint-$test.txt", Context.MODE_PRIVATE).use {
@@ -155,7 +155,11 @@ class R48RealActivityDeviceTest {
         }
         checkpoint("tabs", "select_more")
         rule.onNodeWithTag("cbwork01.global.settings").performClick()
-        rule.onNodeWithText("Connections, preferences and support.").assertExists()
+        checkpoint("tabs", "content_more")
+        rule.onNodeWithTag("cinderbox.screen.more").assertIsDisplayed()
+        rule.onNodeWithText("Settings").assertExists()
+        rule.onNodeWithTag("cinderbox.more.steam-action").assertIsDisplayed()
+        checkpoint("tabs", "capture_more")
         screenshot("more")
         checkpoint("tabs", "independent_discover")
         select(WorkspaceTab.LIBRARY)
@@ -240,11 +244,24 @@ class R48RealActivityDeviceTest {
 
     @Test fun realPreLoginSettingsBackRequiresNoSteam() {
         // UX-00: local settings are accessible without Steam; back returns Home.
+        checkpoint("settings", "enter_offline")
         enterOffline()
+        checkpoint("settings", "open_settings")
         rule.onNodeWithTag("cbwork01.global.settings").performClick()
-        rule.onNodeWithText("Dark · default").performScrollTo().assertExists()
-        overview()
-        rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
+        rule.onNodeWithTag("cinderbox.screen.more").assertIsDisplayed()
+        rule.onNodeWithText("Not connected · Local mode").assertExists()
+        checkpoint("settings", "open_app_preferences")
+        rule.onNodeWithTag("cinderbox.more.notifications").performScrollTo().performClick()
+        rule.onNodeWithText("App preferences").assertIsDisplayed()
+        rule.onNodeWithText("Dark · default").performScrollTo().assertIsDisplayed()
+        checkpoint("settings", "back_to_settings")
+        Espresso.pressBack()
+        rule.onNodeWithTag("cinderbox.more.notifications").assertExists()
+        checkpoint("settings", "back_to_overview")
+        Espresso.pressBack()
+        assertAnyScreenState("Your valley, beautifully organized.")
+        assertFivePrimaryTabs()
+        checkpoint("settings", "done")
     }
 
     @Test fun realOperationCenterReadOnlyReturn() {
@@ -267,14 +284,20 @@ class R48RealActivityDeviceTest {
         checkpoint("operations", "expect_home_tab")
         rule.onNodeWithText("Your valley, beautifully organized.").assertExists()
         // The global shortcut must work independently of the legacy Home card.
+        checkpoint("operations", "global_activity")
         rule.onNodeWithTag("cbwork07.global.activity").performClick()
         rule.onNodeWithTag("cinderbox.screen.operation-center").assertExists()
         assertAnyScreenState("Mod transfers")
+        checkpoint("operations", "open_download_queue")
         rule.onNodeWithText("Open downloads").performScrollTo().performClick()
         rule.onNodeWithTag("cinderbox.screen.download-queue-v2").assertExists()
-        rule.onNodeWithText("Open operation center").performScrollTo().performClick()
+        checkpoint("operations", "open_download_options")
+        rule.onNodeWithTag("cbfinal09.downloads.options").assertIsDisplayed().performClick()
+        checkpoint("operations", "reuse_operation_center")
+        rule.onNodeWithTag("cbfinal09.downloads.operations").assertIsDisplayed().performClick()
         rule.onNodeWithTag("cinderbox.screen.operation-center").assertExists()
         // Queue -> Activity reuses the immediately preceding Activity instance.
+        checkpoint("operations", "back_from_reused_center")
         Espresso.pressBack()
         assertAnyScreenState("Your valley, beautifully organized.")
         checkpoint("operations", "done")

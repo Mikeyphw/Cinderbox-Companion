@@ -3,6 +3,9 @@ package com.sdvsync.ui.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.mods.ModDownloadJournal
+import com.sdvsync.mods.ModDownloadRecord
+import com.sdvsync.mods.NexusDownloadPresentation
 import com.sdvsync.mods.ModRequirementsAssessor
 import com.sdvsync.mods.ModRequirementsReport
 import com.sdvsync.mods.ModDownloadManager
@@ -25,6 +28,11 @@ data class ModDetailState(
     val mod: RemoteMod? = null,
     val files: List<RemoteModFile> = emptyList(),
     val fileListError: String? = null,
+    val isLoadingFiles: Boolean = true,
+    val downloadRecords: List<ModDownloadRecord> = emptyList(),
+    val resolvingFileId: String? = null,
+    val lastRequestedFileId: String? = null,
+    val admissionMessage: String? = null,
     val requirements: ModRequirementsReport? = null,
     val isLoading: Boolean = true,
     val isDownloading: Boolean = false,
@@ -47,64 +55,77 @@ class ModDetailViewModel(
     }
 
     private val downloadLinkRequest = AtomicBoolean(false)
+    private val loadingDetails = AtomicBoolean(false)
     private val _state = MutableStateFlow(ModDetailState())
     val state: StateFlow<ModDetailState> = _state.asStateFlow()
 
     init {
         loadModDetails()
         observeDownloadProgress()
-        loadInstalledIds()
     }
 
+    fun retryDetails() = loadModDetails()
+
     private fun loadModDetails() {
+        if (!loadingDetails.compareAndSet(false, true)) return
+        _state.update { it.copy(isLoading = true, isLoadingFiles = true, fileListError = null, files = emptyList(), error = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isLoading = true, error = null) }
             try {
+                check(source == "nexus") { "Unsupported mod source" }
                 val mod = nexusSource.getModDetails(modId)
-                // Missing inventory is UNKNOWN, never an empty verified dependency set.
+                check(mod.modId == modId && mod.sourceId == source) { "Provider returned a different mod identity" }
+                // Publish remote metadata and files before optional local inventory inspection.
                 _state.update { it.copy(mod = mod, isLoading = false) }
-                val inventory = try { fileManager.listInstalledMods() }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { null }
-                _state.update { it.copy(requirements = ModRequirementsAssessor.assess(mod, inventory)) }
-                // A provider file-list failure does not erase valid detail metadata.
                 val fileList = try { nexusSource.getModFiles(modId) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
                         _state.update { it.copy(fileListError = "Provider files unavailable") }
                         emptyList()
                     }
-                _state.update { it.copy(files = fileList) }
-            } catch (e: Exception) {
+                _state.update { it.copy(files = fileList, isLoadingFiles = false) }
+                val inventory = try { fileManager.observeInstalledModsForCatalog() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                _state.update { it.copy(requirements = ModRequirementsAssessor.assess(mod, inventory),
+                    installedUniqueIds = inventory.orEmpty().map { m -> m.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }.toSet()) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to load mod details", e)
-                _state.update {
-                    it.copy(isLoading = false, error = e.message ?: "Failed to load mod details")
-                }
-            }
-        }
-    }
-
-    private fun loadInstalledIds() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val mods = fileManager.listInstalledMods()
-            _state.update {
-                it.copy(installedUniqueIds = mods.map { m -> m.manifest.uniqueID.lowercase() }.toSet())
-            }
+                _state.update { it.copy(mod = null, isLoading = false, isLoadingFiles = false,
+                    error = "Nexus mod details unavailable") }
+            } finally { loadingDetails.set(false) }
         }
     }
 
     private fun observeDownloadProgress() {
-        viewModelScope.launch {
-            downloadManager.progress.collect { progress ->
-                _state.update { it.copy(downloadProgress = progress) }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Global manager progress has no exact job identity; project the durable journal instead.
+            ModDownloadJournal.revision.collect {
+                val scoped = downloadManager.recordsForMod(source, modId)
+                _state.update { current ->
+                    val chosen = current.lastRequestedFileId?.let { NexusDownloadPresentation.latestForFile(it, scoped) }
+                    current.copy(downloadRecords = scoped, downloadProgress = NexusDownloadPresentation.progress(chosen))
+                }
             }
         }
     }
 
     fun installFile(fileId: String) {
         // A tap must not start multiple concurrent URL lookups or enqueue the same archive twice.
-        if (fileId.isBlank() || !downloadLinkRequest.compareAndSet(false, true)) return
-        _state.update { it.copy(isDownloading = true, error = null, downloadErrorUrl = null) }
+        val current = _state.value
+        if (current.isLoadingFiles || current.fileListError != null ||
+            NexusDownloadPresentation.exactFile(modId, fileId, current.files) == null) {
+            _state.update { it.copy(error = "Select an exact file from the current Nexus file list") }
+            return
+        }
+        if (NexusDownloadPresentation.blocksNewAdmission(NexusDownloadPresentation.latestForFile(fileId, current.downloadRecords))) {
+            _state.update { it.copy(error = "This exact file already has an unresolved download; open Downloads") }
+            return
+        }
+        if (!downloadLinkRequest.compareAndSet(false, true)) return
+        _state.update { it.copy(isDownloading = true, resolvingFileId = fileId, lastRequestedFileId = fileId,
+            error = null, admissionMessage = null, downloadErrorUrl = null,
+            downloadProgress = ModDownloadProgress()) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val url = nexusSource.getDownloadUrl(modId, fileId)
@@ -113,7 +134,12 @@ class ModDetailViewModel(
                 val admission = downloadManager.startDownload(url, modName, modId, source, fileId)
                 if (!admission.accepted) {
                     _state.update { it.copy(error = admission.userMessage, downloadErrorUrl = null) }
+                } else {
+                    _state.update { it.copy(admissionMessage = "Accepted file #$fileId · see Downloads") }
                 }
+                val scoped = downloadManager.recordsForMod(source, modId)
+                _state.update { it.copy(downloadRecords = scoped,
+                    downloadProgress = NexusDownloadPresentation.progress(NexusDownloadPresentation.latestForFile(fileId, scoped))) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -121,7 +147,7 @@ class ModDetailViewModel(
                 val (friendlyMessage, browserUrl) = mapDownloadError(e.message, fileId)
                 _state.update { it.copy(error = friendlyMessage, downloadErrorUrl = browserUrl) }
             } finally {
-                _state.update { it.copy(isDownloading = false) }
+                _state.update { it.copy(isDownloading = false, resolvingFileId = null) }
                 downloadLinkRequest.set(false)
             }
         }
@@ -144,7 +170,7 @@ class ModDetailViewModel(
                     "Iceraven or Firefox and finish any required Nexus steps.") to nexusUrl
             message.contains("429") ->
                 "Rate limit reached. Please try again later." to null
-            else -> message to nexusUrl
+            else -> "Nexus download link unavailable; try the exact file in your browser." to nexusUrl
         }
     }
 }

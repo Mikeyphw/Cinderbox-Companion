@@ -10,10 +10,15 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         row = ui.split("items(installedMods, key", 1)[1].split("ModsPane.UPDATES ->", 1)[0]
         for old in ("Surface(", "ModsEntry(", 'Text("Nexus")', '"Enabled" else "Disabled"'):
             self.assertNotIn(old, row)
+        inline = read("ui/screens/LocalModInlineRow.kt")
+        self.assertIn("LocalModInlineRow(", row)
+        self.assertIn("ProfileMembershipRequest", row)
         for required in ("Switch(", "Icons.Outlined.Warning", "Icons.Outlined.SystemUpdate",
                          "Icons.Outlined.Settings", "Icons.Outlined.Extension",
-                         "ProfileMembershipRequest", "contentDescription"):
-            self.assertIn(required, row)
+                         "contentDescription"):
+            self.assertIn(required, inline)
+        for old in ("Surface(", "StardewCard(", "BorderStroke("):
+            self.assertNotIn(old, inline)
         self.assertIn('IconButton(onClick = onOpenDiscover', ui)
         self.assertIn('Icons.Outlined.FilterList', ui)
         self.assertIn('Icons.Outlined.MoreVert', ui)

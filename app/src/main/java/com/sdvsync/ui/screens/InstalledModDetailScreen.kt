@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.sdvsync.mods.ModDependencyPolicy
 import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModUpdateInsight
 import com.sdvsync.mods.ProfileWorkspacePolicy
@@ -143,12 +144,12 @@ fun InstalledModDetailScreen(
                 color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
             state.updateCheckError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-            if (mod.manifest.dependencies.isNotEmpty() || mod.manifest.contentPackFor != null) {
+            if (ModDependencyPolicy.requirements(mod.manifest).isNotEmpty()) {
                 DetailHeading("Requirements")
-                mod.manifest.contentPackFor?.let {
+                ModDependencyPolicy.contentPackFor(mod.manifest)?.let {
                     DetailFact(it.uniqueID, listOfNotNull("Content pack host", it.minimumVersion?.let { v -> "≥ $v" }).joinToString(" · "))
                 }
-                mod.manifest.dependencies.forEach { dep ->
+                ModDependencyPolicy.dependencies(mod.manifest).forEach { dep ->
                     DetailFact(dep.uniqueID, listOfNotNull(if (dep.isRequired) "Required" else "Optional",
                         dep.minimumVersion?.let { "≥ $it" }).joinToString(" · "))
                 }
@@ -160,7 +161,7 @@ fun InstalledModDetailScreen(
                 DetailFact("Size", formatBytes(mod.fileSize))
                 if (mod.installedAt > 0) DetailFact("Installed", dateFormat.format(Date(mod.installedAt)))
                 mod.manifest.entryDll?.let { DetailFact("Entry DLL", it) }
-                mod.manifest.minimumApiVersion?.let { DetailFact("Minimum SMAPI", it) }
+                mod.manifest.minimumApiVersion?.let { DetailFact("Declared SMAPI version (not evaluated)", it) }
                 if (mod.manifest.updateKeys.isNotEmpty()) DetailFact("Update keys", mod.manifest.updateKeys.joinToString())
             }
         }

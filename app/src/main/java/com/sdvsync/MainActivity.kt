@@ -570,6 +570,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             ModManagerScreen(
                 onBack = { navController.popBackStack() },
                 onBrowseClick = { navController.navigate("discover") { launchSingleTop = true } },
+                onOpenNexusMod = { modId -> navController.navigate("mod_detail/${Uri.encode(modId)}/nexus") },
                 onModClick = { uniqueId ->
                     navController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                 }
@@ -578,8 +579,10 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
 
         // UX-06: preserve established Settings controls and explicit opt-ins.
         // Secondary route never starts an elevated operation by navigation alone.
-        composable("more_advanced") {
+        composable("more_advanced") { entry ->
+            val area by entry.savedStateHandle.getStateFlow("cbfinal10.settings.area", "ALL").collectAsState()
             SettingsScreen(
+                area = com.sdvsync.ui.screens.SettingsArea.from(area),
                 onBack = { navController.popBackStack() },
                 onLogout = {
                     navController.popBackStack("main", inclusive = false).let { mainExists ->
@@ -610,7 +613,11 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onOpenOperations = { navController.openWorkspaceGlobal("operation_center") },
                 selectedJobId = highlightedDownloadJobId,
                 openDependencyQueue = openDependencyQueue,
-                onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false }
+                onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false },
+                onOpenExactFile = { modId, fileId ->
+                    navController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
+                    navController.currentBackStackEntry?.savedStateHandle?.set("cbnx01_selected_file_id", fileId)
+                }
             )
         }
         composable("smapi_console") {
@@ -620,7 +627,10 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             ApprovedDeepStatusScreen(
                 area = DeepStatusArea.FILE_ACCESS,
                 onBack = { navController.popBackStack() },
-                onOpenAdvancedSettings = { navController.navigate("more_advanced") },
+                onOpenAdvancedSettings = {
+                    navController.navigate("more_advanced")
+                    navController.currentBackStackEntry?.savedStateHandle?.set("cbfinal10.settings.area", "STORAGE")
+                },
                 onOpenOperations = { navController.navigate("operation_center") },
                 onOpenHealth = { navController.navigate("installation_health") }
             )
@@ -809,10 +819,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             val viewModel: ModBrowseViewModel = koinViewModel()
             ModBrowseScreen(
                 viewModel = viewModel,
-                onBack = { navController.popBackStack() },
-                onModClick = { modId, source ->
-                    navController.navigate("mod_detail/$modId/$source")
-                }
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -839,6 +846,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onReviewFiles = {
                     navController.navigate("mod_detail_advanced/" + Uri.encode(modId) + "/" + Uri.encode(source))
                 },
+                onOpenDownloads = { navController.navigate("download_queue") },
                 onSelectTab = { tab ->
                     navController.popBackStack("main", inclusive = false).let { hadMain ->
                         if (!hadMain) navController.navigate("main")
@@ -995,6 +1003,7 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
             composable("saves") {
                 ApprovedSavesScreen(
                     workspaceTab = WorkspaceTab.SAVES,
+                    onFixAccess = { parentNavController.navigate("file_access_overview") },
                     viewModel = koinViewModel<DashboardViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-saves-local"),
                     onOpenCloud = { navigateToPrimaryTab(WorkspaceTab.CLOUD.route) },
                     onOpenBackupsWorkspace = { navigateToPrimaryTab(WorkspaceTab.SAVE_BACKUPS.route) },
@@ -1071,6 +1080,7 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
             composable(WorkspaceTab.CLOUD.route) {
                 ApprovedSavesScreen(
                     workspaceTab = WorkspaceTab.CLOUD,
+                    onFixAccess = { parentNavController.navigate("file_access_overview") },
                     viewModel = koinViewModel<DashboardViewModel>(viewModelStoreOwner = workspaceOwner, key = "workspace-saves-cloud"),
                     isSteamConnected = steamConnection == ConnectionState.LOGGED_IN,
                     onConnectSteam = { parentNavController.navigate("login") },
@@ -1127,7 +1137,25 @@ fun MainScreen(parentNavController: NavHostController, workspaceOwner: NavBackSt
                     onOpenInstallationHealth = { parentNavController.navigate("installation_health") },
                     onOpenHelp = { parentNavController.navigate("more_help") },
                     onOpenAbout = { parentNavController.navigate("more_about") },
-                    onOpenFileAccess = { parentNavController.navigate("file_access_overview") }
+                    onOpenFileAccess = { parentNavController.navigate("file_access_overview") },
+                    onOpenNexus = { parentNavController.navigate("mods_browse") },
+                    onOpenAccount = { navigateToPrimaryTab(WorkspaceTab.ACCOUNT.route) },
+                    onOpenStorageSettings = {
+                        parentNavController.navigate("more_advanced")
+                        parentNavController.currentBackStackEntry?.savedStateHandle?.set("cbfinal10.settings.area", "STORAGE")
+                    },
+                    onOpenSaveSettings = {
+                        parentNavController.navigate("more_advanced")
+                        parentNavController.currentBackStackEntry?.savedStateHandle?.set("cbfinal10.settings.area", "SAVES")
+                    },
+                    onOpenModSettings = {
+                        parentNavController.navigate("more_advanced")
+                        parentNavController.currentBackStackEntry?.savedStateHandle?.set("cbfinal10.settings.area", "MODS")
+                    },
+                    onOpenAppSettings = {
+                        parentNavController.navigate("more_advanced")
+                        parentNavController.currentBackStackEntry?.savedStateHandle?.set("cbfinal10.settings.area", "APP")
+                    }
                 )
             }
         }

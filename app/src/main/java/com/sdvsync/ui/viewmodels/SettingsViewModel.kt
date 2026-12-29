@@ -93,8 +93,14 @@ class SettingsViewModel(
         }
     }
 
-    fun load() {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun load() = loadStatus(includeReleaseMetadata = true)
+
+    fun loadLocal() = loadStatus(includeReleaseMetadata = false)
+
+    private var statusJob: kotlinx.coroutines.Job? = null
+    private fun loadStatus(includeReleaseMetadata: Boolean) {
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch(Dispatchers.IO) {
             val hasRoot = fileAccessDetector.isRootExplicitlyEnabled() && RootFileAccess.isAvailable()
             val shizukuInstalled = ShizukuFileAccess.isInstalled(context.packageManager)
             val shizukuRunning = ShizukuFileAccess.isRunning()
@@ -138,6 +144,8 @@ class SettingsViewModel(
                 )
             }
 
+            // Only the explicit app/all-settings view needs release metadata.
+            if (!includeReleaseMetadata) return@launch
             // Load latest versions
             try {
                 val cinderboxRelease = releaseChecker.getLatestRelease(
@@ -239,7 +247,7 @@ class SettingsViewModel(
 
     fun validateAndSaveApiKey(key: String) {
         val normalizedKey = key.trim()
-        if (normalizedKey.isEmpty()) return
+        if (normalizedKey.isEmpty() || _state.value.isValidatingApiKey) return
 
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isValidatingApiKey = true, apiKeyErrorRes = null) }

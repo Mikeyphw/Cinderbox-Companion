@@ -18,6 +18,12 @@ class AdvancedUpdatePolicyTest {
         try { action(); fail("Expected refusal") } catch (_: IllegalStateException) {}
     }
 
+    @Test fun loaderRequirementsDoNotBlockExactUpdateVerification() {
+        val a = mod("a", deps = listOf(ModDependency("SMAPI", "999.0")))
+        AdvancedUpdatePolicy.verify(listOf(a), file(a), listOf(a.manifest.copy(version = "2.0",
+            minimumApiVersion = "999.0", contentPackFor = ContentPackFor("Pathoschild.SMAPI", "999.0"))))
+    }
+
     @Test fun eligibleFiltersPinsDuplicatesStaleAndUnknown() {
         val a = mod("a"); val b = mod("b"); val c = mod("c"); val d = mod("d")
         assertEquals(listOf(a), AdvancedUpdatePolicy.eligible(listOf(a,b,c,c,d),

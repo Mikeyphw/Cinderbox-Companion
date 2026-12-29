@@ -21,17 +21,8 @@ import com.sdvsync.download.DownloadState
 import com.sdvsync.download.R43BLiveUpdatePolicy
 import com.sdvsync.download.M24DepotProgressPolicy
 import com.sdvsync.download.SmapiSetupProgress
-import com.sdvsync.ui.components.ArrowLeftData
 import com.sdvsync.ui.components.CinderboxWizardDialog
-import com.sdvsync.ui.components.PixelDivider
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.PixelLoadingSpinner
-import com.sdvsync.ui.components.PixelProgressBar
-import com.sdvsync.ui.components.StardewButton
 import com.sdvsync.ui.components.StardewButtonVariant
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewOutlinedButton
-import com.sdvsync.ui.components.StardewTopAppBar
 import com.sdvsync.ui.components.installCinderboxApk
 import com.sdvsync.ui.formatBytes
 import com.sdvsync.local.M23InstallationDiscovery
@@ -169,17 +160,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
 
     Scaffold(
         topBar = {
-            StardewTopAppBar(
-                title = stringResource(R.string.download_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
+            WorkspacePageBar(stringResource(R.string.download_title), onBack)
         }
     ) { padding ->
         Column(
@@ -195,7 +176,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             )
             R45AreaGuide(R45GuideArea.GAME)
             // App info card
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.download_app_name),
@@ -213,7 +194,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             Spacer(Modifier.height(12.dp))
             // Main Cinderbox is the game owner. This card only reads its known
             // installation and navigates to read-only Installation Health.
-            StardewCard {
+            WorkspaceSection {
                 Column(Modifier.padding(12.dp)) {
                     val destinationNotice = R43DDestinationPresentation.from(
                         state.fixedDestinationCode, state.primaryGameStatus,
@@ -254,13 +235,11 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    StardewOutlinedButton(onClick = onOpenInstallationHealth) {
+                    WorkspaceSecondaryButton(onClick = onOpenInstallationHealth) {
                         Text("Inspect existing Cinderbox installation")
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
-            PixelDivider()
             Spacer(Modifier.height(24.dp))
 
             // Version / Branch selection
@@ -268,18 +247,18 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             Spacer(Modifier.height(8.dp))
 
             if (state.isLoadingBranches) {
-                StardewCard {
+                WorkspaceSection {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        PixelLoadingSpinner()
+                        CircularProgressIndicator()
                     }
                 }
             } else if (state.branches.isNotEmpty()) {
-                StardewCard {
+                WorkspaceSection {
                     Column(modifier = Modifier.padding(12.dp)) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -317,8 +296,9 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             // Password field for password-protected branches
                             if (selectedBranch.passwordRequired) {
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
+                                TextField(colors = com.sdvsync.ui.components.flatFieldColors(),
                                     value = state.branchPassword,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                     onValueChange = { viewModel.updateBranchPassword(it) },
                                     label = { Text(stringResource(R.string.download_branch_password)) },
                                     singleLine = true,
@@ -337,7 +317,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 (state.branchLoadError != null || (!state.steamLoggedIn && state.branches.isNotEmpty()))
             ) {
                 Spacer(Modifier.height(12.dp))
-                StardewCard {
+                WorkspaceSection {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             state.branchLoadError ?: stringResource(R.string.download_error_steam_offline),
@@ -345,7 +325,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(Modifier.height(12.dp))
-                        StardewOutlinedButton(
+                        WorkspaceSecondaryButton(
                             onClick = viewModel::retryBranchLoad,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -364,13 +344,11 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
 
             Spacer(Modifier.height(24.dp))
-            PixelDivider()
-            Spacer(Modifier.height(24.dp))
 
             // Platform selection
             SectionHeader(stringResource(R.string.download_section_platform))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -393,8 +371,6 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
 
             Spacer(Modifier.height(24.dp))
-            PixelDivider()
-            Spacer(Modifier.height(24.dp))
 
             if (DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current)) {
                 // Debug-only folder override; M23/M24 safety gates still apply.
@@ -403,15 +379,15 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
 
             var editingPath by remember { mutableStateOf(false) }
 
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    StardewButton(
+                    WorkspacePrimaryButton(
                         onClick = { directoryPicker.launch(null) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Choose folder with Android") }
                     Spacer(Modifier.height(8.dp))
                     if (editingPath) {
-                        OutlinedTextField(
+                        TextField(colors = com.sdvsync.ui.components.flatFieldColors(),
                             value = state.installDirectory,
                             onValueChange = { viewModel.updateInstallDirectory(it) },
                             label = { Text(stringResource(R.string.download_install_path)) },
@@ -420,7 +396,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(8.dp))
-                        StardewOutlinedButton(onClick = { editingPath = false }) {
+                        WorkspaceSecondaryButton(onClick = { editingPath = false }) {
                             Text(stringResource(R.string.download_done))
                         }
                     } else {
@@ -432,7 +408,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(8.dp))
-                        StardewOutlinedButton(onClick = { editingPath = true }) {
+                        WorkspaceSecondaryButton(onClick = { editingPath = true }) {
                             Text("Enter path manually")
                         }
                     }
@@ -440,7 +416,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
 
             } else {
-                StardewCard {
+                WorkspaceSection {
                     Column(Modifier.padding(12.dp)) {
                         Text("Existing-game updates",
                             style = MaterialTheme.typography.titleMedium)
@@ -451,7 +427,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         Spacer(Modifier.height(8.dp))
                         if (R43BLiveUpdatePolicy.LIVE_UPDATES_ENABLED &&
                             R43BLiveUpdatePolicy.DEVICE_ACCEPTED) {
-                            StardewOutlinedButton(onClick = {
+                            WorkspaceSecondaryButton(onClick = {
                                 confirmProtectedGameUpdate = true
                             }, modifier = Modifier.fillMaxWidth(),
                                 enabled = state.branches.isNotEmpty() && state.steamLoggedIn &&
@@ -463,7 +439,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                                 Text(status, style = MaterialTheme.typography.bodySmall)
                             }
                             if (state.canRollbackProtectedUpdate) {
-                                StardewOutlinedButton(onClick = {
+                                WorkspaceSecondaryButton(onClick = {
                                     confirmProtectedRollback = true
                                 }, modifier = Modifier.fillMaxWidth(),
                                     enabled = state.downloadProgress.state !in setOf(
@@ -473,7 +449,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                                 }
                             }
                             if (state.canRecoverProtectedUpdate) {
-                                StardewOutlinedButton(onClick = {
+                                WorkspaceSecondaryButton(onClick = {
                                     confirmProtectedRecovery = true
                                 }, modifier = Modifier.fillMaxWidth(),
                                     enabled = state.downloadProgress.state !in setOf(
@@ -514,7 +490,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
             Spacer(Modifier.height(12.dp))
             // M24: mandatory local verification (not independent Steam manifest proof).
-            StardewCard {
+            WorkspaceSection {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -553,7 +529,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
 
             when (downloadState) {
                 DownloadState.IDLE -> {
-                    StardewButton(
+                    WorkspacePrimaryButton(
                         onClick = { viewModel.onDownloadButtonClicked() },
                         variant = StardewButtonVariant.Gold,
                         modifier = Modifier.fillMaxWidth(),
@@ -564,14 +540,14 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 }
 
                 DownloadState.PREPARING -> {
-                    StardewCard {
+                    WorkspaceSection {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            PixelLoadingSpinner()
+                            CircularProgressIndicator()
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 stringResource(R.string.download_preparing),
@@ -595,10 +571,10 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 }
 
                 DownloadState.VERIFYING -> {
-                    StardewCard {
+                    WorkspaceSection {
                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Text("Verifying download", style = MaterialTheme.typography.titleSmall)
                             }
@@ -610,7 +586,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                                 Text("This step: ${state.downloadProgress.verifiedFiles} of " +
                                     "${state.downloadProgress.totalFilesToVerify} files",
                                     style = MaterialTheme.typography.bodySmall)
-                                PixelProgressBar(progress = state.downloadProgress.overallPercent)
+                                WorkspaceProgress(progress = state.downloadProgress.overallPercent)
                                 Text("${(state.downloadProgress.overallPercent * 100).toInt()}% of this step only",
                                     style = MaterialTheme.typography.bodySmall)
                             } else {
@@ -642,7 +618,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         DeveloperFeaturePolicy.canChooseAlternativeDownloadPath(LocalContext.current) &&
                         !CinderboxDownloadDestination.isExactDestination(state.installDirectory)
 
-                    StardewCard {
+                    WorkspaceSection {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
                                 stringResource(R.string.download_complete),
@@ -717,7 +693,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     Spacer(Modifier.height(12.dp))
 
                     if (showCopyButton) {
-                        StardewButton(
+                        WorkspacePrimaryButton(
                             onClick = { viewModel.copyCinderbox() },
                             variant = if (copyFailed) StardewButtonVariant.Primary else StardewButtonVariant.Action,
                             modifier = Modifier.fillMaxWidth()
@@ -731,7 +707,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         Spacer(Modifier.height(8.dp))
                     }
 
-                    StardewOutlinedButton(
+                    WorkspaceSecondaryButton(
                         onClick = { viewModel.resetDownload() },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -742,7 +718,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 DownloadState.ERROR -> {
                     R46ErrorPanel(R46UiErrorArea.GAME_DOWNLOAD)
                     Spacer(Modifier.height(12.dp))
-                    StardewButton(
+                    WorkspacePrimaryButton(
                         onClick = {
                             viewModel.resetDownload()
                             viewModel.startDownload()
@@ -754,7 +730,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     }
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
-                        StardewOutlinedButton(
+                        WorkspaceSecondaryButton(
                             onClick = { viewModel.discardInterruptedDownload() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
@@ -762,7 +738,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 }
 
                 DownloadState.CANCELLED -> {
-                    StardewCard {
+                    WorkspaceSection {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
                                 stringResource(R.string.download_cancelled),
@@ -772,7 +748,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    StardewButton(
+                    WorkspacePrimaryButton(
                         onClick = {
                             viewModel.resetDownload()
                             viewModel.startDownload()
@@ -785,7 +761,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     }
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
-                        StardewOutlinedButton(
+                        WorkspaceSecondaryButton(
                             onClick = { viewModel.discardInterruptedDownload() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
@@ -794,8 +770,6 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
             }
 
             // SMAPI Setup section (always visible)
-            Spacer(Modifier.height(24.dp))
-            PixelDivider()
             Spacer(Modifier.height(24.dp))
 
             SmapiSetupSection(
@@ -809,8 +783,6 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                 installedStatus = state.primarySmapiStatus
             )
 
-            Spacer(Modifier.height(24.dp))
-            PixelDivider()
             Spacer(Modifier.height(24.dp))
 
             CinderboxSection(
@@ -860,13 +832,13 @@ private fun SmapiSetupSection(
     when {
         smapiProgress.isDownloading -> {
             // Download phase
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         Spacer(Modifier.width(12.dp))
                         Text(
                             stringResource(R.string.smapi_downloading),
@@ -889,7 +861,7 @@ private fun SmapiSetupSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    PixelProgressBar(progress = smapiProgress.downloadPercent)
+                    WorkspaceProgress(progress = smapiProgress.downloadPercent)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${(smapiProgress.downloadPercent * 100).toInt()}%",
@@ -902,13 +874,13 @@ private fun SmapiSetupSection(
 
         smapiProgress.isRunning -> {
             // Running state
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         Spacer(Modifier.width(12.dp))
                         Text(
                             stringResource(R.string.smapi_extracting),
@@ -940,7 +912,7 @@ private fun SmapiSetupSection(
                     )
 
                     Spacer(Modifier.height(8.dp))
-                    PixelProgressBar(progress = smapiProgress.percent)
+                    WorkspaceProgress(progress = smapiProgress.percent)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${(smapiProgress.percent * 100).toInt()}%",
@@ -954,14 +926,14 @@ private fun SmapiSetupSection(
         smapiProgress.errorMessage != null && !smapiProgress.completed -> {
             R46ErrorPanel(R46UiErrorArea.SMAPI)
             Spacer(Modifier.height(8.dp))
-            StardewOutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSecondaryButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) {
                 Text("Dismiss error")
             }
         }
 
         smapiProgress.completed -> {
             // Completed state
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     if (smapiProgress.errorMessage != null) {
                         R46ErrorPanel(R46UiErrorArea.SMAPI)
@@ -981,7 +953,7 @@ private fun SmapiSetupSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            StardewOutlinedButton(
+            WorkspaceSecondaryButton(
                 onClick = onReset,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -992,7 +964,7 @@ private fun SmapiSetupSection(
         else -> {
             // Idle state; detected SMAPI is never automatically overwritten.
             val alreadyPresent = installedStatus == M23InstallationDiscovery.Status.CANDIDATE_UNVERIFIED
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.smapi_setup_desc),
@@ -1024,7 +996,7 @@ private fun SmapiSetupSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (!alreadyPresent || (updateAvailable && latestVersion != null)) StardewButton(
+            if (!alreadyPresent || (updateAvailable && latestVersion != null)) WorkspacePrimaryButton(
                 onClick = { if (alreadyPresent) confirmSmapiReplacement = true else onExtract() },
                 variant = StardewButtonVariant.Action,
                 modifier = Modifier.fillMaxWidth(),
@@ -1055,13 +1027,13 @@ private fun DownloadProgressSection(
     filesDownloaded: Int,
     onCancel: () -> Unit
 ) {
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     stringResource(R.string.download_downloading),
@@ -1118,7 +1090,7 @@ private fun DownloadProgressSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(4.dp))
-                    PixelProgressBar(progress = currentDepotPercent)
+                    WorkspaceProgress(progress = currentDepotPercent)
                 } else {
                     Text(
                         "Receiving depot $currentDepotId • Depot percentage not available yet",
@@ -1134,7 +1106,7 @@ private fun DownloadProgressSection(
 
             Spacer(Modifier.height(12.dp))
 
-            StardewOutlinedButton(
+            WorkspaceSecondaryButton(
                 onClick = onCancel,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1162,7 +1134,7 @@ private fun CinderboxSection(
     when {
         cinderboxProgress.completed && cinderboxProgress.errorMessage == null -> {
             // Download complete — offer install
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.cinderbox_download_complete),
@@ -1178,7 +1150,7 @@ private fun CinderboxSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            StardewButton(
+            WorkspacePrimaryButton(
                 onClick = {
                     cinderboxProgress.apkFile?.let { installCinderboxApk(context, it) }
                 },
@@ -1189,7 +1161,7 @@ private fun CinderboxSection(
                 Text(stringResource(R.string.cinderbox_install_button))
             }
             Spacer(Modifier.height(8.dp))
-            StardewOutlinedButton(
+            WorkspaceSecondaryButton(
                 onClick = onReset,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1199,13 +1171,13 @@ private fun CinderboxSection(
 
         cinderboxProgress.isDownloading -> {
             // Downloading
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         Spacer(Modifier.width(12.dp))
                         Text(
                             stringResource(R.string.cinderbox_downloading),
@@ -1228,7 +1200,7 @@ private fun CinderboxSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    PixelProgressBar(progress = cinderboxProgress.percent)
+                    WorkspaceProgress(progress = cinderboxProgress.percent)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${(cinderboxProgress.percent * 100).toInt()}%",
@@ -1243,7 +1215,7 @@ private fun CinderboxSection(
             // Error
             R46ErrorPanel(R46UiErrorArea.CINDERBOX)
             Spacer(Modifier.height(8.dp))
-            StardewButton(
+            WorkspacePrimaryButton(
                 onClick = {
                     onReset()
                     onDownload()
@@ -1256,7 +1228,7 @@ private fun CinderboxSection(
 
         else -> {
             // Package presence comes from Android, not just the last downloaded version.
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.cinderbox_section_desc),
@@ -1288,7 +1260,7 @@ private fun CinderboxSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (!packageInstalled || (updateAvailable && latestVersion != null)) StardewButton(
+            if (!packageInstalled || (updateAvailable && latestVersion != null)) WorkspacePrimaryButton(
                 onClick = onDownload,
                 variant = StardewButtonVariant.Action,
                 modifier = Modifier.fillMaxWidth()
@@ -1307,13 +1279,13 @@ private fun CinderboxSection(
 
 @Composable
 private fun CopyProgressSection(currentFile: String, copiedFiles: Int, totalFiles: Int, overallPercent: Float) {
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PixelLoadingSpinner(modifier = Modifier.size(24.dp))
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     stringResource(R.string.cinderbox_copying),
@@ -1342,7 +1314,7 @@ private fun CopyProgressSection(currentFile: String, copiedFiles: Int, totalFile
 
             Spacer(Modifier.height(8.dp))
 
-            PixelProgressBar(progress = overallPercent)
+            WorkspaceProgress(progress = overallPercent)
 
             Spacer(Modifier.height(4.dp))
             Text(

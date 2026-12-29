@@ -1,33 +1,33 @@
 package com.sdvsync.ui.screens
 
 import android.content.Context
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.sdvsync.mods.ModRequirementsAssessor
 import com.sdvsync.mods.ModRequirementsReport
 import com.sdvsync.mods.RequirementVerdict
+import com.sdvsync.mods.NexusDownloadPresentation
+import com.sdvsync.mods.ModDownloadRecord
 import com.sdvsync.mods.models.RemoteMod
 import com.sdvsync.mods.models.RemoteModFile
 import com.sdvsync.mods.models.ModDownloadProgress
@@ -43,11 +43,9 @@ import com.sdvsync.ui.components.BottomTab
 import com.sdvsync.ui.components.StardewBottomBar
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.ui.viewmodels.ModDetailViewModel
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Locale
+import kotlinx.coroutines.launch
 
-/** Unified native details; downloads use the unchanged mandatory review queue. */
+/** One native overview; every download remains an exact-file request to the existing manager. */
 @Composable
 fun ApprovedModDetailScreen(
     viewModel: ModDetailViewModel,
@@ -55,52 +53,42 @@ fun ApprovedModDetailScreen(
     onReviewFiles: () -> Unit,
     onSelectTab: (BottomTab) -> Unit,
     requestedFileId: String? = null,
-    showLegacyBottomBar: Boolean = true
+    showLegacyBottomBar: Boolean = true,
+    onOpenDownloads: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    val prefs = remember(context) {
-        context.getSharedPreferences("ux05_mod_bookmarks", Context.MODE_PRIVATE)
+    val prefs = remember(context) { context.getSharedPreferences("ux05_mod_bookmarks", Context.MODE_PRIVATE) }
+    var savedCards by remember(prefs) { mutableStateOf(readSavedCards(prefs.getString("cards", null))) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(prefs) {
+        savedCards = readSavedCards(prefs.getString("cards", null))
+        onPauseOrDispose {}
     }
     val mod = state.mod
-    var saved by remember { mutableStateOf(false) }
-    LaunchedEffect(mod?.modId, mod?.sourceId) {
-        val key = mod?.let { (it.sourceId + ":" + it.modId).lowercase(Locale.ROOT) }
-        val items = runCatching { JSONArray(prefs.getString("cards", "[]")) }.getOrDefault(JSONArray())
-        saved = key != null && (0 until items.length()).any { index ->
-            val item = items.optJSONObject(index)
-            item != null && (item.optString("source") + ":" + item.optString("id"))
-                .lowercase(Locale.ROOT) == key
-        }
-    }
     if (mod == null) {
-        Column(Modifier.fillMaxSize().background(Dark.Background).padding(20.dp)) {
-            Text(if (state.isLoading) "Loading mod details" else "Mod details unavailable", color=Dark.Ink)
-            if (state.error != null) Text("Provider details could not be loaded.", color=Dark.Warn)
-            TextButton(onClick=onBack) { Text("Back") }
+        Column(Modifier.fillMaxSize().background(Dark.Background).padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Back") }
+                Text("Nexus mod", style = MaterialTheme.typography.titleLarge, color = Dark.Ink)
+            }
+            if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else {
+                Text("Mod details unavailable", color = Dark.Ink)
+                TextButton(onClick = viewModel::retryDetails) { Text("Retry") }
+            }
         }
         return
     }
-    val onToggleSaved = {
-        val key = (mod.sourceId + ":" + mod.modId).lowercase(Locale.ROOT)
-        val old = runCatching { JSONArray(prefs.getString("cards", "[]")) }.getOrDefault(JSONArray())
-        val next = JSONArray()
-        for (i in 0 until old.length()) {
-            val item = old.optJSONObject(i) ?: continue
-            if ((item.optString("source") + ":" + item.optString("id"))
-                .lowercase(Locale.ROOT) != key && next.length() < 255) next.put(item)
-        }
-        if (!saved) next.put(JSONObject().put("source", mod.sourceId.take(40))
-            .put("id", mod.modId.take(80)).put("name", mod.name.take(120))
-            .put("author", mod.author.take(80)).put("version", mod.version.take(32))
-            .put("category", mod.categoryName.orEmpty().take(60))
-            .put("picture", mod.pictureUrl.orEmpty().take(500)))
-        if (prefs.edit().putString("cards", next.toString()).commit()) saved = !saved
-    }
+    val card = remember(mod) { mod.asCard() }
     ApprovedModDetailContent(
         mod, state.files, state.requirements ?: ModRequirementsAssessor.assess(mod, null),
-        state.fileListError, saved, onBack, onReviewFiles, onSelectTab, onToggleSaved,
+        state.fileListError, card.id in savedCards, onBack, onReviewFiles, onSelectTab,
+        onToggleSaved = {
+            val next = toggleSavedCard(readSavedCards(prefs.getString("cards", null)), card)
+            prefs.edit().putString("cards", savedCardsJson(next.values)).apply()
+            savedCards = next
+        },
         onDownloadForReview = viewModel::installFile,
         downloadProgress = state.downloadProgress,
         requestInFlight = state.isDownloading,
@@ -109,44 +97,26 @@ fun ApprovedModDetailScreen(
         onOpenExternal = { url -> uriHandler.openUri(url) },
         onBrowserHandoff = { url -> NexusBrowserLauncher.open(context, url) },
         requestedFileId = requestedFileId,
-        showLegacyBottomBar = showLegacyBottomBar
+        showLegacyBottomBar = showLegacyBottomBar,
+        records = state.downloadRecords,
+        isLoadingFiles = state.isLoadingFiles,
+        resolvingFileId = state.resolvingFileId,
+        admissionMessage = state.admissionMessage,
+        onRetryFiles = viewModel::retryDetails,
+        onOpenDownloads = onOpenDownloads
     )
-}
-
-private fun displayDownloads(count: Int): String = when {
-    count >= 1_000_000 -> "%.1fM".format(Locale.US, count / 1_000_000.0)
-    count >= 1_000 -> "%.1fK".format(Locale.US, count / 1_000.0)
-    else -> count.toString()
-}
-
-@Composable
-private fun DetailChip(label: String, textColor: Color, background: Color) {
-    Surface(color=background, shape=RoundedCornerShape(50)) {
-        Text(label, color=textColor, style=MaterialTheme.typography.labelSmall,
-            modifier=Modifier.padding(horizontal=9.dp,vertical=6.dp))
-    }
 }
 
 @Composable
 private fun ModDetailCover(mod: RemoteMod) {
-    Box(Modifier.fillMaxWidth().height(142.dp).clip(RoundedCornerShape(20.dp))
-        .background(Brush.linearGradient(listOf(Color(0xFF6D9E76),Color(0xFF285C51))))
-        .testTag("cinderbox.mod-detail.cover"), contentAlignment=Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val landscape=Path().apply {
-                moveTo(0f,size.height)
-                lineTo(size.width*.35f,size.height*.7f)
-                lineTo(size.width*.76f,size.height*.4f)
-                lineTo(size.width,size.height*.47f)
-                lineTo(size.width,size.height)
-                close()
-            }
-            drawPath(landscape,Color(0xFF548678))
-        }
-        val providerImage = NexR2Display.imageUrl(mod.pictureUrl)
-        if (providerImage == null) Text("△",fontSize=54.sp,color=Dark.Ink)
-        else AsyncImage(model=providerImage,contentDescription="Provider image for " + mod.name,
-            modifier=Modifier.fillMaxSize())
+    val providerImage = NexR2Display.imageUrl(mod.pictureUrl)
+    if (providerImage != null) Box(Modifier.fillMaxWidth().heightIn(max = 176.dp).height(160.dp)
+        .clip(RoundedCornerShape(12.dp)).background(Dark.Paper2).testTag("cinderbox.mod-detail.cover")) {
+        AsyncImage(model = providerImage, contentDescription = "Provider image for " + mod.name,
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    } else Box(Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(Dark.Paper2)
+        .testTag("cinderbox.mod-detail.cover"), contentAlignment = Alignment.Center) {
+        Icon(Icons.Outlined.Extension, "No provider image", tint = Dark.Faint, modifier = Modifier.size(32.dp))
     }
 }
 
@@ -169,317 +139,229 @@ fun ApprovedModDetailContent(
     onOpenExternal: (String) -> Unit = {},
     onBrowserHandoff: (String) -> Unit = {},
     requestedFileId: String? = null,
-    showLegacyBottomBar: Boolean = true
+    showLegacyBottomBar: Boolean = true,
+    records: List<ModDownloadRecord> = emptyList(),
+    isLoadingFiles: Boolean = false,
+    resolvingFileId: String? = null,
+    admissionMessage: String? = null,
+    onRetryFiles: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var fileIdQuery by rememberSaveable(mod.modId, requestedFileId) {
-        mutableStateOf(requestedFileId.orEmpty())
+    val preferenceRevision by ModDownloadPreferences.revision.collectAsState()
+    val approvalRequired = remember(context, preferenceRevision) { ModDownloadPreferences.requiresApproval(context) }
+    var fileIdQuery by rememberSaveable(mod.modId, requestedFileId) { mutableStateOf(requestedFileId.orEmpty()) }
+    val selectedFile = requestedFileId?.let { NexusDownloadPresentation.exactFile(mod.modId, it, files) }
+    val visibleFiles = remember(fileIdQuery, files) { if (fileIdQuery.isBlank()) files else files.filter { it.fileId == fileIdQuery.trim() } }
+    val displayedGroups = remember(files, visibleFiles, fileIdQuery) {
+        if (fileIdQuery.isBlank()) NexR2Display.groupedFiles(files) else NexR2Display.groupedFiles(visibleFiles)
     }
-    val exactMatches = files.filter { it.fileId == requestedFileId }
-    val selectedFile = exactMatches.singleOrNull()
-    val visibleFiles = if (fileIdQuery.isBlank()) files
-        else files.filter { it.fileId == fileIdQuery.trim() }
-    // Different Nexus file IDs may be queued while another archive downloads.
+    val duplicateIds = remember(files) { files.groupingBy { it.fileId }.eachCount().filterValues { it > 1 }.keys }
+    val recordsByFile = remember(records) {
+        records.groupBy { it.fileId }.mapValues { (id, rows) -> NexusDownloadPresentation.latestForFile(id, rows) }
+    }
     val downloadBusy = requestInFlight
+    val busy = requestInFlight
+    val scroll = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // There are exactly three overview items and one optional exact-file item before the files heading.
+    val filesIndex = 3 + if (requestedFileId != null) 1 else 0
     Column(Modifier.fillMaxSize().background(Dark.Background).testTag("cinderbox.screen.mod-detail")) {
-        Row(Modifier.fillMaxWidth().height(57.dp).padding(horizontal=20.dp),
-            verticalAlignment=Alignment.CenterVertically) {
-            Surface(color=Dark.Mint,shape=RoundedCornerShape(12.dp)) {
-                Text("✿",color=Dark.Forest,modifier=Modifier.padding(11.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("cinderbox.mod-detail.back")) {
+                Icon(Icons.Outlined.ArrowBack, "Back", tint = Dark.Ink)
             }
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text("Cinderbox",color=Dark.Ink,style=MaterialTheme.typography.titleSmall)
-                Text("MOD LIBRARY",color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
+            Text("Nexus mod", color = Dark.Muted, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { scope.launch { scroll.animateScrollToItem(filesIndex) } },
+                modifier = Modifier.testTag("cbfinal09.detail.jump-files")) {
+                Icon(Icons.Outlined.FolderOpen, "Jump to files", tint = Dark.Ink)
+            }
+            IconButton(onClick = onOpenDownloads, modifier = Modifier.testTag("cbfinal09.detail.downloads")) {
+                Icon(Icons.Outlined.FileDownload, "Open downloads", tint = Dark.Ink)
+            }
+            IconButton(onClick = onToggleSaved, modifier = Modifier.testTag("cinderbox.mod-detail.saved")) {
+                Icon(if (saved) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkBorder,
+                    if (saved) "Remove saved mod" else "Save mod", tint = if (saved) Dark.Forest else Dark.Ink)
             }
         }
-        LazyColumn(Modifier.weight(1f).testTag("cinderbox.mod-detail.list"),contentPadding=PaddingValues(
-            start=18.dp,end=18.dp,top=8.dp,bottom=24.dp),
-            verticalArrangement=Arrangement.spacedBy(13.dp)) {
-            item {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick=onBack,modifier=Modifier.testTag("cinderbox.mod-detail.back")) {
-                        Text("‹",color=Dark.Ink,fontSize=27.sp)
-                    }
-                    Column {
-                        Text("Mod details",color=Dark.Ink,
-                            style=MaterialTheme.typography.headlineSmall.copy(fontWeight=FontWeight.Bold),
-                            modifier=Modifier.semantics { heading() })
-                        Text("Browse / " + (mod.categoryName ?: "Mods"),color=Dark.Muted,
-                            style=MaterialTheme.typography.bodySmall)
-                    }
+        // Immediate feedback belongs to the selected request, not a different transfer elsewhere.
+        if (requestInFlight || downloadError != null || admissionMessage != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                if (requestInFlight) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Resolving file ${resolvingFileId.orEmpty()}…", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                admissionMessage?.let { Text(it, color = Dark.Forest, style = MaterialTheme.typography.bodySmall) }
+                downloadError?.let { Text(it, color = Dark.Danger, style = MaterialTheme.typography.bodySmall) }
+                downloadErrorUrl?.takeIf { NexusModPageLinks.safeExternalHttps(it) != null }?.let { fallback ->
+                    TextButton(onClick = { onBrowserHandoff(fallback) }) { Text("Open selected file in Iceraven") }
                 }
             }
-            // Exact-ID lookup is immediately visible, not buried in a long file list.
-            if (requestedFileId != null) {
-                item {
-                    Surface(Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.result"),
-                        color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-                        border = null) {
-                        Column(Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Requested Nexus file #$requestedFileId", color = Dark.Ink,
-                                style = MaterialTheme.typography.titleMedium)
-                            if (selectedFile == null) {
-                                Text("This exact file is not in the loaded provider list (or is still loading). " +
-                                    "No different file will be selected.",
-                                    color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
-                                if (fileError != null) Text("Nexus file list unavailable.", color = Dark.Warn)
-                            } else {
-                                Text(NexR2Display.text(selectedFile.fileName, 120), color = Dark.Ink)
-                                Text("Verified in the current provider file list · ID ${selectedFile.fileId}",
-                                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                                OutlinedButton(onClick = { onDownloadForReview(selectedFile.fileId) },
-                                    enabled = !downloadBusy, modifier = Modifier.fillMaxWidth()
-                                        .testTag("cbnx01.id-lookup.download"), border = null) {
-                                    Text(if (ModDownloadPreferences.requiresApproval(context)) "Download exact file for review" else "Download exact file")
-                                }
-                                NexusBrowserHandoff.createUrl(mod.modId, selectedFile.fileId)?.let { url ->
-                                    OutlinedButton(onClick = { onBrowserHandoff(url) },
-                                        modifier = Modifier.fillMaxWidth()
-                                            .testTag("cbnx01.id-lookup.browser"), border = null) {
-                                        Text("Open exact file in Iceraven")
-                                    }
-                                }
-                            }
+        }
+        LazyColumn(state = scroll, modifier = Modifier.weight(1f).testTag("cinderbox.mod-detail.list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (requestedFileId != null) item(key = "requested") {
+                Column(Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.result"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Requested Nexus file #$requestedFileId", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                    if (selectedFile == null) {
+                        Text(if (isLoadingFiles) "Loading exact file…" else "This exact file is not in the loaded provider list (or is ambiguous). No different file will be selected.", color = Dark.Warn)
+                        if (fileError != null) Text("Nexus file list unavailable.", color = Dark.Warn)
+                    } else {
+                        Text(NexR2Display.text(selectedFile.fileName, 120), color = Dark.Ink)
+                        Text("Verified in the current provider file list · ID ${selectedFile.fileId}", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                        val blocked = NexusDownloadPresentation.blocksNewAdmission(recordsByFile[selectedFile.fileId])
+                        Button(enabled = !downloadBusy && !isLoadingFiles && !blocked && fileError == null,
+                            onClick = { onDownloadForReview(selectedFile.fileId) },
+                            modifier = Modifier.fillMaxWidth().testTag("cbnx01.id-lookup.download")) {
+                            Text(if (approvalRequired) "Download exact file for review" else "Download exact file")
+                        }
+                        NexusBrowserHandoff.createUrl(mod.modId, selectedFile.fileId)?.let { url ->
+                            TextButton(onClick = { onBrowserHandoff(url) }, enabled = !blocked,
+                                modifier = Modifier.testTag("cbnx01.id-lookup.browser")) { Text("Open exact file in Iceraven") }
                         }
                     }
                 }
             }
-            item { ModDetailCover(mod) }
-            item {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(mod.name,color=Dark.Ink,
-                            style=MaterialTheme.typography.headlineSmall.copy(fontWeight=FontWeight.Bold))
-                        Text("by " + mod.author,color=Dark.Muted,style=MaterialTheme.typography.bodySmall)
-                    }
-                    IconButton(onClick=onToggleSaved,modifier=Modifier.testTag("cinderbox.mod-detail.saved")) {
-                        Text(if(saved) "♥" else "♡",fontSize=25.sp,color=Dark.Ink)
-                    }
-                }
-            }
-            item {
-                Row(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                    if(requirements.installedSourceMatched)
-                        DetailChip("Installed",Dark.Forest,Dark.Mint)
-                    DetailChip(when(requirements.overall) {
-                        RequirementVerdict.BLOCKED -> "Blocked"
-                        RequirementVerdict.REVIEW -> "Review needed"
-                        RequirementVerdict.UNKNOWN -> "Not verified"
-                        RequirementVerdict.CHECKED -> "Checks complete"
-                    },Dark.Warn,Dark.WarnBackground)
-                    if (mod.version.isNotBlank()) DetailChip("v" + NexR2Display.text(mod.version, 40),
-                        Dark.Muted,Dark.Paper2)
-                }
-            }
-            item {
-                Text("Provider description", color = Dark.Muted, style = MaterialTheme.typography.labelMedium)
-                val description = mod.description?.takeIf { it.isNotBlank() } ?: mod.summary
-                if (description.isBlank()) {
-                    Text("Provider description unavailable.", color = Dark.Muted,
-                        style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    RichNexusDescription(description, Modifier.testTag("nex.r2.detail.description"))
-                }
-            }
-            item {
-                Text("At a glance",color=Dark.Ink,
-                    style=MaterialTheme.typography.titleMedium.copy(fontWeight=FontWeight.Bold))
+            item(key = "hero") {
+                ModDetailCover(mod)
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Surface(Modifier.weight(1f),color=Dark.Paper,
-                        shape=RoundedCornerShape(18.dp),border = null) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("DOWNLOADS",color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
-                            Text(displayDownloads(mod.downloads),color=Dark.Ink,style=MaterialTheme.typography.titleLarge)
-                            Text("Provider-reported",color=Dark.Muted,style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Surface(Modifier.weight(1f),color=Dark.Paper,
-                        shape=RoundedCornerShape(18.dp),border = null) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("CATEGORY",color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
-                            Text(mod.categoryName ?: "Unspecified",color=Dark.Ink,
-                                style=MaterialTheme.typography.titleMedium)
-                            Text("Provider category",color=Dark.Muted,style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                Text(NexR2Display.text(mod.name, 120), color = Dark.Ink, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
+                Text(listOfNotNull(NexR2Display.text(mod.author, 80), NexR2Display.text(mod.version, 32).takeIf { it.isNotBlank() },
+                    NexR2Display.text(mod.categoryName, 60).takeIf { it.isNotBlank() }).joinToString(" · "), color = Dark.Muted)
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.FileDownload, "Provider downloads", tint = Dark.Muted, modifier = Modifier.size(18.dp))
+                    Text(NexR2Display.compactCount(mod.downloads), color = Dark.Ink)
+                    Icon(Icons.Outlined.ThumbUp, "Provider endorsements", tint = Dark.Muted, modifier = Modifier.size(18.dp))
+                    Text(NexR2Display.compactCount(mod.endorsements), color = Dark.Ink)
+                    if (requirements.installedSourceMatched) Icon(Icons.Outlined.CheckCircle, "Locally matched manifest", tint = Dark.Forest)
                 }
-                if (mod.endorsements > 0) {
-                    Spacer(Modifier.height(7.dp))
-                    Text(NexR2Display.compactCount(mod.endorsements) + " provider endorsements",
-                        color=Dark.Muted, style=MaterialTheme.typography.bodySmall)
-                }
-                NexR2Display.dateUtc(mod.lastUpdated)?.let { day ->
-                    Text("Provider updated $day UTC", color=Dark.Muted,
-                        style=MaterialTheme.typography.bodySmall)
-                }
+                NexR2Display.dateUtc(mod.lastUpdated)?.let { Text("Updated $it UTC", color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
             }
-            item {
-                Text("Compatibility",color=Dark.Ink,
-                    style=MaterialTheme.typography.titleMedium.copy(fontWeight=FontWeight.Bold))
+            item(key = "description") {
+                val description = mod.description?.takeIf { it.isNotBlank() } ?: mod.summary
+                if (description.isBlank()) Text("Provider description unavailable.", color = Dark.Muted)
+                else RichNexusDescription(description, Modifier.testTag("nex.r2.detail.description"))
             }
-            item {
-                Surface(Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.compatibility"),
-                    color=Dark.Paper,shape=RoundedCornerShape(18.dp),border = null) {
-                    Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(when(requirements.overall) {
-                            RequirementVerdict.BLOCKED -> "Blocked by local requirements"
-                            RequirementVerdict.REVIEW -> "Review needed"
-                            else -> "Compatibility not verified"
-                        },color=Dark.Ink,style=MaterialTheme.typography.titleSmall)
-                        Text("Evidence is scoped to local manifests. Game, loader and Android runtime support are not verified.",
-                            color=Dark.Muted,style=MaterialTheme.typography.bodySmall)
-                        requirements.findings.forEach { finding ->
-                            HorizontalDivider(color=Dark.Line)
-                            Text(finding.title,color=Dark.Ink,
-                                style=MaterialTheme.typography.bodySmall.copy(fontWeight=FontWeight.Bold))
-                            Text(finding.expected + " · " + finding.observed,color=Dark.Muted,
-                                style=MaterialTheme.typography.bodySmall)
-                            Text(finding.explanation + " · Source: " + finding.source,
-                                color=Dark.Muted,style=MaterialTheme.typography.labelSmall)
-                        }
+            item(key = "compatibility") {
+                Column(Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.compatibility"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Compatibility", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                    Text(when (requirements.overall) {
+                        RequirementVerdict.BLOCKED -> "Blocked by local requirements"
+                        RequirementVerdict.REVIEW -> "Review needed"
+                        else -> "Compatibility not verified"
+                    }, color = if (requirements.overall == RequirementVerdict.BLOCKED) Dark.Danger else Dark.Warn)
+                    Text("Local manifest evidence only; game, loader and Android runtime support are not verified.", color = Dark.Muted,
+                        style = MaterialTheme.typography.bodySmall)
+                    var expanded by rememberSaveable(mod.modId) { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(if (expanded) "Hide requirement evidence" else "Inspect requirement evidence")
+                        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                    }
+                    if (expanded) requirements.findings.forEach { finding ->
+                        Text(finding.title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
+                        Text(finding.expected + " · " + finding.observed, color = Dark.Muted)
+                        Text(finding.explanation + " · Source: " + finding.source, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-            item {
-                Text("Files & versions", color = Dark.Ink,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                Surface(Modifier.fillMaxWidth(), color = Dark.Paper,
-                    shape = RoundedCornerShape(18.dp), border = null) {
-                    Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text(if (files.isEmpty()) "No file list loaded" else "${files.size} provider files",
-                            color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
-                        TextField(value = fileIdQuery,
-                            onValueChange = { fileIdQuery = it.take(24) },
-                            label = { Text("Find exact file ID") }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("cbnx01.detail.file-id-filter"), colors = com.sdvsync.ui.components.flatFieldColors())
-                        if (fileIdQuery.isNotBlank() && visibleFiles.isEmpty()) {
-                            Text("No provider file matches ID ${fileIdQuery.trim()}. " +
-                                "Other files are hidden, not substituted.",
-                                color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
+            item(key = "files-heading") {
+                Text("Files & versions", color = Dark.Ink, style = MaterialTheme.typography.titleLarge)
+                if (isLoadingFiles) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else Text(if (files.isEmpty()) "No provider files loaded" else "${files.size} provider files", color = Dark.Muted)
+                TextField(value = fileIdQuery, onValueChange = { fileIdQuery = it.take(24) }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    trailingIcon = if (fileIdQuery.isNotBlank()) { { IconButton(onClick = { fileIdQuery = "" }) { Icon(Icons.Outlined.Close, "Clear file ID") } } } else null,
+                    placeholder = { Text("Find exact file ID") }, modifier = Modifier.fillMaxWidth().testTag("cbnx01.detail.file-id-filter"),
+                    colors = com.sdvsync.ui.components.flatFieldColors())
+                if (fileIdQuery.isNotBlank() && visibleFiles.isEmpty() && !isLoadingFiles)
+                    Text("No provider file matches ID ${fileIdQuery.trim()}. Other files are hidden, not substituted.", color = Dark.Warn)
+                if (duplicateIds.isNotEmpty()) Text("Ambiguous provider file IDs cannot be downloaded until refreshed.", color = Dark.Warn)
+                if (fileError != null) {
+                    Text("Provider file list unavailable.", color = Dark.Warn)
+                    TextButton(onClick = onRetryFiles, enabled = !isLoadingFiles && !requestInFlight) { Text("Retry files") }
+                }
+                Text(if (approvalRequired) "A download is staged for mandatory review; it never silently installs."
+                    else "Validated downloads may install automatically. Unsafe archives remain for review.",
+                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            displayedGroups.forEach { group ->
+                item(key = "group:${group.kind.name}") {
+                    Text(group.kind.title, color = Dark.Muted, style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.testTag("nex.r2.files.group"))
+                }
+                items(group.files, key = { "file:${it.fileId}" }) { file ->
+                    val record = recordsByFile[file.fileId]
+                    val exact = NexusDownloadPresentation.exactFile(mod.modId, file.fileId, files) != null
+                    val blocked = NexusDownloadPresentation.blocksNewAdmission(record)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(NexR2Display.text(file.fileName, 120), color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                                Text(listOfNotNull(NexR2Display.text(file.fileVersion, 35).takeIf { it.isNotBlank() }?.let { "v$it" },
+                                    NexR2Display.fileSize(file.fileSize), NexR2Display.dateUtc(file.uploadedAt)?.let { "$it UTC" }).joinToString(" · "),
+                                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("File ID: ${file.fileId}", color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            NexusBrowserHandoff.createUrl(mod.modId, file.fileId)?.let { handoff ->
+                                IconButton(onClick = { onBrowserHandoff(handoff) }, enabled = exact && !blocked,
+                                    modifier = Modifier.testTag("cbnx01.browser-handoff")) {
+                                    Icon(Icons.Outlined.OpenInNew, "Browser + NXM for ${file.fileName}")
+                                }
+                            }
+                            IconButton(onClick = { onDownloadForReview(file.fileId) },
+                                enabled = !busy && !isLoadingFiles && fileError == null && exact && !blocked,
+                                modifier = Modifier.testTag("nex.r5.download-for-review")) {
+                                Icon(Icons.Outlined.FileDownload, if (approvalRequired) "Download for review" else "Download and install",
+                                    tint = if (!blocked && exact) Dark.Forest else Dark.Muted)
+                            }
                         }
-                        // Only the current link-resolution gesture is single-flight.
-                        val busy = requestInFlight
-                        // Preserve the original grouping for unfiltered browsing;
-                        // group only the exact filtered provider data when requested.
-                        // Both paths retain the provider-side 120-file bound.
-                        val displayedGroups = if (fileIdQuery.isBlank())
-                            NexR2Display.groupedFiles(files)
-                        else NexR2Display.groupedFiles(visibleFiles)
-                        displayedGroups.forEach { group ->
-                            HorizontalDivider(color = Dark.Line)
-                            Text(group.kind.title, color = Dark.Ink,
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.testTag("nex.r2.files.group"))
-                            group.files.forEach { file ->
-                                var expanded by remember(file.fileId) { mutableStateOf(false) }
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(NexR2Display.text(file.fileName, 120),
-                                        color = Dark.Ink, style = MaterialTheme.typography.bodyMedium)
-                                    Text("File ID: ${file.fileId}", color = Dark.Muted,
-                                        style = MaterialTheme.typography.labelSmall)
-                                    Text(listOfNotNull(
-                                        NexR2Display.text(file.fileVersion, 35).takeIf { it.isNotBlank() }
-                                            ?.let { "v$it" },
-                                        NexR2Display.fileSize(file.fileSize),
-                                        NexR2Display.dateUtc(file.uploadedAt)?.let { "$it UTC" }
-                                    ).joinToString(" · "), color = Dark.Muted,
-                                        style = MaterialTheme.typography.labelSmall)
-                                    val hasNotes = file.description.isNotBlank() || !file.changelogHtml.isNullOrBlank()
-                                    if (hasNotes) {
-                                        TextButton(onClick = { expanded = !expanded }) {
-                                            Text(if (expanded) "Hide file notes" else "Read file notes",
-                                                color = Dark.Forest)
-                                        }
-                                        if (expanded) {
-                                            if (file.description.isNotBlank())
-                                                RichNexusDescription(file.description.take(20_000))
-                                            file.changelogHtml?.takeIf { it.isNotBlank() }?.let {
-                                                Text("Changelog", color = Dark.Ink,
-                                                    style = MaterialTheme.typography.labelSmall)
-                                                RichNexusDescription(it.take(20_000))
-                                            }
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onDownloadForReview(file.fileId) },
-                                        enabled = !busy,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .testTag("nex.r5.download-for-review"), border = null
-                                    ) { Text(if (ModDownloadPreferences.requiresApproval(context)) "Download for review" else "Download and install") }
-                                    // Explicit browser-assisted path preserves the selected file ID.
-                                    NexusBrowserHandoff.createUrl(mod.modId, file.fileId)?.let { handoff ->
-                                        OutlinedButton(
-                                            onClick = { onBrowserHandoff(handoff) },
-                                            modifier = Modifier.fillMaxWidth()
-                                                .testTag("cbnx01.browser-handoff"), border = null
-                                        ) { Text("Browser + NXM") }
-                                    }
-                                    HorizontalDivider(color = Dark.Line)
+                        record?.let {
+                            Text(it.status.lowercase().replace('_', ' ').replaceFirstChar { c -> c.uppercase() }, color = Dark.Forest,
+                                style = MaterialTheme.typography.bodySmall)
+                            if (it.status == "DOWNLOADING") {
+                                if (it.total > 0) LinearProgressIndicator(progress = { (it.received.toFloat() / it.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                            if (it.status in setOf("REVIEW_REQUIRED", "BLOCKED")) TextButton(onClick = onOpenDownloads,
+                                modifier = Modifier.testTag("nex.r5.review-required")) { Text("Open download review") }
+                        }
+                        val hasNotes = file.description.isNotBlank() || !file.changelogHtml.isNullOrBlank()
+                        if (hasNotes) {
+                            var expanded by rememberSaveable(file.fileId) { mutableStateOf(false) }
+                            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide file notes" else "Read file notes") }
+                            if (expanded) {
+                                if (file.description.isNotBlank()) RichNexusDescription(file.description.take(20_000))
+                                file.changelogHtml?.takeIf { it.isNotBlank() }?.let {
+                                    Text("Changelog", color = Dark.Ink); RichNexusDescription(it.take(20_000))
                                 }
                             }
                         }
-                        if (fileError != null)
-                            Text("Provider file list unavailable.", color = Dark.Warn)
-                        when (downloadProgress.state) {
-                            ModDownloadState.DOWNLOADING -> Text("Downloading archive…", color = Dark.Ink)
-                            ModDownloadState.REVIEW_REQUIRED -> Text(
-                                "Downloaded. Open Mods to review and approve file changes.",
-                                color = Dark.Forest, modifier = Modifier.testTag("nex.r5.review-required"))
-                            ModDownloadState.ERROR -> Text(
-                                downloadProgress.errorMessage ?: "Download failed.", color = Dark.Warn)
-                            else -> Unit
-                        }
-                        if (downloadError != null)
-                            Text(downloadError, color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
-                        downloadErrorUrl?.let { fallback ->
-                            if (NexusModPageLinks.safeExternalHttps(fallback) != null)
-                                OutlinedButton(onClick = { onBrowserHandoff(fallback) },
-                                    modifier = Modifier.fillMaxWidth(), border = null) { Text("Open selected file in Iceraven") }
-                        }
-                        Text(if (ModDownloadPreferences.requiresApproval(context)) "A download is staged for mandatory review; it never silently installs." else "Validated downloads install automatically. Unsafe archives remain for review.",
-                            color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = onReviewFiles,
-                            modifier = Modifier.fillMaxWidth().testTag("cinderbox.mod-detail.files"), border = null) {
-                            Text("More file download options")
-                        }
                     }
                 }
             }
-            item {
-                Text("Media", color = Dark.Ink,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.testTag("nex.r5.media"))
-                Text("The cover is the only image returned by the verified mod-details response. " +
-                    "Additional images and videos open on Nexus; no media is invented.",
-                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            item(key = "more-files") {
+                // Legacy explicit options remain available until the legacy cleanup overlay.
+                if (downloadProgress.state == ModDownloadState.REVIEW_REQUIRED && records.isEmpty())
+                    Text("Downloaded. Open Downloads to review file changes.", color = Dark.Forest,
+                        modifier = Modifier.testTag("nex.r5.review-required"))
+                TextButton(onClick = onReviewFiles, modifier = Modifier.testTag("cinderbox.mod-detail.files")) { Text("More file download options") }
+            }
+            item(key = "media") {
+                Text("Media", color = Dark.Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("nex.r5.media"))
                 NexusModPageLinks.forTab(mod.modId, "images")?.let { url ->
-                    OutlinedButton(onClick = { onOpenExternal(url) },
-                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.images"), border = null) {
-                        Text("View images on Nexus")
-                    }
+                    TextButton(onClick = { onOpenExternal(url) }, modifier = Modifier.testTag("nex.r5.images")) { Text("View images on Nexus") }
                 }
                 NexusModPageLinks.forTab(mod.modId, "videos")?.let { url ->
-                    TextButton(onClick = { onOpenExternal(url) },
-                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.videos")) {
-                        Text("View videos on Nexus")
-                    }
+                    TextButton(onClick = { onOpenExternal(url) }, modifier = Modifier.testTag("nex.r5.videos")) { Text("View videos on Nexus") }
                 }
             }
-            item {
-                Text("Posts", color = Dark.Ink,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.testTag("nex.r5.posts"))
-                Text("Mod-specific Posts are not exposed by a verified API contract. " +
-                    "Read comments and replies on Nexus in your browser.",
-                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            item(key = "posts") {
+                Text("Posts", color = Dark.Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("nex.r5.posts"))
+                Text("Mod-specific posts are not exposed by a verified API contract.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                 NexusModPageLinks.forTab(mod.modId, "posts")?.let { url ->
-                    OutlinedButton(onClick = { onOpenExternal(url) },
-                        modifier = Modifier.fillMaxWidth().testTag("nex.r5.open-posts"), border = null) {
-                        Text("Read posts on Nexus")
-                    }
+                    TextButton(onClick = { onOpenExternal(url) }, modifier = Modifier.testTag("nex.r5.open-posts")) { Text("Read posts on Nexus") }
                 }
             }
         }

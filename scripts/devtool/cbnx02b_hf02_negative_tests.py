@@ -103,6 +103,15 @@ def receipt_tests():
     assert not mod.validate(raw,1,src,app,app,apk)
     assert not mod.validate(raw,0,src,app,'c'*64,apk)
     assert not mod.validate(raw,0,'x'*40,app,app,apk)
+    # Refusal diagnostics must contain only allowlisted test identities and fixed categories.
+    failed_raw = raw.replace('INSTRUMENTATION_STATUS_CODE: 0', 'INSTRUMENTATION_STATUS_CODE: -2', 1)
+    failed_raw += '\nAssertionError: private-fixture-secret\nINSTRUMENTATION_STATUS: class=Foreign\nINSTRUMENTATION_STATUS: test=private-fixture-secret\nINSTRUMENTATION_STATUS_CODE: -2\n'
+    diagnostic = mod.failure_summary(failed_raw)
+    assert diagnostic['failed_tests'] == ['#'.join(items[0])]
+    assert len(diagnostic['passed_tests']) == 20
+    assert diagnostic['error_categories'] == ['assertion']
+    assert diagnostic['raw_logs_retained'] is False
+    assert 'private-fixture-secret' not in str(diagnostic) and 'Foreign' not in str(diagnostic)
     # The receipt is intentionally only a closed roster, never a raw log copy.
     assert 'raw' not in str(mod.validate(raw,0,src,app,app,apk))
     return len(bad)+3

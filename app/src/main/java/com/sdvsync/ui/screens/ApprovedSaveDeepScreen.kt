@@ -51,9 +51,12 @@ fun ApprovedSaveDeepScreen(
 ) {
     val dashboard by dashboardViewModel.state.collectAsState()
     val backups by backupsViewModel.state.collectAsState()
-    LaunchedEffect(area, saveFolderName) {
-        if (area == SaveDeepArea.SAVE_REVIEW) dashboardViewModel.refreshWorkspaceSaves(includeCloud = true, selected = saveFolderName)
+    var cloudRequested by remember(saveFolderName) { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(area, saveFolderName) {
+        cloudRequested = false
+        if (area == SaveDeepArea.SAVE_REVIEW) dashboardViewModel.refreshWorkspaceSaves(includeCloud = false, selected = saveFolderName)
         else backupsViewModel.loadBackups(saveFolderName)
+        onPauseOrDispose { dashboardViewModel.cancelWorkspaceRead() }
     }
     // Stable folder name is the lookup identity. Never guess from a farm's display name.
     val save = dashboard.saves.singleOrNull { it.folderName == saveFolderName }
@@ -67,25 +70,28 @@ fun ApprovedSaveDeepScreen(
         else -> "Observed local state"
     }
     val snapshot = SaveDeepSnapshot(
-        title = meta?.farmName?.takeIf(String::isNotBlank) ?: "Selected save",
+        title = meta?.farmName?.takeIf(String::isNotBlank) ?: saveFolderName,
         loadState = loadState,
         localStatus = if (save?.hasLocal == true) "Listed locally" else "Not confirmed",
         cloudStatus = when {
-            dashboard.offlineMode -> "Not checked · Steam offline"
+            !cloudRequested -> "Not checked"
+            dashboard.isLoading -> "Checking"
+            dashboard.offlineMode -> "Cloud listing unavailable"
             save?.hasCloud == true -> "Listed · not verified"
             else -> "Not confirmed"
         },
         metadataStatus = if (meta != null) "Parsed metadata available" else "No parsed metadata",
         syncStatus = when {
             save == null -> "Not assessed"
-            dashboard.offlineMode -> "Steam offline · no sync started"
+            !cloudRequested -> "Check Steam Cloud before sync"
+            dashboard.offlineMode -> "Cloud unavailable · no sync started"
             !dashboard.localInventoryKnown || !dashboard.cloudInventoryKnown -> "Inventory incomplete; retry before sync"
             else -> "Available for explicit review"
         },
         hasLocal = dashboard.localInventoryKnown && save?.hasLocal == true,
         hasCloud = dashboard.cloudInventoryKnown && save?.hasCloud == true,
         syncReviewReady = dashboard.localInventoryKnown && dashboard.cloudInventoryKnown && !dashboard.isLoading,
-        backupCount = if (area == SaveDeepArea.BACKUP_REVIEW && !backups.isLoading && backups.error == null)
+        backupCount = if (area == SaveDeepArea.BACKUP_REVIEW && backups.saveFolderName == saveFolderName && !backups.isLoading && backups.error == null)
             backups.backups.size else null,
         backupStatus = when {
             backups.isLoading -> "Checking"
@@ -94,7 +100,9 @@ fun ApprovedSaveDeepScreen(
         }
     )
     ApprovedSaveDeepContent(area, snapshot, onBack, onOpenViewer,
-        onOpenBackupReview, onOpenLegacyBackups, onReviewSync, onOpenLoadout)
+        onOpenBackupReview, onOpenLegacyBackups, onReviewSync, onOpenLoadout,
+        onCheckCloud = { cloudRequested = true; dashboardViewModel.refreshWorkspaceSaves(includeCloud = true, selected = saveFolderName) },
+        checking = dashboard.isLoading)
 }
 
 @Composable
@@ -105,7 +113,7 @@ private fun SaveDeepFinding(label: String, value: String, provenance: String) {
         Text(value, color = Dark.Ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
         Text(provenance, color = Dark.Faint, style = MaterialTheme.typography.bodySmall)
     }
-    HorizontalDivider(color = Dark.Line)
+
 }
 
 @Composable
@@ -117,7 +125,9 @@ fun ApprovedSaveDeepContent(
     onOpenBackupReview: () -> Unit,
     onOpenLegacyBackups: () -> Unit,
     onReviewSync: (Boolean, Boolean) -> Unit,
-    onOpenLoadout: (() -> Unit)? = null
+    onOpenLoadout: (() -> Unit)? = null,
+    onCheckCloud: (() -> Unit)? = null,
+    checking: Boolean = false
 ) {
     val isSave = area == SaveDeepArea.SAVE_REVIEW
     Column(Modifier.fillMaxSize().background(Dark.Background)
@@ -128,8 +138,6 @@ fun ApprovedSaveDeepContent(
         TextButton(onClick = onBack, modifier = Modifier.testTag("cinderbox.save-deep.back")) {
             Text("‹ Back", color = Dark.Forest)
         }
-        Text(if (isSave) "YOUR FARM" else "LOCAL BACKUPS",
-            color = Dark.Forest, style = MaterialTheme.typography.labelSmall)
         Text(if (isSave) "Save details" else "Backup overview", color = Dark.Ink,
             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
             modifier = Modifier.semantics { heading() })
@@ -139,8 +147,7 @@ fun ApprovedSaveDeepContent(
             "Local and cloud listings are observations. Opening this page does not sync or edit your farm."
             else "Backup inventory is read-only here. Listed snapshots are not proof that a restore will succeed.",
             color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
+        WorkspaceSection {
             Column {
                 if (isSave) {
                     SaveDeepFinding("Local save", snapshot.localStatus,
@@ -161,6 +168,8 @@ fun ApprovedSaveDeepContent(
             }
         }
         if (isSave) {
+            if (onCheckCloud != null) TextButton(onClick = onCheckCloud, enabled = !checking,
+                modifier = Modifier.testTag("cbfinal10.save.check-cloud")) { Text("Check Steam Cloud") }
             if (snapshot.hasLocal) {
                 Button(onClick = onOpenViewer, modifier = Modifier.fillMaxWidth()
                     .testTag("cinderbox.save-deep.viewer")) {

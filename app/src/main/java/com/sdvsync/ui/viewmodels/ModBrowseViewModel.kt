@@ -283,10 +283,10 @@ class ModBrowseViewModel(
 
     fun validateAndSaveApiKey(key: String) {
         val normalizedKey = key.trim()
-        if (normalizedKey.isEmpty()) return
+        if (normalizedKey.isEmpty() || _state.value.isValidatingKey) return
+        _state.update { it.copy(isValidatingKey = true, apiKeyErrorRes = null) }
 
         viewModelScope.launch {
-            _state.update { it.copy(isValidatingKey = true, apiKeyErrorRes = null) }
             try {
                 val valid = nexusSource.validateApiKey(normalizedKey)
                 if (valid) {

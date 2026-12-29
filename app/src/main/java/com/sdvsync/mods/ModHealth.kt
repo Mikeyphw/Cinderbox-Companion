@@ -233,8 +233,8 @@ internal object ModHealth {
         }
         for (mod in entries.filter { it.enabled }) {
             val manifest = mod.manifest
-            val dependencies = manifest.dependencies.map { Triple(it.uniqueID, it.minimumVersion, it.isRequired) } +
-                listOfNotNull(manifest.contentPackFor?.let { Triple(it.uniqueID, it.minimumVersion, true) })
+            val dependencies = ModDependencyPolicy.dependencies(manifest).map { Triple(it.uniqueID, it.minimumVersion, it.isRequired) } +
+                listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.let { Triple(it.uniqueID, it.minimumVersion, true) })
             for ((requiredId, minimum, required) in dependencies.distinct()) {
                 val providers = byId[id(requiredId)].orEmpty()
                 val provider = providers.singleOrNull()
@@ -266,19 +266,9 @@ internal object ModHealth {
         return report()
     }
 
-    fun apiIssues(report: ModHealthReport, log: SmapiLogReport?): List<ModHealthIssue> {
-        val version = log?.apiVersion
-        return report.entries.filter { it.enabled && it.manifest.minimumApiVersion != null }.mapNotNull { entry ->
-            val required = requireNotNull(entry.manifest.minimumApiVersion)
-            val comparison = version?.let { ModCompatibility.atLeast(it, required) }
-            if (comparison == true) null else ModHealthIssue(
-                "SMAPI_VERSION", ModHealthSeverity.WARNING, entry.path,
-                when (comparison) {
-                    false -> "Requires SMAPI $required; selected log reports $version."
-                    else -> "Requires SMAPI $required; compatible version not established."
-                }, "Check the current game and SMAPI versions. An imported log may be from an older session.")
-        }
-    }
+    // Loader version remains available in the log report, never as a mod-state finding.
+    @Suppress("UNUSED_PARAMETER")
+    fun apiIssues(report: ModHealthReport, log: SmapiLogReport?): List<ModHealthIssue> = emptyList()
 
     private fun readBounded(input: InputStream, limit: Int): ByteArray {
         val output = java.io.ByteArrayOutputStream()

@@ -39,7 +39,7 @@ def check(root:Path=ROOT)->dict:
     assert 'startDestination = startupRoute' in main and 'startDestination = "main"' in main
     assert 'cinderbox.screen.mods' in view and 'cinderbox.mods.sections' in view
     for label in ('My Mods','Discover','Installed','Updates','Profiles',
-                  'Browse mod catalog','No installed mods found',
+                  'Manage Nexus access','No installed mods found',
                   'Check update metadata','No actionable updates listed',
                   'Manage profiles','Advanced tools'):
         assert label in view,'UX05_APPROVED_COPY_MISSING:'+label

@@ -93,7 +93,7 @@ def check(root: Path = ROOT) -> dict:
         'R46ErrorPanel(R46UiErrorArea.SMAPI)',
         'R46ErrorPanel(R46UiErrorArea.CINDERBOX)',
       )),
-      'no_redundant_cinderbox_button':'if (!packageInstalled || (updateAvailable && latestVersion != null)) StardewButton' in ui,
+      'no_redundant_cinderbox_button':'if (!packageInstalled || (updateAvailable && latestVersion != null)) WorkspacePrimaryButton' in ui,
       'smapi_overwrite_confirmation':'confirmSmapiReplacement' in ui and 'Replace existing SMAPI?' in ui,
       'negative_unit_cases':all(x in test for x in ('partialParentCannotAuthorize','spuriousParentDepotCannotAuthorize','mismatchedDirectDepotCannotAuthorize')),
     }

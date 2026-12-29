@@ -45,7 +45,7 @@ def check(root:Path=ROOT)->dict:
              'cinderbox.mods.search','cinderbox.shell.bottomnav'):
   assert '"'+tag+'"' in test,'UX09C_MISSING_ACTUAL_ROUTE:'+tag
  for token in ('b.width >= 96f && b.height >= 96f','performTextInput(',
-               'Cloud · Locked','Connect Steam to download','Espresso.pressBack()',
+               'cinderbox.saves.cloud-tab','Connect Steam to download','Espresso.pressBack()',
                'UX09C_BLANK_COMPOSE_FRAME','real_offline_main_activity',
                'cinderbox.more.nexus','assertIsNotEnabled()','hasSetTextAction()',
                'ux09c_unsaved_ime_fixture','performScrollToNode(hasText('):

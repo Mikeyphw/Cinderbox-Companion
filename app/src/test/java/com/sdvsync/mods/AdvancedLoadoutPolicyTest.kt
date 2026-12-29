@@ -16,6 +16,14 @@ class AdvancedLoadoutPolicyTest {
         InstalledMod(ModManifest(id, "Fixture", version, id, "", dependencies = deps, contentPackFor = pack),
             if (enabled) id else ".$id", "/mods/$id", enabled)
 
+    @Test fun requiredLoaderNeverEntersLoadoutClosure() {
+        val a = mod("a", deps = listOf(ModDependency("SMAPI", "999.0")))
+        val plan = AdvancedLoadoutPolicy.plan(ModProfile("Loader", setOf("a")), listOf(a), true, false)
+        assertTrue(plan.canSwitch)
+        assertEquals(setOf("a"), plan.target.enabledModIds)
+        assertTrue(plan.missing.isEmpty())
+    }
+
     @Test fun largeLoadoutClosureAndUndoReceiptRetainAllIds() {
         val count = 1500
         val before = (0 until count).map { i -> mod("mod.$i",

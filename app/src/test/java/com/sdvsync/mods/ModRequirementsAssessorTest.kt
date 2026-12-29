@@ -77,12 +77,12 @@ class ModRequirementsAssessorTest {
             local("provider","1.0"),local("provider","1.1")))
         assertEquals(RequirementVerdict.BLOCKED,report.overall)
     }
-    @Test fun minimumSmapiVersionStillRequiresRuntimeEvidence() {
+    @Test fun minimumSmapiVersionIsIgnoredButRuntimeEvidenceStaysUnknown() {
         val report=ModRequirementsAssessor.assess(remote,listOf(
-            local("main",source="nexus:101",minSmapi="4.0")))
+            local("main",source="nexus:101",minSmapi="999.0", dependencies=listOf(ModDependency("sMaPi", "500.0")))))
         assertEquals(RequirementVerdict.UNKNOWN,report.overall)
-        assertTrue(report.findings.any { it.title=="Minimum SMAPI" &&
-            it.verdict==RequirementVerdict.UNKNOWN })
+        assertTrue(report.findings.none { it.title=="Minimum SMAPI" || it.title.contains("Dependency: sMaPi") })
+        assertTrue(report.findings.any { it.title=="SMAPI runtime" && it.verdict==RequirementVerdict.UNKNOWN })
     }
     @Test fun nonNexusSourceBindingCannotImpersonateNexusListing() {
         val report=ModRequirementsAssessor.assess(remote,listOf(

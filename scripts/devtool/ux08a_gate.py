@@ -28,7 +28,7 @@ def check(root=ROOT):
     assert main.count('ModDownloadsScreen(')==1
     assert 'onOpenQueue = { parentNavController.navigate("download_queue") }' in main
     assert 'onOpenFileAccess = { parentNavController.navigate("file_access_overview") }' in main
-    assert 'onOpenAdvancedSettings = { navController.navigate("more_advanced") }' in main
+    assert 'onOpenAdvancedSettings = {' in main and 'navController.navigate("more_advanced")' in main and 'set("cbfinal10.settings.area", "STORAGE")' in main
     assert 'onOpenOperations = { navController.navigate("operation_center") }' in main
     assert 'onOpenHealth = { navController.navigate("installation_health") }' in main
     assert 'route = "mod_detail/{modId}/{source}"' in main

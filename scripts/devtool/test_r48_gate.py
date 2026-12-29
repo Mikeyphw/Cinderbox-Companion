@@ -55,6 +55,22 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('onNodeWithText("All activity").performScrollTo().performClick()', activity_test)
         self.assertNotIn('onNodeWithText("View operation center")', activity_test)
 
+    def test_final10_settings_and_final09_download_routes_remain_exercised(self):
+        test = (ROOT / 'app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt').read_text()
+        more = (ROOT / 'app/src/main/java/com/sdvsync/ui/screens/ApprovedMoreScreen.kt').read_text()
+        downloads = (ROOT / 'app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt').read_text()
+        for tag in ('cinderbox.screen.more', 'cinderbox.more.notifications'):
+            self.assertIn(f'onNodeWithTag("{tag}")', test)
+            self.assertIn(f'"{tag}"', more)
+        for tag in ('cbfinal09.downloads.options', 'cbfinal09.downloads.operations'):
+            self.assertIn(f'onNodeWithTag("{tag}")', test)
+            self.assertIn(f'testTag("{tag}")', downloads)
+        self.assertIn('onNodeWithText("Dark · default").performScrollTo().assertIsDisplayed()', test)
+        self.assertNotIn('onNodeWithText("Connections, preferences and support.")', test)
+        self.assertNotIn('onNodeWithText("Open operation center")', test)
+        self.assertEqual(r48_capture.validated_checkpoint(r48_capture.TESTS[2], b'open_app_preferences'), 'open_app_preferences')
+        self.assertEqual(r48_capture.validated_checkpoint(r48_capture.TESTS[3], b'reuse_operation_center'), 'reuse_operation_center')
+
     def test_phase_allowlist_accepts_only_expected_case_steps(self):
         self.assertEqual(
             r48_capture.validated_checkpoint(r48_capture.TESTS[0], b'content_saves'),

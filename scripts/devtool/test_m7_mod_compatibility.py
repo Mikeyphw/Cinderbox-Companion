@@ -29,9 +29,10 @@ class M7ProfileSafetyTest(unittest.TestCase):
   self.assertIn('plan.canSwitch && stopped && (plan.filesystemWitness != null',dialog)
   self.assertIn('viewModel.applyProfile(profile, reviewed, stopped)',s)
   m=read('app/src/main/java/com/sdvsync/mods/ModCompatibility.kt')
-  self.assertIn('manifest.dependencies.filter { it.isRequired }',m)
+  self.assertIn('ModDependencyPolicy.dependencies(manifest).filter { it.isRequired }',m)
   self.assertIn('manifest.contentPackFor',m)
-  self.assertIn('SMAPI version not validated',m)
+  self.assertNotIn('SMAPI version not validated',m)
+  self.assertIn('ModDependencyPolicy.contentPackFor(manifest)',m)
  def test_stale_dependency_preview_and_serialized_mod_mutations(self):
   compat=read('app/src/main/java/com/sdvsync/mods/ModCompatibility.kt')
   files=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')

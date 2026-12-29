@@ -41,8 +41,8 @@ object AdvancedLoadoutPolicy {
             val id = pending.removeFirst()
             if (!scanned.add(id)) continue
             val manifest = groups[id]?.singleOrNull()?.manifest ?: continue
-            val deps = manifest.dependencies.filter { it.isRequired }.map { it.uniqueID to it.minimumVersion } +
-                listOfNotNull(manifest.contentPackFor?.let { it.uniqueID to it.minimumVersion })
+            val deps = ModDependencyPolicy.dependencies(manifest).filter { it.isRequired }.map { it.uniqueID to it.minimumVersion } +
+                listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.let { it.uniqueID to it.minimumVersion })
             val required = mutableSetOf<String>()
             for ((raw, minimum) in deps) {
                 val dep = key(raw)

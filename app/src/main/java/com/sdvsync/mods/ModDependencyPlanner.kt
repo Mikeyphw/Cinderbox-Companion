@@ -54,8 +54,8 @@ object ModDependencyPlanner {
     internal fun key(id: String) = id.lowercase(Locale.ROOT)
     internal fun acceptableId(id: String) = id.isNotBlank() && id.length <= 256 &&
         id.none { it.isISOControl() || it.isWhitespace() }
-    private fun requirements(manifest: ModManifest): List<ModDependency> = manifest.dependencies +
-        listOfNotNull(manifest.contentPackFor?.let { ModDependency(it.uniqueID, it.minimumVersion, true) })
+    private fun requirements(manifest: ModManifest): List<ModDependency> = ModDependencyPolicy.dependencies(manifest) +
+        listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.let { ModDependency(it.uniqueID, it.minimumVersion, true) })
 
     fun plan(report: ModHealthReport, incoming: List<ModManifest> = emptyList(),
              includeOptional: Boolean = false, rootIds: Set<String>? = null): DependencyPlan {

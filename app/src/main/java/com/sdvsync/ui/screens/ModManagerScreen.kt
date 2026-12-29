@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.sdvsync.mods.ModSelectionPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
@@ -28,7 +30,6 @@ import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.ui.animation.StaggeredAnimatedItem
 import com.sdvsync.ui.components.EmptyState
 import com.sdvsync.ui.components.FolderData
-import com.sdvsync.ui.components.ModCard
 import com.sdvsync.ui.components.PixelIconButton
 import com.sdvsync.ui.components.PixelLoadingSpinner
 import com.sdvsync.ui.components.RefreshData
@@ -60,7 +61,8 @@ fun ModManagerScreen(
     onBrowseClick: () -> Unit = {},
     onModClick: (String) -> Unit = {},
     viewModel: ModManagerViewModel = koinViewModel(),
-    onBack: () -> Unit = {}
+    onBack: () -> Unit = {},
+    onOpenNexusMod: (String) -> Unit = { onBrowseClick() }
 ) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
@@ -68,13 +70,19 @@ fun ModManagerScreen(
         viewModel.refreshSafetyState()
         onPauseOrDispose { viewModel.setLocalInventoryVisible(false) }
     }
+    var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var membershipBusy by remember { mutableStateOf(false) }
-    val membershipBlocked = state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null
+    val membershipBlocked = state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { com.sdvsync.mods.ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
+    val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
+    val issuesById = remember(state.compatibilityIssues) {
+        state.compatibilityIssues.groupBy { it.uniqueId?.let(ModSelectionPolicy::normalized) }
+    }
+    LocalModActionDialog(state, viewModel)
     val context = LocalContext.current
 
     // File picker for zip import
@@ -541,31 +549,20 @@ fun ModManagerScreen(
                                     Text(mod.manifest.author.ifBlank { "Unknown author" },
                                         style = MaterialTheme.typography.titleSmall)
                                 }
-                                if (state.selectionMode) {
-                                    StardewCard(modifier = Modifier.fillMaxWidth()) {
-                                        Row(Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(checked = state.selectedModIds.contains(
-                                                mod.manifest.uniqueID.lowercase(java.util.Locale.ROOT)),
-                                                enabled = !membershipBlocked, onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
-                                            Column(Modifier.weight(1f)) {
-                                                Text(mod.manifest.name, style = MaterialTheme.typography.titleSmall)
-                                                Text("${mod.manifest.author} · ${if (mod.enabled) "Enabled" else "Disabled"}",
-                                                    style = MaterialTheme.typography.bodySmall)
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    ModCard(
-                                        mod = mod,
-                                        hasUpdate = state.updates.containsKey(mod.manifest.uniqueID),
-                                        toggleEnabled = !membershipBlocked && com.sdvsync.mods.ModSelectionPolicy.normalized(mod.manifest.uniqueID) !in duplicateIds,
-                                        onToggle = { enabled ->
-                                            membershipRequest = ProfileMembershipRequest(setOf(com.sdvsync.mods.ModSelectionPolicy.normalized(mod.manifest.uniqueID)), enabled)
-                                        },
-                                        onClick = { onModClick(mod.manifest.uniqueID) }
-                                    )
-                                }
+                                val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
+                                val key = localModRowKey(mod)
+                                LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
+                                    updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
+                                    id in duplicateIds, expandedModKey == key, membershipBlocked,
+                                    onExpand = { expandedModKey = if (expandedModKey == key) null else key },
+                                    onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
+                                    onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                    onOpenNexus = onOpenNexusMod,
+                                    onCheckUpdates = viewModel::checkForUpdates,
+                                    onBackup = { viewModel.reviewLocalModAction(mod, true) },
+                                    onRemove = { viewModel.reviewLocalModAction(mod, false) },
+                                    onAdvanced = { onModClick(mod.manifest.uniqueID) })
+
                             }
                         }
 

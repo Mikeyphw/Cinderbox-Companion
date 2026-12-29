@@ -57,7 +57,7 @@ fun ApprovedDeepStatusScreen(
     val gameState by game.progress.collectAsState()
     val modState by mods.progress.collectAsState()
     val smapi by game.smapiProgress.collectAsState()
-    LaunchedEffect(settingsViewModel) { settingsViewModel.load() }
+    androidx.lifecycle.compose.LifecycleResumeEffect(settingsViewModel) { settingsViewModel.loadLocal(); onPauseOrDispose {} }
     ApprovedDeepStatusContent(
         area = area,
         state = DeepStatusSnapshot(
@@ -78,12 +78,18 @@ fun ApprovedDeepStatusScreen(
             shizukuInstalled = settings.shizukuInstalled,
             shizukuRunning = settings.shizukuRunning,
             shizukuPermission = settings.shizukuPermissionGranted,
-            rootExplicitlyEnabled = settings.hasRoot
+            rootExplicitlyEnabled = settings.preferredStrategy.equals("root", true)
         ),
         onBack = onBack,
         onOpenAdvancedSettings = onOpenAdvancedSettings,
         onOpenOperations = onOpenOperations,
-        onOpenHealth = onOpenHealth
+        onOpenHealth = onOpenHealth,
+        destinationAccess = if (area == DeepStatusArea.FILE_ACCESS) { {
+            com.sdvsync.ui.components.LocalFolderAccessPanel(
+                com.sdvsync.local.LocalFolderReadPolicy.Destination.GAME_FILES, onOpenAdvancedSettings, {}, compact = true)
+            com.sdvsync.ui.components.LocalFolderAccessPanel(
+                com.sdvsync.local.LocalFolderReadPolicy.Destination.MODS, onOpenAdvancedSettings, {}, compact = true)
+        } } else null
     )
 }
 
@@ -101,7 +107,7 @@ private fun DeepStatusRow(label: String, observation: String, provenance: String
         }
         Text(provenance, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
     }
-    HorizontalDivider(color = Dark.Line)
+
 }
 
 @Composable
@@ -111,7 +117,8 @@ fun ApprovedDeepStatusContent(
     onBack: () -> Unit,
     onOpenAdvancedSettings: () -> Unit,
     onOpenOperations: () -> Unit,
-    onOpenHealth: () -> Unit
+    onOpenHealth: () -> Unit,
+    destinationAccess: (@Composable () -> Unit)? = null
 ) {
     val isQueue = area == DeepStatusArea.DOWNLOAD_QUEUE
     Column(Modifier.fillMaxSize().background(Dark.Background)
@@ -122,8 +129,6 @@ fun ApprovedDeepStatusContent(
         TextButton(onClick = onBack, modifier = Modifier.testTag("cinderbox.deep.back")) {
             Text("‹ Back", color = Dark.Forest)
         }
-        Text(if (isQueue) "DOWNLOADS & TRANSFERS" else "STORAGE & PERMISSIONS",
-            color = Dark.Forest, style = MaterialTheme.typography.labelSmall)
         Text(if (isQueue) "Download queue" else "File access", color = Dark.Ink,
             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
             modifier = Modifier.semantics { heading() })
@@ -132,8 +137,7 @@ fun ApprovedDeepStatusContent(
             else "Review actual configured access. A granted permission is not proof of working access.",
             color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
 
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
+        WorkspaceSection {
             Column {
                 if (isQueue) {
                     DeepStatusRow("Game transfer", state.gameTransfer,
@@ -169,6 +173,7 @@ fun ApprovedDeepStatusContent(
                 }
             }
         }
+        if (!isQueue) destinationAccess?.invoke()
         Text(if (isQueue)
             "For a complete operation history and recovery journal indicators, open Operation center."
             else "Use Advanced settings to choose a directory or explicitly request permissions.",

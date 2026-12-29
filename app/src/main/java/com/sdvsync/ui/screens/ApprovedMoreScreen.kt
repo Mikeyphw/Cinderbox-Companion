@@ -40,11 +40,17 @@ fun ApprovedMoreScreen(
     onOpenHelp: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenFileAccess: () -> Unit = {},
-    viewModel: SettingsViewModel = koinViewModel()
+    viewModel: SettingsViewModel = koinViewModel(),
+    onOpenStorageSettings: () -> Unit = onOpenSettings,
+    onOpenSaveSettings: () -> Unit = onOpenSettings,
+    onOpenAppSettings: () -> Unit = onOpenSettings,
+    onOpenNexus: () -> Unit = onOpenSettings,
+    onOpenAccount: () -> Unit = onOpenSettings,
+    onOpenModSettings: () -> Unit = onOpenSettings
 ) {
     val state by viewModel.state.collectAsState()
     // Read current settings and provider status. This UI never requests elevated permissions.
-    LaunchedEffect(viewModel) { viewModel.load() }
+    androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) { viewModel.loadLocal(); onPauseOrDispose {} }
     ApprovedMoreContent(
         state = state,
         onConnectSteam = onConnectSteam,
@@ -53,7 +59,9 @@ fun ApprovedMoreScreen(
         onOpenInstallationHealth = onOpenInstallationHealth,
         onOpenHelp = onOpenHelp,
         onOpenAbout = onOpenAbout,
-        onOpenFileAccess = onOpenFileAccess
+        onOpenFileAccess = onOpenFileAccess, onOpenStorageSettings = onOpenStorageSettings,
+        onOpenSaveSettings = onOpenSaveSettings, onOpenAppSettings = onOpenAppSettings,
+        onOpenNexus = onOpenNexus, onOpenAccount = onOpenAccount, onOpenModSettings = onOpenModSettings
     )
 }
 
@@ -65,48 +73,18 @@ private fun MoreSection(name: String) {
 }
 
 @Composable
-private fun MoreStatus(label: String, emphasized: Boolean = false) {
-    Surface(color = if (emphasized) Dark.Mint else Dark.Paper2,
-        shape = RoundedCornerShape(50)) {
-        Text(label, color = if (emphasized) Dark.Forest else Dark.Muted,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp))
-    }
-}
-
-@Composable
-private fun MoreActionRow(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    status: String? = null,
-    positive: Boolean = false,
-    tag: String,
-    onClick: () -> Unit
-) {
-    Row(Modifier.fillMaxWidth().testTag(tag)
-        .clickable(role = Role.Button, onClick = onClick)
-        .padding(horizontal = 12.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(shape = RoundedCornerShape(11.dp), color = Dark.Paper2) {
-            Icon(icon, contentDescription = null, tint = Dark.Forest,
-                modifier = Modifier.padding(10.dp).size(20.dp))
-        }
+private fun MoreActionRow(icon: ImageVector, title: String, description: String, status: String? = null,
+                          positive: Boolean = false, tag: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().testTag(tag).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, null, tint = Dark.Forest, modifier = Modifier.size(24.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Dark.Ink)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = Dark.Muted)
+            Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
+            Text(status ?: description, color = if (positive) Dark.Forest else Dark.Muted, style = MaterialTheme.typography.bodySmall)
         }
-        if (status != null) {
-            Box(Modifier.widthIn(max = 108.dp)) { MoreStatus(status, positive) }
-        } else {
-            Icon(Icons.Outlined.ChevronRight, contentDescription = null,
-                tint = Dark.Faint, modifier = Modifier.size(18.dp))
-        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = Dark.Muted, modifier = Modifier.size(18.dp))
     }
-    HorizontalDivider(color = Dark.Line, thickness = 1.dp)
 }
 
 @Composable
@@ -118,133 +96,63 @@ fun ApprovedMoreContent(
     onOpenInstallationHealth: () -> Unit,
     onOpenHelp: () -> Unit,
     onOpenAbout: () -> Unit,
-    onOpenFileAccess: () -> Unit = {}
+    onOpenFileAccess: () -> Unit = {},
+    onOpenStorageSettings: () -> Unit = onOpenSettings,
+    onOpenSaveSettings: () -> Unit = onOpenSettings,
+    onOpenAppSettings: () -> Unit = onOpenSettings,
+    onOpenNexus: () -> Unit = onOpenSettings,
+    onOpenAccount: () -> Unit = onOpenSettings,
+    onOpenModSettings: () -> Unit = onOpenSettings
 ) {
-    Column(Modifier.fillMaxSize().testTag("cinderbox.screen.more")
-        .background(Dark.Background).verticalScroll(rememberScrollState())
-        .padding(horizontal = 17.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CinderboxBrandTopBar(
-            subtitle = "SETTINGS & MORE",
-            onOpenOperationCenter = onOpenOperationCenter
-        )
-        Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text("MAKE IT YOURS", color = Dark.Forest,
-                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp))
-                Text("More", color = Dark.Ink,
-                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.semantics { heading() })
-                Text("Connections, preferences and support.", color = Dark.Muted,
-                    style = MaterialTheme.typography.bodyMedium)
-            }
+    Column(Modifier.fillMaxSize().testTag("cinderbox.screen.more").background(Dark.Background)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings", color = Dark.Ink, style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f).semantics { heading() })
             IconButton(onClick = onOpenAbout, modifier = Modifier.testTag("cinderbox.more.about")) {
-                Icon(Icons.Outlined.Info, contentDescription = "About Cinderbox", tint = Dark.Ink)
+                Icon(Icons.Outlined.Info, "About Cinderbox")
             }
         }
-
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-            border = null,
-            modifier = Modifier.fillMaxWidth().testTag("cinderbox.more.steam")) {
-            Column(Modifier.background(Brush.linearGradient(listOf(Dark.Paper, Dark.Paper2)))
-                .padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Icon(Icons.Outlined.Cloud, contentDescription = null, tint = Dark.Forest,
-                        modifier = Modifier.size(26.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Steam account", color = Dark.Ink,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                        Text(if (state.isLoggedIn) "Connected · Steam account" else "Not connected · Local mode",
-                            color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    MoreStatus(if (state.isLoggedIn) "Connected" else "Optional", state.isLoggedIn)
-                }
-                Text("Steam is never required to open Cinderbox. Game downloads and cloud saves require an authorized Steam session.",
-                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                Button(onClick = if (state.isLoggedIn) onOpenSettings else onConnectSteam,
-                    modifier = Modifier.fillMaxWidth().testTag("cinderbox.more.steam-action")) {
-                    Text(if (state.isLoggedIn) "Manage Steam connection" else "Connect Steam")
-                }
-            }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            MoreSection("Accounts")
+            WorkspaceActionRow(Icons.Outlined.Cloud, "Steam account",
+                if (state.isLoggedIn) "Connected" else "Not connected · Local mode",
+                "cinderbox.more.steam-action", if (state.isLoggedIn) onOpenAccount else onConnectSteam)
+            MoreActionRow(Icons.Outlined.Key, "Nexus Mods", "API key",
+                if (state.hasNexusApiKey) "Key saved" else "Not configured",
+                state.hasNexusApiKey, "cinderbox.more.nexus", onOpenNexus)
+            MoreSection("Storage")
+            MoreActionRow(Icons.Outlined.Folder, "File access", "Inspect destination access",
+                "Inspect", tag = "cinderbox.more.file-access", onClick = onOpenFileAccess)
+            MoreActionRow(Icons.Outlined.Security, "Shizuku", "Optional privileged file access",
+                when {
+                    !state.shizukuInstalled -> "Not installed"
+                    state.shizukuRunning && state.shizukuPermissionGranted -> "Permission granted"
+                    state.shizukuRunning -> "No permission"
+                    else -> "Not running"
+                }, state.shizukuRunning && state.shizukuPermissionGranted, "cinderbox.more.shizuku", onOpenStorageSettings)
+            MoreActionRow(Icons.Outlined.Build, "Root access", "Explicit opt-in only",
+                if (state.preferredStrategy.equals("root", true)) "Selected provider" else if (state.hasRoot) "Available, not selected" else "Not selected",
+                false, "cinderbox.more.root", onOpenStorageSettings)
+            MoreSection("Preferences")
+            MoreActionRow(Icons.Outlined.Save, "Saves & backups", "Retention and cloud synchronization",
+                tag = "cinderbox.more.sync", onClick = onOpenSaveSettings)
+            MoreActionRow(Icons.Outlined.FileDownload, "Mod downloads", "Archive approval and browser handoff",
+                tag = "cbfinal10.settings.downloads", onClick = onOpenModSettings)
+            MoreActionRow(Icons.Outlined.Notifications, "App preferences", "Updates, notifications and diagnostics",
+                tag = "cinderbox.more.notifications", onClick = onOpenAppSettings)
+            MoreSection("Support")
+            MoreActionRow(Icons.Outlined.History, "Operation center", "Downloads, transfers and recovery",
+                tag = "cinderbox.more.operations", onClick = onOpenOperationCenter)
+            MoreActionRow(Icons.Outlined.VerifiedUser, "Installation health", "Inspect game, loader and permissions",
+                tag = "cinderbox.more.health", onClick = onOpenInstallationHealth)
+            MoreActionRow(Icons.Outlined.HelpOutline, "Help & safety", "Guides and important cautions",
+                tag = "cinderbox.more.help", onClick = onOpenHelp)
+            MoreActionRow(Icons.Outlined.Info, "About Cinderbox", "Version and safety information",
+                tag = "cinderbox.more.about-row", onClick = onOpenAbout)
+            MoreActionRow(Icons.Outlined.Tune, "All settings", "Game mode, accounts and advanced controls",
+                tag = "cinderbox.more.advanced", onClick = onOpenSettings)
+            Spacer(Modifier.height(16.dp))
         }
-
-        MoreSection("Appearance")
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Color theme", color = Dark.Ink,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                    Text("The approved Cinderbox appearance", color = Dark.Muted,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                MoreStatus("Dark · default", true)
-            }
-        }
-
-        MoreSection("Connections & permissions")
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
-            Column {
-                MoreActionRow(Icons.Outlined.Key, "Nexus Mods",
-                    "API key and mod browsing authorization",
-                    if (state.hasNexusApiKey) "Key saved" else "Not configured",
-                    state.hasNexusApiKey, "cinderbox.more.nexus", onOpenSettings)
-                MoreActionRow(Icons.Outlined.Security, "Shizuku",
-                    "Optional privileged file access",
-                    when {
-                        !state.shizukuInstalled -> "Not installed"
-                        state.shizukuRunning && state.shizukuPermissionGranted -> "Permission granted"
-                        state.shizukuRunning -> "No permission"
-                        else -> "Not running"
-                    }, state.shizukuRunning && state.shizukuPermissionGranted,
-                    "cinderbox.more.shizuku", onOpenSettings)
-                MoreActionRow(Icons.Outlined.Build, "Root access",
-                    "Explicit opt-in only", if (state.hasRoot) "Enabled" else "Off",
-                    false, "cinderbox.more.root", onOpenSettings)
-                MoreActionRow(Icons.Outlined.Folder, "File access",
-                    "Storage permissions and directory selection",
-                    "Inspect", tag = "cinderbox.more.file-access", onClick = onOpenFileAccess)
-            }
-        }
-
-        MoreSection("Preferences")
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
-            Column {
-                MoreActionRow(Icons.Outlined.Notifications, "Notifications",
-                    "Download, update and recovery alerts", "Configure",
-                    tag = "cinderbox.more.notifications", onClick = onOpenSettings)
-                MoreActionRow(Icons.Outlined.Sync, "Automatic cloud sync",
-                    "Requires Steam and separate storage authorization", "Review",
-                    tag = "cinderbox.more.sync", onClick = onOpenSettings)
-            }
-        }
-
-        MoreSection("Help & app")
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(15.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
-            Column {
-                MoreActionRow(Icons.Outlined.HelpOutline, "Help & safety",
-                    "Guides and important cautions", tag = "cinderbox.more.help", onClick = onOpenHelp)
-                MoreActionRow(Icons.Outlined.Dashboard, "Operation center",
-                    "Downloads, transfers and recovery guidance",
-                    tag = "cinderbox.more.operations", onClick = onOpenOperationCenter)
-                MoreActionRow(Icons.Outlined.VerifiedUser, "Installation health",
-                    "Inspect game, loader and permissions",
-                    tag = "cinderbox.more.health", onClick = onOpenInstallationHealth)
-                MoreActionRow(Icons.Outlined.Info, "About Cinderbox",
-                    "Version and safety information", tag = "cinderbox.more.about-row", onClick = onOpenAbout)
-                MoreActionRow(Icons.Outlined.Tune, "Advanced settings",
-                    "Accounts, storage access and existing controls",
-                    tag = "cinderbox.more.advanced", onClick = onOpenSettings)
-            }
-        }
-        Text("Local saves and mods remain available without Steam. Permissions are requested only from explicit settings actions.",
-            color = Dark.Faint, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -256,10 +164,7 @@ fun ApprovedMoreInfoScreen(topic: String, onBack: () -> Unit) {
         .testTag(if (about) "cinderbox.screen.more-about" else "cinderbox.screen.more-help")
         .verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        TextButton(onClick = onBack) { Text("‹ Back") }
-        Text(if (about) "About Cinderbox" else "Help & safety", color = Dark.Ink,
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-            modifier = Modifier.semantics { heading() })
+        WorkspacePageBar(if (about) "About Cinderbox" else "Help & safety", onBack)
         if (about) {
             Text("Cinderbox Companion · v${BuildConfig.VERSION_NAME}", color = Dark.Muted)
             Text("The approved dark theme is fixed. Device qualification, release publication and automatic device installation remain separately gated.",

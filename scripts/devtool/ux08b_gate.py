@@ -38,9 +38,9 @@ def check(root:Path=ROOT)->dict:
                 'onOpenRecovery = { parentNavController.navigate("recovery_overview") }',
                 'onOpenProfileDetail = { profileId ->'):
         assert key in main,'UX08B_ROUTE_LINK_MISSING:'+key
-    assert 'GameSmallAction("Check modding setup", onOpenSmapi' in game
-    assert 'GameSmallAction("View setup & recovery", onOpenRecovery' in game
-    assert 'GameSmallAction("Advanced game setup", onOpenGameSetup' in game
+    assert 'WorkspaceActionRow(Icons.Outlined.Terminal, "SMAPI & game support"' in game and 'onClick = onOpenSmapi' in game
+    assert 'WorkspaceActionRow(Icons.Outlined.Restore, "Setup & recovery"' in game and 'onClick = onOpenRecovery' in game
+    assert 'WorkspaceActionRow(Icons.Outlined.Tune, "Advanced game setup"' in game and 'onClick = onOpenGameSetup' in game
     assert 'onOpenProfileDetail(profile.id)' in source('app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt',root)
     assert 'onOpenAdvancedMods' in source('app/src/main/java/com/sdvsync/ui/screens/MyModsScreen.kt',root)
     assert 'val id: String =' in profile

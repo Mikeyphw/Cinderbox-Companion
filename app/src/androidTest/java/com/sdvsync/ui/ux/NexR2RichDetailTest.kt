@@ -3,6 +3,7 @@ package com.sdvsync.ui.ux
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -68,9 +69,12 @@ class NexR2RichDetailTest {
         capture("overview")
         rule.onNodeWithTag("cinderbox.mod-detail.list").performScrollToNode(hasText("Main files"))
         rule.onNodeWithText("Main files").assertIsDisplayed()
+        rule.onNodeWithTag("cinderbox.mod-detail.list").performScrollToNode(hasText("Optional files"))
         rule.onNodeWithText("Optional files").assertExists()
+        rule.onNodeWithTag("cinderbox.mod-detail.list").performScrollToNode(hasText("Old files"))
         rule.onNodeWithText("Old files").assertExists()
-        rule.onNodeWithTag("cinderbox.mod-detail.files").performScrollTo().performClick()
+        rule.onNodeWithTag("cinderbox.mod-detail.list").performScrollToNode(hasTestTag("cinderbox.mod-detail.files"))
+        rule.onNodeWithTag("cinderbox.mod-detail.files").performClick()
         assertEquals(1, reviews)
         capture("files")
     }

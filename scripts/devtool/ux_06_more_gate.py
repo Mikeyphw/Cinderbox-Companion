@@ -33,17 +33,16 @@ def check(root: Path = ROOT) -> dict:
     assert 'onOpenOperationCenter = { parentNavController.navigate("operation_center") }' in main
     assert 'onOpenInstallationHealth = { parentNavController.navigate("installation_health") }' in main
     assert 'cbwork01.global.settings' in r48
-    for label in ('MAKE IT YOURS','More','Connections, preferences and support.',
-        'Steam account','Not connected · Local mode','Connect Steam','Color theme','Dark · default',
-        'Connections & permissions','Nexus Mods','Shizuku','Root access','File access',
-        'Preferences','Notifications','Automatic cloud sync','Help & app',
-        'Help & safety','Operation center','Installation health','About Cinderbox','Advanced settings'):
+    for label in ('Settings','Accounts','Steam account','Not connected · Local mode',
+        'Storage','Nexus Mods','Shizuku','Root access','File access',
+        'Preferences','App preferences','Saves & backups','Mod downloads','Support',
+        'Help & safety','Operation center','Installation health','About Cinderbox','All settings'):
         assert label in view, 'UX06_COPY_MISSING:' + label
     for tag in ('cinderbox.screen.more','cinderbox.more.steam-action','cinderbox.more.nexus',
         'cinderbox.more.root','cinderbox.more.shizuku','cinderbox.more.file-access',
         'cinderbox.more.notifications','cinderbox.more.sync','cinderbox.more.advanced'):
         assert tag in view, 'UX06_SEMANTICS_MISSING:' + tag
-    for fragment in ('viewModel.load()', 'state.hasNexusApiKey', 'state.shizukuRunning',
+    for fragment in ('viewModel.loadLocal()', 'state.hasNexusApiKey', 'state.shizukuRunning',
         'state.shizukuPermissionGranted', 'state.hasRoot', 'state.isLoggedIn'):
         assert fragment in view, 'UX06_REAL_STATE_MISSING:' + fragment
     for forbidden in ('setFileAccessMode(', 'requestShizukuPermission(', 'bindShizukuService(',

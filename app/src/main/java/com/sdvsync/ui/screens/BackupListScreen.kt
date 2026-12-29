@@ -15,16 +15,8 @@ import com.sdvsync.R
 import com.sdvsync.saves.BackupInfo
 import com.sdvsync.saves.SaveMetadata
 import com.sdvsync.ui.animation.StaggeredAnimatedItem
-import com.sdvsync.ui.components.ArrowLeftData
 import com.sdvsync.ui.components.EmptyState
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.PixelLoadingSpinner
-import com.sdvsync.ui.components.StardewButton
 import com.sdvsync.ui.components.StardewButtonVariant
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewDialog
-import com.sdvsync.ui.components.StardewOutlinedButton
-import com.sdvsync.ui.components.StardewTopAppBar
 import com.sdvsync.ui.formatBytes
 import com.sdvsync.ui.viewmodels.BackupListViewModel
 import java.io.File
@@ -49,17 +41,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
 
     Scaffold(
         topBar = {
-            StardewTopAppBar(
-                title = stringResource(R.string.backups_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
+            WorkspacePageBar(stringResource(R.string.backups_title), onBack)
         }
     ) { padding ->
         when {
@@ -69,7 +51,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
                         .fillMaxSize()
                         .padding(padding)
                 ) {
-                    PixelLoadingSpinner(modifier = Modifier.align(Alignment.Center))
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
             }
 
@@ -113,7 +95,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
                     // Current save reference card
                     state.currentMetadata?.let { meta ->
                         item {
-                            StardewCard(modifier = Modifier.fillMaxWidth()) {
+                            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
                                         stringResource(R.string.backups_current_save),
@@ -145,23 +127,28 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
     }
 
     confirmRestore?.let { backupDir ->
-        StardewDialog(
+        var stopped by remember(backupDir) { mutableStateOf(false) }
+        AlertDialog(
             onDismissRequest = { confirmRestore = null },
-            title = stringResource(R.string.backups_restore_title),
-            text = stringResource(R.string.backups_restore_message),
+            title = { Text(stringResource(R.string.backups_restore_title)) },
+            text = { Column {
+                Text(stringResource(R.string.backups_restore_message))
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(stopped, { stopped = it }); Text("The game is fully closed") }
+            } },
             confirmButton = {
-                StardewButton(
+                WorkspacePrimaryButton(
                     onClick = {
                         confirmRestore = null
-                        viewModel.restoreBackup(backupDir)
+                        viewModel.restoreBackup(backupDir, stopped)
                     },
-                    variant = StardewButtonVariant.Danger
+                    variant = StardewButtonVariant.Danger,
+                    enabled = stopped && state.saveFolderName == saveFolderName && !state.isRestoring && state.backups.any { it.backupDir == backupDir }
                 ) {
                     Text(stringResource(R.string.backups_restore))
                 }
             },
             dismissButton = {
-                StardewOutlinedButton(onClick = { confirmRestore = null }) {
+                WorkspaceSecondaryButton(onClick = { confirmRestore = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -176,7 +163,7 @@ private fun BackupCard(
     isRestoring: Boolean,
     onRestore: () -> Unit
 ) {
-    StardewCard(modifier = Modifier.fillMaxWidth()) {
+    WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 backup.timestamp,
@@ -221,7 +208,7 @@ private fun BackupCard(
 
             Spacer(Modifier.height(12.dp))
 
-            StardewButton(
+            WorkspacePrimaryButton(
                 onClick = onRestore,
                 variant = StardewButtonVariant.Danger,
                 enabled = !isRestoring,

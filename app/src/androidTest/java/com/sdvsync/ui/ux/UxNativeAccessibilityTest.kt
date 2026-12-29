@@ -122,7 +122,7 @@ class UxNativeAccessibilityTest {
     @Test fun largeTextPreservesSteamLockAndDeepBack() {
         rule.onNodeWithTag(BottomTab.SAVES.testTag).performClick()
         rule.onNodeWithTag("cinderbox.screen.saves").assertExists()
-        rule.onNodeWithText("Cloud · Locked").performClick()
+        rule.onNodeWithTag("cinderbox.saves.cloud-tab").performClick()
         // The cloud notice may not be composed until scrolled into view at 200%.
         rule.onNodeWithTag("cinderbox.screen.saves")
             .performScrollToNode(hasText("Cloud saves are optional"))

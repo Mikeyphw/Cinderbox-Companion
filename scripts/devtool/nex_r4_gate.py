@@ -36,7 +36,7 @@ def check(root:Path=ROOT)->list[str]:
          'else Button(onClick = onBrowseMods, modifier = Modifier.fillMaxWidth()\n                    .testTag("nex.r4.configure-nexus")) { Text("Configure Nexus access") }')),
       'no offline image HTTP': all(s in src for s in (
          'if (!offlineMetadataOnly && !mod.pictureUrl.isNullOrBlank())',
-         'Saved metadata · Available offline')),
+         'Saved metadata available offline')),
       'real activity and isolated fixture': all(s in android for s in (
          'createAndroidComposeRule<MainActivity>()',
          'RuleChain.outerRule(fixture).around(compose)',

@@ -14,8 +14,6 @@ import com.sdvsync.MainActivity
 import com.sdvsync.R
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.local.StoragePreflight
-import com.sdvsync.installation.InstallationCapability
-import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.mods.models.InstallResult
 import com.sdvsync.mods.models.ModDownloadProgress
 import com.sdvsync.mods.models.ModDownloadState
@@ -284,9 +282,8 @@ class ModDownloadService : Service() {
         try {
             // An old/replayed service message cannot revive a cancelled or uncertain job.
             if (!journal.isQueuedIdentity(item.id, item.source, item.modId, item.fileId)) return
-            StoragePreflight.requireWritable(fileManager.installation.requireLocation(
-                InstallationLocation.MODS, InstallationCapability.MANAGE_MODS))
             StoragePreflight.requireWritable(cacheDir)
+            fileManager.requireDownloadStorage()
             phase = "transfer"
             if (!journal.update(item.id, "DOWNLOADING", detail = "Downloading archive")) return
             ModDownloadManager._progress.value = ModDownloadProgress(

@@ -5,6 +5,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,12 +20,6 @@ import com.sdvsync.saves.FarmerStats
 import com.sdvsync.saves.RelationshipEntry
 import com.sdvsync.saves.SaveFileData
 import com.sdvsync.ui.animation.StaggeredAnimatedItem
-import com.sdvsync.ui.components.ArrowLeftData
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.PixelLoadingSpinner
-import com.sdvsync.ui.components.PixelProgressBar
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewTopAppBar
 import com.sdvsync.ui.theme.GoldAmber
 import com.sdvsync.ui.theme.SdvSyncThemeExtras
 import com.sdvsync.ui.viewmodels.SaveViewerTab
@@ -40,17 +36,7 @@ fun SaveViewerScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Save
 
     Scaffold(
         topBar = {
-            StardewTopAppBar(
-                title = state.data?.farmer?.name ?: stringResource(R.string.save_viewer_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
+            WorkspacePageBar(state.data?.farmer?.name ?: stringResource(R.string.save_viewer_title), onBack)
         }
     ) { padding ->
         when {
@@ -61,7 +47,7 @@ fun SaveViewerScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Save
                         .padding(padding),
                     contentAlignment = Alignment.Center
                 ) {
-                    PixelLoadingSpinner()
+                    CircularProgressIndicator()
                 }
             }
 
@@ -88,13 +74,24 @@ fun SaveViewerScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Save
                 ) {
                     ScrollableTabRow(
                         selectedTabIndex = state.selectedTab.ordinal,
-                        edgePadding = 16.dp
+                        edgePadding = 8.dp,
+                        divider = {},
+                        indicator = {}
                     ) {
                         SaveViewerTab.entries.forEach { tab ->
                             Tab(
                                 selected = state.selectedTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
-                                text = { Text(tabTitle(tab)) }
+                                selectedContentColor = MaterialTheme.colorScheme.primary,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                icon = { Icon(when (tab) {
+                                    SaveViewerTab.FARMER -> Icons.Outlined.Person
+                                    SaveViewerTab.RELATIONSHIPS -> Icons.Outlined.FavoriteBorder
+                                    SaveViewerTab.ANIMALS -> Icons.Outlined.Pets
+                                    SaveViewerTab.BUNDLES -> Icons.Outlined.Inventory2
+                                    SaveViewerTab.MUSEUM -> Icons.Outlined.Museum
+                                    SaveViewerTab.CRAFTING -> Icons.Outlined.Build
+                                }, tabTitle(tab)) }
                             )
                         }
                     }
@@ -130,7 +127,7 @@ private fun FarmerTab(farmer: FarmerStats) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            StardewCard(modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(farmer.name, style = MaterialTheme.typography.headlineSmall)
                     Text(
@@ -150,7 +147,7 @@ private fun FarmerTab(farmer: FarmerStats) {
         }
 
         item {
-            StardewCard(modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         stringResource(R.string.save_viewer_money),
@@ -173,7 +170,7 @@ private fun FarmerTab(farmer: FarmerStats) {
         }
 
         item {
-            StardewCard(modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         stringResource(R.string.save_viewer_skills),
@@ -210,7 +207,7 @@ private fun SkillRow(name: String, level: Int) {
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Bold
         )
-        PixelProgressBar(
+        WorkspaceProgress(
             progress = level / 10f,
             modifier = Modifier.weight(1f)
         )
@@ -230,7 +227,7 @@ private fun RelationshipsTab(relationships: List<RelationshipEntry>) {
     ) {
         itemsIndexed(relationships, key = { _, r -> r.npcName }) { index, rel ->
             StaggeredAnimatedItem(index = index) {
-                StardewCard(modifier = Modifier.fillMaxWidth()) {
+                WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -276,7 +273,7 @@ private fun AnimalsTab(animals: List<AnimalEntry>) {
     ) {
         itemsIndexed(animals, key = { i, a -> "${a.name}_$i" }) { index, animal ->
             StaggeredAnimatedItem(index = index) {
-                StardewCard(modifier = Modifier.fillMaxWidth()) {
+                WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -310,7 +307,7 @@ private fun BundlesTab(data: SaveFileData) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            StardewCard(modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         stringResource(R.string.save_viewer_bundles_title),
@@ -327,7 +324,7 @@ private fun BundlesTab(data: SaveFileData) {
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(Modifier.height(8.dp))
-                        PixelProgressBar(
+                        WorkspaceProgress(
                             progress = data.bundles.completedBundles.toFloat() / data.bundles.totalBundles
                         )
                     } else {
@@ -352,7 +349,7 @@ private fun MuseumTab(donatedItems: Int) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            StardewCard(modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSection(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         stringResource(R.string.save_viewer_museum_title),
@@ -364,7 +361,7 @@ private fun MuseumTab(donatedItems: Int) {
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Spacer(Modifier.height(8.dp))
-                    PixelProgressBar(
+                    WorkspaceProgress(
                         progress = donatedItems.toFloat() / totalMuseumItems
                     )
                 }

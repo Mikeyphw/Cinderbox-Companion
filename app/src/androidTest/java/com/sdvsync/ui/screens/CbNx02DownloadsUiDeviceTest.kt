@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import com.sdvsync.ui.viewmodels.ModManagerState
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sdvsync.mods.ModDownloadRecord
-import com.sdvsync.mods.models.ModDownloadState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,22 +30,26 @@ class CbNx02DownloadsUiDeviceTest {
     @Test fun exactFileReviewCardOpensRealReviewRoute() {
         var reviewed = 0
         var opened = ""
+        var openedFile = ""
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("REVIEW_REQUIRED"), ModDownloadState.IDLE,
-                onReview = { reviewed++ }, onOpenMod = { opened = it }, onCancel = {})
+            DownloadRecordCard(record("REVIEW_REQUIRED"),
+                onReview = { reviewed++ }, onOpenMod = {}, onCancel = {},
+                onOpenExactFile = { mod, file -> opened = mod; openedFile = file })
         } }
         rule.onNodeWithText("Synthetic Stardew Mod").assertExists()
         rule.onNodeWithText("nexus · Mod 50535 · File 178239").assertExists()
         rule.onNodeWithTag("cbnx02.downloads.review-item").performClick()
         assertEquals(1, reviewed)
-        rule.onNodeWithText("Mod details").performClick()
+        rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
+        rule.onNodeWithTag("cbfinal09.downloads.open-file").performClick()
         assertEquals("50535", opened)
+        assertEquals("178239", openedFile)
     }
 
     @Test fun backlogCardCannotApproveDifferentFile() {
         var accidentallyApproved = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("REVIEW_REQUIRED"), ModDownloadState.IDLE,
+            DownloadRecordCard(record("REVIEW_REQUIRED"),
                 onReview = { accidentallyApproved++ }, onOpenMod = {}, onCancel = {},
                 isReviewHead = false, fromNotification = true)
         } }
@@ -61,10 +64,11 @@ class CbNx02DownloadsUiDeviceTest {
         var reviewed = 0
         var opened = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("INSTALLED"), ModDownloadState.IDLE,
+            DownloadRecordCard(record("INSTALLED"),
                 onReview = { reviewed++ }, onOpenMod = { opened++ }, onCancel = {},
                 onInspectEvidence = { inspected++ })
         } }
+        rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
         rule.onNodeWithTag("cbnx05.evidence.open").performClick()
         assertEquals(1, inspected)
         assertEquals(0, reviewed)
@@ -74,11 +78,14 @@ class CbNx02DownloadsUiDeviceTest {
     @Test fun activeCardShowsBytesAndExplicitCancelAllAction() {
         var cancellations = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("DOWNLOADING", 4096, 8192), ModDownloadState.DOWNLOADING,
+            DownloadRecordCard(record("DOWNLOADING", 4096, 8192),
                 onReview = {}, onOpenMod = {}, onCancel = { cancellations++ })
         } }
         rule.onNodeWithText("4 / 8 KiB").assertExists()
+        rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
         rule.onNodeWithText("Cancel all transfers").performClick()
+        assertEquals(0, cancellations)
+        rule.onNodeWithTag("cbfinal09.cancel-all-confirm").performClick()
         assertEquals(1, cancellations)
     }
     @Test fun invalidPreviewHasVisibleErrorAndExactDiscardAction() {

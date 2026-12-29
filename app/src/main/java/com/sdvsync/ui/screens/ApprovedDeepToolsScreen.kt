@@ -64,7 +64,6 @@ private fun DeepToolsHeading(kicker: String, title: String, explanation: String,
     TextButton(onClick = onBack, modifier = Modifier.testTag("cinderbox.deep-tools.back")) {
         Text("‹ Back", color = Dark.Forest)
     }
-    Text(kicker, color = Dark.Forest, style = MaterialTheme.typography.labelSmall)
     Text(title, color = Dark.Ink,
         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
         modifier = Modifier.semantics { heading() })
@@ -82,7 +81,7 @@ private fun DeepToolsFinding(title: String, observation: String, provenance: Str
             overflow = TextOverflow.Ellipsis)
         Text(provenance, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
     }
-    HorizontalDivider(color = Dark.Line)
+
 }
 
 @Composable
@@ -108,8 +107,7 @@ fun ApprovedGameDeepContent(
             else "Review known recovery indicators. This page never retries, repairs, replaces or deletes files.",
             onBack = onBack
         )
-        Surface(color = Dark.Paper, shape = RoundedCornerShape(17.dp),
-            border = null, modifier = Modifier.fillMaxWidth()) {
+        WorkspaceSection {
             Column {
                 if (smapi) {
                     DeepToolsFinding("SMAPI discovery", observation.smapiDiscovery,

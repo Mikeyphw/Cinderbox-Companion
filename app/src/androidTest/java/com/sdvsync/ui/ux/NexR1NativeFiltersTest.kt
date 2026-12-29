@@ -14,7 +14,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sdvsync.MainActivity
-import com.sdvsync.ui.components.BottomTab
+import com.sdvsync.ui.policy.PrimaryDestination
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -77,16 +77,16 @@ class NexR1NativeFiltersTest {
     }
 
     @Test fun filterSheetRealOfflineNavigation() {
-        visible(BottomTab.MODS.testTag)
-        rule.onNodeWithTag(BottomTab.MODS.testTag).performClick()
-        visible("cinderbox.screen.mods")
+        visible(PrimaryDestination.DISCOVER.testTag)
+        rule.onNodeWithTag(PrimaryDestination.DISCOVER.testTag).performClick()
+        visible("cinderbox.screen.discover")
         screen("mods")
-        rule.onNodeWithTag("cinderbox.screen.mods")
-            .performScrollToNode(hasTestTag("cinderbox.mods.filter"))
-        rule.onNodeWithTag("cinderbox.mods.filter").performClick()
+        rule.onNodeWithTag("cinderbox.screen.discover")
+            .performScrollToNode(hasTestTag("cbwork05.explore.refine"))
+        rule.onNodeWithTag("cbwork05.explore.refine").performClick()
         visible("nex.r1.filter.sheet")
         screen("filter")
         rule.onNodeWithTag("nex.r1.filter.apply").performScrollTo().performClick()
-        visible("cinderbox.screen.mods")
+        visible("cinderbox.screen.discover")
     }
 }
