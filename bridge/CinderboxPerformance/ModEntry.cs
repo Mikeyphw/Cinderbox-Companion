@@ -8,16 +8,42 @@ public sealed class ModEntry : Mod
 {
     private AdapterStatus[] status = [];
     private bool ready;
+    private CpRuntime? cp;
+    private CpEvaluation? evaluation;
+    private CpAssetRuntime? assetCache;
+    private CpVisualRuntime? visual;
+    private string visualReason = "not initialized";
+    private string assetCacheReason = "not initialized";
+    private string evaluationReason = "not initialized";
+    private PerformanceConfig config = new();
+    private string cpReason = "not initialized";
+    private PerformanceConfig launchConfig = new();
+    private string menuSaveStatus = "";
+    private IGenericModConfigMenuApi? configMenu;
+    private CpQualificationRuntime? qualification;
 
     public override void Entry(IModHelper helper)
     {
+        config = helper.ReadConfig<PerformanceConfig>();
+        if (config.QualificationEnabled)
+        {
+            try { qualification = new CpQualificationRuntime(helper, Monitor, config, QualificationAdapters); }
+            catch (Exception ex) { Monitor.Log("CP07 capture unavailable: " + ex.GetType().Name, LogLevel.Warn); }
+        }
         helper.Events.GameLoop.GameLaunched += OnLaunched;
-        helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility; no patches are active.", OnStatus);
-        Monitor.Log("Cinderbox Performance initialized in diagnostic mode. No optimization hooks applied.", LogLevel.Info);
+        helper.ConsoleCommands.Add("cb_cp_status", "Report scoped Content Patcher timings and cache counters.", OnCpStatus);
+        helper.ConsoleCommands.Add("cb_cp_mode", "Set Content Patcher mode: off, profile, replay. Replay is experimental and requires restart to affect initial load.", OnCpMode);
+        helper.ConsoleCommands.Add("cb_cp_hot", "Enable or disable the session include cache: on|off.", OnCpHot);
+        helper.ConsoleCommands.Add("cb_cp_eval", "Configure CP03/CP04: expressions|patches on|off; restart required.", OnCpEvaluation);
+        helper.ConsoleCommands.Add("cb_cp_assets", "Enable eligible persistent patched-asset cache: on|off; restart required.", OnCpAssets);
+        helper.ConsoleCommands.Add("cb_cp_visual", "Configure CP06: texture|map on|off; restart required.", OnCpVisual);
+        helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
+        Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
 
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
     {
+        launchConfig = config.Copy();
         try
         {
             var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -38,14 +64,27 @@ public sealed class ModEntry : Mod
             }
             status = Compatibility.Inspect(versions, hints);
             ready = true;
-            Monitor.Log($"Compatibility inventory ready ({status.Length} adapters; 0 enabled). Run cb_perf_status.", LogLevel.Info);
+            CpMode selected = ParseMode(config.ContentPatcherMode);
+            bool overlap = hints.Contains("ultrasmooth") || hints.Contains("purebinarysave");
+            cp = CpRuntime.Install(Helper, Monitor, selected, overlap, config.ContentPatcherHotCache, out cpReason);
+            evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, overlap, out evaluationReason);
+            assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, overlap, out assetCacheReason);
+            visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, overlap, out visualReason);
+            Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
         {
+            cp?.Stop(); cp = null;
+            evaluation?.Stop(); evaluation = null;
+            assetCache?.Stop(); assetCache = null;
+            visual?.Stop(); visual = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
         }
+        // Registration is independent of CP admission: settings are available even if CP is absent or refused.
+        qualification?.Launched();
+        RegisterConfigMenu();
     }
 
     private void OnStatus(string command, string[] args)
@@ -64,10 +103,173 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = "diagnostic",
-            activeAdapters = 0,
+            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true ? 1 : 0,
+            contentPatcher = cp?.Report(),
+            contentPatcherReason = cpReason,
+            evaluation = evaluation?.Report(), evaluationReason,
+            assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
+    }
+    private static CpMode ParseMode(string? value) => PerformanceConfig.ParseMode(value);
+
+    private void RegisterConfigMenu()
+    {
+        if (configMenu != null) return;
+        IGenericModConfigMenuApi? api = null;
+        try
+        {
+            api = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu");
+            if (api == null) return;
+            PerformanceMenu.Register(api, ModManifest, () => config, SaveMenuConfig, MenuStatus);
+            configMenu = api;
+        }
+        catch (Exception ex)
+        {
+            // Optional integration must not disable or change the performance adapters.
+            try { api?.Unregister(ModManifest); } catch { }
+            Monitor.Log("Generic Mod Config Menu integration unavailable: " + ex.GetType().Name, LogLevel.Warn);
+        }
+    }
+
+    private void SaveMenuConfig(PerformanceConfig requested)
+    {
+        try { Helper.WriteConfig(requested); }
+        catch (Exception ex)
+        {
+            menuSaveStatus = "Could not save settings: " + ex.GetType().Name;
+            Monitor.Log(menuSaveStatus, LogLevel.Warn);
+            return;
+        }
+        if (!config.SameQualificationSettings(requested)) qualification?.MarkChanged("configuration changed during capture");
+        config = requested.Copy();
+        menuSaveStatus = "Settings saved.";
+        // Only CP01/02 has an existing, guarded live switch. Never install/unpatch other adapters here.
+        if (cp != null)
+        {
+            try
+            {
+                if (!cp.SetMode(ParseMode(config.ContentPatcherMode)))
+                {
+                    cp.SetMode(CpMode.Profile);
+                    menuSaveStatus = "Settings saved; replay refused for this session (optimizer conflict).";
+                }
+                cp.SetHotCache(config.ContentPatcherHotCache);
+            }
+            catch (Exception ex)
+            {
+                menuSaveStatus = "Settings saved; live change failed: " + ex.GetType().Name + ". Restart required.";
+                Monitor.Log(menuSaveStatus, LogLevel.Warn);
+            }
+        }
+        Monitor.Log(menuSaveStatus + " CP03–CP06 hook changes require restart.", LogLevel.Info);
+    }
+
+    private string MenuStatus()
+    {
+        bool restart = !launchConfig.SameRestartOptions(config) || launchConfig.QualificationEnabled != config.QualificationEnabled ||
+            PerformanceConfig.CacheState(launchConfig.QualificationCacheState) != PerformanceConfig.CacheState(config.QualificationCacheState) ||
+            PerformanceConfig.Route(launchConfig.QualificationRoute) != PerformanceConfig.Route(config.QualificationRoute) ||
+            (cp == null && ParseMode(config.ContentPatcherMode) != ParseMode(launchConfig.ContentPatcherMode));
+        string json = cp?.CurrentMode.ToString() ?? "inactive";
+        return $"Current session: JSON mode {json} ({cpReason}).\n" +
+            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\n" +
+            (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
+    }
+
+    private object QualificationAdapters() => new
+    {
+        scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
+        expressions = evaluation?.GroupActive("condition-predicate", "token-join") == true,
+        patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
+        assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
+        cpReason, evaluationReason, assetCacheReason, visualReason,
+        cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
+    };
+
+    private void OnCpStatus(string command, string[] args)
+    {
+        if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+    }
+
+    private void OnCpMode(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("off" or "profile" or "replay"))
+        { Monitor.Log("Usage: cb_cp_mode off|profile|replay", LogLevel.Info); return; }
+        CpMode requested = ParseMode(args[0]);
+        if (cp != null && !cp.SetMode(requested))
+        { Monitor.Log("Replay refused: potential overlapping optimizer or patched target.", LogLevel.Warn); return; }
+        if (ParseMode(config.ContentPatcherMode) != requested) qualification?.MarkChanged("JSON mode changed during capture");
+        config.ContentPatcherMode = requested.ToString();
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP mode: " + ex.GetType().Name, LogLevel.Warn); }
+        Monitor.Log("CP mode requested: " + requested + "; restart to apply before initial pack load. Cache replay requires qualified hooks and settings.", LogLevel.Info);
+    }
+
+    private void OnCpHot(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_hot on|off", LogLevel.Info); return; }
+        bool enabled = args[0].Equals("on", StringComparison.OrdinalIgnoreCase);
+        if (config.ContentPatcherHotCache != enabled) qualification?.MarkChanged("hot cache changed during capture");
+        config.ContentPatcherHotCache = enabled;
+        cp?.SetHotCache(enabled);
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP hot cache preference: " + ex.GetType().Name, LogLevel.Warn); }
+        Monitor.Log("CP include memory cache requested: " + (enabled ? "on (replay only)" : "off (disk replay only)"), LogLevel.Info);
+    }
+
+    private void OnCpEvaluation(string command, string[] args)
+    {
+        if (args.Length != 2 || args[0].ToLowerInvariant() is not ("expressions" or "patches") ||
+            args[1].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_eval expressions|patches on|off", LogLevel.Info); return; }
+        bool enabled = args[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+        qualification?.MarkChanged("evaluation console preference changed during capture");
+        if (args[0].Equals("expressions", StringComparison.OrdinalIgnoreCase)) config.ContentPatcherExpressions = enabled;
+        else config.ContentPatcherPatchEvaluation = enabled;
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP evaluation preference: " + ex.GetType().Name, LogLevel.Warn); }
+        // On/off applies on next launch, never patch a running context update.
+        Monitor.Log("CP evaluation preference saved; restart Cinderbox to apply.", LogLevel.Info);
+    }
+
+    private void OnCpAssets(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_assets on|off", LogLevel.Info); return; }
+        qualification?.MarkChanged("asset console preference changed during capture");
+        config.ContentPatcherAssetCache = args[0].Equals("on", StringComparison.OrdinalIgnoreCase);
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist asset cache preference: " + ex.GetType().Name, LogLevel.Warn); return; }
+        Monitor.Log("Asset cache preference saved; restart Cinderbox to apply.", LogLevel.Info);
+    }
+
+    private void OnCpVisual(string command, string[] args)
+    {
+        if (args.Length != 2 || args[0].ToLowerInvariant() is not ("texture" or "map") ||
+            args[1].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_visual texture|map on|off", LogLevel.Info); return; }
+        bool enabled = args[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+        qualification?.MarkChanged("visual console preference changed during capture");
+        if (args[0].Equals("texture", StringComparison.OrdinalIgnoreCase)) config.ContentPatcherTexturePatches = enabled;
+        else config.ContentPatcherMapPatches = enabled;
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist visual preference: " + ex.GetType().Name, LogLevel.Warn); return; }
+        Monitor.Log("CP visual preference saved; restart Cinderbox to apply.", LogLevel.Info);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            try { configMenu?.Unregister(ModManifest); } catch { }
+            configMenu = null;
+            qualification?.Stop(); qualification = null;
+            cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop();
+        }
     }
 }

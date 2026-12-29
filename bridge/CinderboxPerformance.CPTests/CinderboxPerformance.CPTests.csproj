@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../CinderboxPerformance/CpTokenCache.cs" Link="CpTokenCache.cs" />
+    <Compile Include="../CinderboxPerformance/CpHotCache.cs" Link="CpHotCache.cs" />
+    <Compile Include="../CinderboxPerformance/CpEvaluationOps.cs" Link="CpEvaluationOps.cs" />
+    <Compile Include="../CinderboxPerformance/CpEvaluationTransforms.cs" Link="CpEvaluationTransforms.cs" />
+    <Compile Include="../CinderboxPerformance/CpAssetPlan.cs" Link="CpAssetPlan.cs" />
+    <Compile Include="../CinderboxPerformance/CpVisualOps.cs" Link="CpVisualOps.cs" />
+    <Compile Include="../CinderboxPerformance/PerformanceConfig.cs" Link="PerformanceConfig.cs" />
+    <Compile Include="../CinderboxPerformance/PerformanceMenu.cs" Link="PerformanceMenu.cs" />
+    <Compile Include="../CinderboxPerformance/QualificationMetrics.cs" Link="QualificationMetrics.cs" />
+    <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
+  </ItemGroup>
+</Project>

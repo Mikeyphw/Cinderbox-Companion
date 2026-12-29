@@ -5,15 +5,21 @@ on:
     paths:
       - 'bridge/CinderboxPerformance/**'
       - 'bridge/CinderboxPerformance.Tests/**'
+      - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
-      - 'scripts/devtool/test_cbperf01.py'
+      - 'scripts/devtool/test_cbperf*.py'
+      - 'scripts/qualification/**'
+      - 'docs/roadmap/CP07-pack-inventory.json'
       - '.github/workflows/cb-perf01.yml'
   pull_request:
     paths:
       - 'bridge/CinderboxPerformance/**'
       - 'bridge/CinderboxPerformance.Tests/**'
+      - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
-      - 'scripts/devtool/test_cbperf01.py'
+      - 'scripts/devtool/test_cbperf*.py'
+      - 'scripts/qualification/**'
+      - 'docs/roadmap/CP07-pack-inventory.json'
       - '.github/workflows/cb-perf01.yml'
   workflow_dispatch:
     inputs:
@@ -36,7 +42,7 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Source and compatibility contracts
         run: |
-          python3 -m unittest discover -s scripts/devtool -p test_cbperf01.py -v
+          python3 -m unittest discover -s scripts/devtool -p 'test_cbperf*.py' -v
           dotnet run --project bridge/CinderboxPerformance.Tests -c Release
       - name: Build against pinned Android SMAPI release
         env:

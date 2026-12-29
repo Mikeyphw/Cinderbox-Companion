@@ -1,0 +1,168 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using CinderboxPerformance;
+using HarmonyLib;
+
+internal static class EvaluationTests
+{
+    private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+
+    internal static void Run()
+    {
+        // Live condition state, case sensitivity, short circuit, changing providers.
+        var c = new ConditionFixture();
+        c.CurrentValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "spring" };
+        int read = 0;
+        IEnumerable<string> Values()
+        {
+            read++;
+            yield return "missing";
+            read++;
+            c.CurrentValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "summer" };
+            yield return "SUMMER";
+            throw new Exception("must short circuit");
+        }
+        Check(CpEvaluationOps.AnyCondition<ConditionFixture, IReadOnlySet<string>>(Values(), c) && read == 2, "live condition set and short circuit");
+        Check(!CpEvaluationOps.AnyCondition<ConditionFixture, IReadOnlySet<string>>(["winter"], c), "condition false");
+        Check(!CpEvaluationOps.AnyCondition<ConditionFixture, IReadOnlySet<string>>([], c), "empty condition values");
+
+        string[] strings = ["", "a", null!, "é", "a"];
+        Check(CpEvaluationOps.JoinValues(strings) == string.Join(", ", strings.ToArray()), "array join parity");
+        int passes = 0;
+        IEnumerable<string> Lazy()
+        { passes++; foreach (string s in strings) yield return s; }
+        Check(CpEvaluationOps.JoinValues(Lazy()) == string.Join(", ", strings) && passes == 1, "lazy provider enumerated exactly once");
+        Check(CpEvaluationOps.JoinValues([]) == "", "empty join");
+
+        object[] snapshot = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
+        foreach (object candidate in snapshot.Append(new object()))
+            Check(CpEvaluationOps.PendingContains(snapshot, candidate) == snapshot.Contains(candidate), "pending lookup parity");
+        object[] second = [new object(), .. snapshot.Skip(1)];
+        Check(!CpEvaluationOps.PendingContains(second, snapshot[0]), "new snapshot cannot reuse old index");
+        Check(CpEvaluationOps.PendingContains(snapshot, snapshot[0]), "nested snapshot independence");
+        Check(!CpEvaluationOps.PendingContains(Array.Empty<object>(), snapshot[0]), "empty snapshot");
+
+        int predicates = 0;
+        object[] patches = [new object(), "first", 2, "second", "skip"];
+        var filtered = CpEvaluationOps.FilterLoaders<object, string>(patches, patch => { predicates++; return !Equals(patch, "skip"); });
+        Check(predicates == 0, "filter remains lazy");
+        Check(filtered.SequenceEqual(new[] { "first", "second" }) && predicates == patches.Length, "filter order and predicate runs on nonloaders");
+
+        // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
+        // This qualifies IL matching without relying on desktop detours or game DLLs.
+        var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
+        var list = FixtureInstructions.Read(condition);
+        Check(CpEvaluationTransforms.Condition(list, typeof(ConditionFixture)), "condition compiler shape");
+        Check(list.Any(i => i.operand is MethodInfo m && m.Name == nameof(CpEvaluationOps.AnyCondition)), "condition call rewritten");
+        Check(!CpEvaluationTransforms.Condition(list, typeof(ConditionFixture)), "condition rewrite idempotent refusal");
+
+        var join = typeof(EvaluationTests).GetMethod(nameof(JoinFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var joinList = FixtureInstructions.Read(join);
+        var generator = new DynamicMethod("local_probe", typeof(void), Type.EmptyTypes).GetILGenerator();
+        Check(CpEvaluationTransforms.TokenJoin(joinList, generator, join), "token join compiler shape");
+        Check(!CpEvaluationTransforms.TokenJoin(joinList, generator, join), "token join idempotent refusal");
+
+        var manager = typeof(ManagerFixture).GetMethod(nameof(ManagerFixture.UpdateContext))!;
+        var pending = FixtureInstructions.Read(manager);
+        if (!CpEvaluationTransforms.Pending(pending, typeof(object), manager))
+        {
+            Console.WriteLine("Pending fixture locals: " + string.Join(", ", manager.GetMethodBody()!.LocalVariables.Select(v => v.LocalIndex + ":" + v.LocalType)));
+            for (int i = 0; i < pending.Count; i++)
+                Console.WriteLine(i + " " + pending[i].opcode.Name + " " + pending[i].operand + " labels=" + pending[i].labels.Count);
+            throw new Exception("pending snapshot compiler shape");
+        }
+        Check(!CpEvaluationTransforms.Pending(pending, typeof(object), manager), "pending idempotent refusal");
+
+        var loaders = typeof(EvaluationTests).GetMethod(nameof(LoaderFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var loaderList = FixtureInstructions.Read(loaders);
+        Check(CpEvaluationTransforms.Loaders(loaderList, typeof(object), typeof(string)), "fused loader compiler shape");
+        Check(!CpEvaluationTransforms.Loaders(loaderList, typeof(object), typeof(string)), "fused loader idempotent refusal");
+        var foreign = new List<CodeInstruction> { new(OpCodes.Nop) };
+        Check(!CpEvaluationTransforms.Condition(foreign, typeof(ConditionFixture)) && foreign[0].opcode == OpCodes.Nop, "mismatch leaves original untouched");
+        // Execute the transformed compiler IL on desktop CLR (no Harmony detours).
+        // For these straight-line fixtures the original local slots are recreated
+        // before a transform declares any additional locals.
+        var condRun = (Func<ConditionFixture, IEnumerable<string>, bool>)EmitFixture(condition,
+            typeof(Func<ConditionFixture, IEnumerable<string>, bool>),
+            (il, gen) => CpEvaluationTransforms.Condition(il, typeof(ConditionFixture)));
+        Check(condRun(c, ["SUMMER"]) && !condRun(c, ["winter"]), "executed rewritten condition");
+        var joinRun = (JoinDelegate)EmitFixture(join, typeof(JoinDelegate),
+            (il, gen) => CpEvaluationTransforms.TokenJoin(il, gen, join));
+        Check(joinRun(strings, out string joined) && joined == string.Join(", ", strings), "executed rewritten join");
+        var loaderRun = (Func<IEnumerable<object>, Func<object, bool>, IEnumerable<string>>)EmitFixture(loaders,
+            typeof(Func<IEnumerable<object>, Func<object, bool>, IEnumerable<string>>),
+            (il, gen) => CpEvaluationTransforms.Loaders(il, typeof(object), typeof(string)));
+        Check(loaderRun(patches, x => !Equals(x, "skip")).SequenceEqual(new[] { "first", "second" }), "executed rewritten loader filter");
+        // Pending fixture has a foreach exception region. Execute the exact
+        // substituted method operand with the same two stack inputs.
+        MethodInfo pendingCall = pending.Select(i => i.operand).OfType<MethodInfo>()
+            .Single(m => m.Name == nameof(CpEvaluationOps.PendingContains));
+        var pendingMethod = new DynamicMethod("pending_call", typeof(bool), [typeof(IEnumerable<object>), typeof(object)], typeof(EvaluationTests).Module, true);
+        var pendingGen = pendingMethod.GetILGenerator();
+        pendingGen.Emit(OpCodes.Ldarg_0); pendingGen.Emit(OpCodes.Ldarg_1);
+        pendingGen.Emit(OpCodes.Call, pendingCall); pendingGen.Emit(OpCodes.Ret);
+        var pendingRun = (Func<IEnumerable<object>, object, bool>)pendingMethod.CreateDelegate(typeof(Func<IEnumerable<object>, object, bool>));
+        Check(pendingRun(snapshot, snapshot[0]) && !pendingRun(snapshot, new object()), "executed substituted pending call");
+        Console.WriteLine("CP03–CP04 expression and patch evaluation contracts passed.");
+    }
+
+    private delegate bool JoinDelegate(IEnumerable<string> source, out string text);
+
+    private static Delegate EmitFixture(MethodInfo original, Type delegateType, Func<List<CodeInstruction>, ILGenerator, bool> transform)
+    {
+        Type[] args = original.GetParameters().Select(p => p.ParameterType).ToArray();
+        if (!original.IsStatic) args = [original.DeclaringType!, .. args];
+        var method = new DynamicMethod("fixture_" + original.Name, original.ReturnType, args, typeof(EvaluationTests).Module, true);
+        ILGenerator gen = method.GetILGenerator();
+        var locals = original.GetMethodBody()!.LocalVariables.Select(v => gen.DeclareLocal(v.LocalType, v.IsPinned)).ToArray();
+        var instructions = FixtureInstructions.Read(original);
+        Check(transform(instructions, gen), "runtime fixture rewrite");
+        foreach (var ins in instructions)
+        {
+            Check(ins.labels.Count == 0 && ins.blocks.Count == 0, "straight-line fixture expected");
+            if (ins.operand == null) gen.Emit(ins.opcode);
+            else if (ins.operand is MethodInfo mi) gen.Emit(ins.opcode, mi);
+            else if (ins.operand is ConstructorInfo ci) gen.Emit(ins.opcode, ci);
+            else if (ins.operand is FieldInfo fi) gen.Emit(ins.opcode, fi);
+            else if (ins.operand is string str) gen.Emit(ins.opcode, str);
+            else if (ins.operand is LocalBuilder local) gen.Emit(ins.opcode, local);
+            else if (ins.opcode == OpCodes.Ldloc || ins.opcode == OpCodes.Ldloc_S || ins.opcode == OpCodes.Stloc || ins.opcode == OpCodes.Stloc_S)
+                gen.Emit(ins.opcode, locals[Convert.ToInt32(ins.operand)]);
+            else if (ins.operand is byte b) gen.Emit(ins.opcode, b);
+            else if (ins.operand is sbyte sb) gen.Emit(ins.opcode, sb);
+            else if (ins.operand is int number) gen.Emit(ins.opcode, number);
+            else throw new InvalidOperationException("unsupported fixture opcode " + ins.opcode);
+        }
+        return method.CreateDelegate(delegateType);
+    }
+
+    private static bool JoinFixture(IEnumerable<string> source, out string text)
+    {
+        string[] values = source.ToArray();
+        text = string.Join(", ", values);
+        return true;
+    }
+
+    private static IEnumerable<string> LoaderFixture(IEnumerable<object> source, Func<object, bool> predicate)
+        => source.Where(predicate).OfType<string>();
+
+    private sealed class ConditionFixture
+    {
+        public IReadOnlySet<string> CurrentValues { get; set; } = new HashSet<string>();
+        public bool UpdateContext(IEnumerable<string> values) => values.Any(value => CurrentValues.Contains(value));
+    }
+
+    private sealed class ManagerFixture
+    {
+        private readonly HashSet<object> PendingPatches = [];
+        public int UpdateContext(IEnumerable<object> queue)
+        {
+            object[] wasPending = Enumerable.ToArray(PendingPatches);
+            PendingPatches.Clear();
+            int count = 0;
+            foreach (object patch in queue)
+                if (Enumerable.Contains(wasPending, patch)) count++;
+            return count;
+        }
+    }
+}
