@@ -1,6 +1,7 @@
 using HarmonyLib;
 using StardewModdingAPI;
 using System.Reflection;
+using System.Diagnostics;
 
 namespace CinderboxPerformance;
 
@@ -19,7 +20,10 @@ internal sealed class CpIncludeRuntime
     private readonly PropertyInfo[] properties;
     private readonly MethodBase[] lexicalGuards, validationGuards;
     private readonly MethodInfo load, split, validate;
-    private bool lexicalInstalled, validationInstalled;
+    private bool lexicalInstalled, validationInstalled, structureInstalled;
+    private CpIncludeStructure? structure;
+    private MethodInfo? parseBits;
+    private string structureReason = "disabled";
     private string lexicalReason = "not installed", validationReason = "not installed";
     private long scopes, refusedScopes, failures;
 
@@ -36,7 +40,7 @@ internal sealed class CpIncludeRuntime
         if (properties.Length != 5 || properties.Any(p => p.GetMethod == null || p.GetIndexParameters().Length != 0))
             throw new InvalidOperationException("ContentConfig property shape changed");
     }
-    internal static CpIncludeRuntime? Install(IModHelper helper, IMonitor monitor, bool enabled, out string reason)
+    internal static CpIncludeRuntime? Install(IModHelper helper, IMonitor monitor, bool enabled, bool structural, out string reason)
     {
         reason = "disabled";
         if (!enabled) return null;
@@ -78,7 +82,8 @@ internal sealed class CpIncludeRuntime
             adapter = new(include, model, load, split, validate, guards);
             active = adapter;
             adapter.InstallTargets();
-            reason = adapter.lexicalReason + "; " + adapter.validationReason;
+            if (structural) adapter.InstallStructure(lexer, Need);
+            reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
         }
         catch (Exception ex)
@@ -113,6 +118,69 @@ internal sealed class CpIncludeRuntime
         }
         catch (Exception ex)
         { Unpatch(validate); validationReason = "validation refused: " + ex.GetType().Name; }
+    }
+
+    private void InstallStructure(Type lexer, Func<string, Type> need)
+    {
+        if (!lexicalInstalled) { structureReason = "requires qualified CP10 lexical scope"; return; }
+        try
+        {
+            var iface = need("Lexing.LexTokens.ILexToken");
+            var method = lexer.GetMethod("ParseBits", [typeof(string), typeof(bool), typeof(bool)]);
+            if (method == null || method.IsStatic || method.IsGenericMethod ||
+                method.ReturnType != typeof(IEnumerable<>).MakeGenericType(iface) || lexicalGuards.Any(Foreign))
+                throw new InvalidOperationException("unqualified ParseBits");
+            structure = new(iface, need("Lexing.LexTokens.LexTokenLiteral"),
+                need("Lexing.LexTokens.LexTokenToken"), need("Lexing.LexTokens.LexTokenInput"));
+            object instance = lexer.GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)?.GetValue(null)
+                ?? throw new InvalidOperationException("lexer instance");
+            // Real original-lexer probes, no game context or content-pack state.
+            foreach (var (raw, implied, trim) in new[] {
+                ("Data/Test", false, false), ("  spaced  ", false, true), ("  ", false, true),
+                ("Season", true, false), ("  HasMod  ", true, true), ("", false, false),
+                ("{{Season}}", false, false), ("prefix {{Random: a, {{Season}}}} suffix", false, true),
+                ("HasMod: Example.Mod", true, false), ("{{Random|key=value}}", false, false),
+                ("{{Random:}}", false, false), ("x:y|z", false, false)
+            })
+            {
+                object original = method.Invoke(instance, [raw, implied, trim])!;
+                if (!structure.CheckOriginal(raw, implied, trim, original))
+                    throw new InvalidOperationException("lexical probe mismatch");
+            }
+            parseBits = method;
+            harmony.Patch(method, prefix: Hook(nameof(StructurePrefix)), postfix: Hook(nameof(StructurePostfix)));
+            structureInstalled = true; structureReason = "installed; actual lexer probes passed";
+        }
+        catch (Exception ex)
+        {
+            if (parseBits != null) Unpatch(parseBits);
+            structure?.Stop(); structure = null;
+            structureReason = "refused: " + ex.GetType().Name;
+        }
+    }
+
+    // The target is NON-generic; Harmony supplies the interface result as object.
+    private static bool StructurePrefix(string? __0, bool __1, bool __2, ref object __result, out long __state)
+    {
+        __state = 0;
+        var r = active;
+        if (r == null || !includeScope || !r.structureInstalled || r.structure == null || __0 == null) return true;
+        if (r.structure.TryReplay(__0, __1, __2, out var result))
+        {
+            __result = result!;
+            return false;
+        }
+        __state = Stopwatch.GetTimestamp();
+        return true;
+    }
+    private static void StructurePostfix(string? __0, bool __1, bool __2, object __result, long __state)
+    {
+        var r = active;
+        if (__state != 0 && r?.structureInstalled == true && __0 != null && __result != null)
+        {
+            r.structure?.ObserveOriginal(__state);
+            r.structure?.Capture(__0, __1, __2, __result);
+        }
     }
 
     private static void LoadPrefix(object? __5, out bool? __state)
@@ -162,11 +230,13 @@ internal sealed class CpIncludeRuntime
     }
 
     internal bool IsActive => lexicalInstalled && validationInstalled && !lexicalGuards.Any(Foreign) && !validationGuards.Any(Foreign);
+    internal bool StructureActive => structureInstalled && lexicalInstalled && !lexicalGuards.Any(Foreign);
     internal bool AnyActive => (lexicalInstalled && !lexicalGuards.Any(Foreign)) || (validationInstalled && !validationGuards.Any(Foreign));
     internal object Report(bool inspectOwnership = true) => new
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, counters = ops.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(),
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -175,9 +245,11 @@ internal sealed class CpIncludeRuntime
     { try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { } }
     internal void Stop()
     {
-        lexicalInstalled = validationInstalled = false;
+        lexicalInstalled = validationInstalled = structureInstalled = false;
         if (active == this) active = null;
         ops.Stop();
+        structure?.Stop();
+        if (parseBits != null) Unpatch(parseBits);
         Unpatch(load); Unpatch(split); Unpatch(validate);
     }
 }

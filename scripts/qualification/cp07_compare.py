@@ -17,6 +17,7 @@ SCENARIOS = {
     "cp06": ("Off", False, False, False, True, True),
     "combined": ("Replay", True, True, True, True, True),
     "cp10": ("Off", False, False, False, False, False),
+    "cp11": ("Off", False, False, False, False, False),
 }
 FIELDS = ("mode", "expressions", "patchEvaluation", "assetCache", "texture", "map")
 METRICS = {
@@ -65,13 +66,17 @@ def admit(report):
         actual = report.get(key) or {}
         if tuple(actual.get(f) for f in FIELDS) != expected:
             return "adapter admission mismatch: " + key
-        cp10 = report["scenario"] == "cp10"
+        cp10 = report["scenario"] in ("cp10", "cp11")
         if actual.get("includeOptimization", False) is not cp10 or actual.get("includeAnyActive", False) is not cp10:
             return "CP10 adapter admission mismatch: " + key
+        if actual.get("includeStructure", False) is not (report["scenario"] == "cp11"):
+            return "CP11 adapter admission mismatch: " + key
         if actual.get("scenario") != report["scenario"]:
             return "scenario changed"
-    if requested.get("ContentPatcherIncludeOptimization", False) is not (report["scenario"] == "cp10"):
+    if requested.get("ContentPatcherIncludeOptimization", False) is not (report["scenario"] in ("cp10", "cp11")):
         return "CP10 requested state mismatch"
+    if requested.get("ContentPatcherIncludeStructure", False) is not (report["scenario"] == "cp11"):
+        return "CP11 requested state mismatch"
     if report["scenario"] in ("cp01-02", "combined") and requested.get("ContentPatcherHotCache") is not True:
         return "hot cache must be enabled"
     if report["scenario"] == "cp01-02-disk" and requested.get("ContentPatcherHotCache") is not False:
@@ -135,22 +140,23 @@ def compare(reports, min_repeats=3):
         scope = {"workload": workload, "mod_identity": mods, "target_packs": json.loads(packs),
                  "platform": json.loads(platform), "cache_state": condition, "route": route, "warps": warps,
                  "memory_measurement": memory_measurement, "native_performance": json.loads(native)}
-        baseline = scenarios.get("baseline", [])
         for name in SCENARIOS:
             if name == "baseline":
                 continue
+            baseline_name = "cp10" if name == "cp11" else "baseline"
+            baseline = scenarios.get(baseline_name, [])
             rows = scenarios.get(name, [])
             if len(baseline) < min_repeats or len(rows) < min_repeats:
-                pending.append({**scope, "scenario": name, "baseline_runs": len(baseline), "candidate_runs": len(rows),
+                pending.append({**scope, "scenario": name, "baseline_scenario": baseline_name, "baseline_runs": len(baseline), "candidate_runs": len(rows),
                                 "reason": "insufficient independent runs"})
                 continue
             if not comparable_durations(baseline + rows):
-                pending.append({**scope, "scenario": name, "reason": "play durations differ by more than 10%"})
+                pending.append({**scope, "scenario": name, "baseline_scenario": baseline_name, "reason": "play durations differ by more than 10%"})
                 continue
             trace_rows = baseline + rows
             hashes = {r.get("assets", {}).get("nameSetSha256") for r in trace_rows}
             trace_matches = len(hashes) == 1 and None not in hashes and all(not r.get("assets", {}).get("truncated", True) for r in trace_rows)
-            comparisons.append({**scope, "scenario": name, "baseline_runs": len(baseline),
+            comparisons.append({**scope, "scenario": name, "baseline_scenario": baseline_name, "baseline_runs": len(baseline),
                                 "candidate_runs": len(rows), "metrics": metric_summary(baseline, rows),
                                 "asset_name_sets_match": trace_matches,
                                 "correctness": "manual/native asset equivalence still required"})

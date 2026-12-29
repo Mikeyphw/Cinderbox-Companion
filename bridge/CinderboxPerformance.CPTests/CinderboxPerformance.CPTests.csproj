@@ -14,6 +14,7 @@
     <Compile Include="../CinderboxPerformance/CpVisualOps.cs" Link="CpVisualOps.cs" />
     <Compile Include="../CinderboxPerformance/PerformanceConfig.cs" Link="PerformanceConfig.cs" />
     <Compile Include="../CinderboxPerformance/PerformanceMenu.cs" Link="PerformanceMenu.cs" />
+    <Compile Include="../CinderboxPerformance/CpIncludeStructure.cs" Link="CpIncludeStructure.cs" />
     <Compile Include="../CinderboxPerformance/CpIncludeOps.cs" Link="CpIncludeOps.cs" />
     <Compile Include="../CinderboxPerformance/CpProfileMetrics.cs" Link="CpProfileMetrics.cs" />
     <Compile Include="../CinderboxPerformance/CpJsonAdmission.cs" Link="CpJsonAdmission.cs" />

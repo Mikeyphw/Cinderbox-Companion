@@ -13,6 +13,7 @@ public sealed class PerformanceConfig
     public bool ContentPatcherMapPatches { get; set; }
 
     public bool ContentPatcherIncludeOptimization { get; set; }
+    public bool ContentPatcherIncludeStructure { get; set; }
 
     public bool DetailedProfilingEnabled { get; set; }
 
@@ -30,6 +31,8 @@ public sealed class PerformanceConfig
         var mode = ParseMode(ContentPatcherMode);
         bool e = ContentPatcherExpressions, p = ContentPatcherPatchEvaluation, a = ContentPatcherAssetCache;
         bool t = ContentPatcherTexturePatches, m = ContentPatcherMapPatches;
+        if (ContentPatcherIncludeStructure)
+            return ContentPatcherIncludeOptimization && mode == CpMode.Off && !e && !p && !a && !t && !m ? "cp11" : "custom";
         if (ContentPatcherIncludeOptimization)
             return mode == CpMode.Off && !e && !p && !a && !t && !m ? "cp10" : "custom";
         if (!e && !p && !a && !t && !m)
@@ -58,6 +61,7 @@ public sealed class PerformanceConfig
     internal bool SameRestartOptions(PerformanceConfig other) =>
         DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
         ContentPatcherIncludeOptimization == other.ContentPatcherIncludeOptimization &&
+        ContentPatcherIncludeStructure == other.ContentPatcherIncludeStructure &&
         ContentPatcherExpressions == other.ContentPatcherExpressions &&
         ContentPatcherPatchEvaluation == other.ContentPatcherPatchEvaluation &&
         ContentPatcherAssetCache == other.ContentPatcherAssetCache &&

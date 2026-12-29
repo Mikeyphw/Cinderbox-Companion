@@ -44,6 +44,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_assets", "Enable eligible persistent patched-asset cache: on|off; restart required.", OnCpAssets);
         helper.ConsoleCommands.Add("cb_cp_visual", "Configure CP06: texture|map on|off; restart required.", OnCpVisual);
         helper.ConsoleCommands.Add("cb_cp_include", "Configure recursive include optimization: on|off; restart required.", OnCpInclude);
+        helper.ConsoleCommands.Add("cb_cp_structure", "Configure CP11 lexical structure reuse: on|off; restart required.", OnCpStructure);
         helper.ConsoleCommands.Add("cb_cp_profile", "Write CP09 detailed profile snapshot.", OnDetailedProfile);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
@@ -84,7 +85,7 @@ public sealed class ModEntry : Mod
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
-            includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, out includeReason);
+            includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, out includeReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -187,7 +188,7 @@ public sealed class ModEntry : Mod
                 Monitor.Log(menuSaveStatus, LogLevel.Warn);
             }
         }
-        Monitor.Log(menuSaveStatus + " CP03–CP10 hook changes require restart.", LogLevel.Info);
+        Monitor.Log(menuSaveStatus + " CP03–CP11 hook changes require restart.", LogLevel.Info);
     }
 
     private string MenuStatus()
@@ -198,7 +199,7 @@ public sealed class ModEntry : Mod
             (cp == null && ParseMode(config.ContentPatcherMode) != ParseMode(launchConfig.ContentPatcherMode));
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
-            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10: {includeReason}.\n" +
+            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10–11: {includeReason}.\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
@@ -220,6 +221,7 @@ public sealed class ModEntry : Mod
         expressions = evaluation?.GroupActive("condition-predicate", "token-join") == true,
         patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
         includeOptimization = includes?.IsActive == true, includeAnyActive = includes?.AnyActive == true,
+        includeStructure = includes?.StructureActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
         optimizerHints, nativePerformance, detailedReason, includeReason, includeMetrics = includes?.Report(),
@@ -230,6 +232,18 @@ public sealed class ModEntry : Mod
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
         Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+    }
+
+    private void OnCpStructure(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_structure on|off", LogLevel.Info); return; }
+        var next = config.Copy();
+        next.ContentPatcherIncludeStructure = args[0].Equals("on", StringComparison.OrdinalIgnoreCase);
+        if (!next.SameQualificationSettings(config)) qualification?.MarkChanged("CP11 preference changed during capture");
+        try { Helper.WriteConfig(next); config = next; }
+        catch (Exception ex) { Monitor.Log("Could not persist CP11 preference: " + ex.GetType().Name, LogLevel.Warn); return; }
+        Monitor.Log("CP11 preference saved; enable CP10 and restart Cinderbox to apply.", LogLevel.Info);
     }
 
     private void OnCpInclude(string command, string[] args)

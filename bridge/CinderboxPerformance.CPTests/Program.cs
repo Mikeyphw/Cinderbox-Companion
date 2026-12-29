@@ -101,6 +101,7 @@ try
     Cp08Cp09Tests.Run();
     Cp10Tests.Run();
     Cp10HotfixTests.Run(dir);
+    Cp11Tests.Run();
     QualificationTests.Run(dir);
     PackReplayQualification.Run(dir);
 }
