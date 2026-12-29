@@ -354,7 +354,7 @@ fun ModManagerScreen(
                                     }
                                     DropdownMenu(expanded = groupMenuExpanded,
                                         onDismissRequest = { groupMenuExpanded = false }) {
-                                        ModGroupMode.entries.forEach { mode ->
+                                        ModGroupMode.entries.filterNot { it == ModGroupMode.BY_AUTHOR }.forEach { mode ->
                                             DropdownMenuItem(text = { Text(mode.label) },
                                                 onClick = {
                                                     viewModel.setGroupMode(mode)
@@ -436,6 +436,8 @@ fun ModManagerScreen(
                                 }
                             }
                         }
+
+                        item { LocalModSortControls(state, viewModel) }
 
                         // Update checking indicator
                         if (state.isCheckingUpdates) {
@@ -547,11 +549,8 @@ fun ModManagerScreen(
 
                         itemsIndexed(state.displayedMods, key = { _, mod -> mod.folderName }) { index, mod ->
                             StaggeredAnimatedItem(index = index) {
-                                if (state.groupMode == ModGroupMode.BY_AUTHOR &&
-                                    (index == 0 || state.displayedMods[index - 1].manifest.author
-                                        != mod.manifest.author)) {
-                                    Text(mod.manifest.author.ifBlank { "Unknown author" },
-                                        style = MaterialTheme.typography.titleSmall)
+                                state.sectionStarts[mod.folderName]?.let { title ->
+                                    Text(title, style = MaterialTheme.typography.titleSmall)
                                 }
                                 val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
                                 val key = localModRowKey(mod)

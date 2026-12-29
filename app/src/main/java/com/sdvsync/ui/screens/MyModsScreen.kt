@@ -71,7 +71,7 @@ import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModUpdateInsight
 import com.sdvsync.ui.viewmodels.ModFilter
-import com.sdvsync.ui.viewmodels.ModSortOrder
+import com.sdvsync.mods.ModSortOrder
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import org.koin.androidx.compose.koinViewModel
 
@@ -126,7 +126,6 @@ fun ApprovedModsScreen(
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
     var showOrganization by rememberSaveable { mutableStateOf(false) }
     var organizationSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var groupMenuExpanded by remember { mutableStateOf(false) }
     var actionMenu by remember { mutableStateOf(false) }
     var filtersOpen by remember { mutableStateOf(false) }
     var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -171,12 +170,6 @@ fun ApprovedModsScreen(
     val localScroll = rememberLazyListState()
     val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.localModAction != null
     val installedMods = state.displayedMods
-    val groupStart = remember(installedMods, state.groupMode) {
-        if (state.groupMode == ModGroupMode.BY_AUTHOR)
-            installedMods.groupBy { ModSelectionPolicy.section(it, state.groupMode) }
-                .values.mapNotNull { it.firstOrNull()?.folderName }.toSet()
-        else emptySet()
-    }
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
@@ -217,7 +210,7 @@ fun ApprovedModsScreen(
                         TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
                             enabled = !state.isLoading && !profileBusy, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Search installed mods") },
                             modifier = Modifier.weight(1f).testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
-                        IconButton(onClick = { filtersOpen = true }, enabled = !profileBusy) { Icon(Icons.Outlined.FilterList, "Search, filters and sort", tint = if (state.filter != ModFilter.ALL || state.updatableOnly || state.groupMode != ModGroupMode.ALL) Dark.Forest else Dark.Ink) }
+                        IconButton(onClick = { filtersOpen = true }, enabled = !profileBusy) { Icon(Icons.Outlined.FilterList, "Search, filters and sort", tint = if (state.filter != ModFilter.ALL || state.updatableOnly || state.groupMode != ModGroupMode.ALL || state.sortOrder != ModSortOrder.NAME || state.sortReversed || state.groupBySort) Dark.Forest else Dark.Ink) }
                         Box {
                             IconButton(onClick = { actionMenu = true }) { Icon(Icons.Outlined.MoreVert, "Mod actions") }
                             DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
@@ -328,9 +321,9 @@ fun ApprovedModsScreen(
                         items(installedMods, key = { it.folderName }) { mod ->
                             val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
                             val duplicate = id in duplicateIds
-                            val groupTitle = ModSelectionPolicy.section(mod, state.groupMode)
-                            if (state.groupMode == ModGroupMode.BY_AUTHOR && mod.folderName in groupStart)
+                            state.sectionStarts[mod.folderName]?.let { groupTitle ->
                                 Text(groupTitle, color = Dark.Muted, style = MaterialTheme.typography.titleSmall)
+                            }
                             val key = localModRowKey(mod)
                             LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
                                 updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
@@ -403,8 +396,9 @@ fun ApprovedModsScreen(
     }
     }
     if (filtersOpen) AlertDialog(onDismissRequest = { filtersOpen = false },
-        title = { Text("Search & filters") },
+        title = { Text("Filter & sort") },
         text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+            LocalModSortControls(state, viewModel)
             Text("Search in", style = MaterialTheme.typography.titleSmall)
             LocalSearchField.entries.forEach { field ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -424,14 +418,8 @@ fun ApprovedModsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(state.updatableOnly, viewModel::setUpdatableOnly); Text("Only mods with updates")
             }
-            Text("Sort", style = MaterialTheme.typography.titleSmall)
-            ModSortOrder.entries.forEach { order ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(state.sortOrder == order, { viewModel.setSortOrder(order) }); Text(order.name.lowercase().replaceFirstChar { it.uppercase() })
-                }
-            }
-            Text("Group / type", style = MaterialTheme.typography.titleSmall)
-            ModGroupMode.entries.forEach { mode ->
+            Text("Type / attention", style = MaterialTheme.typography.titleSmall)
+            ModGroupMode.entries.filterNot { it == ModGroupMode.BY_AUTHOR }.forEach { mode ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(state.groupMode == mode, { viewModel.setGroupMode(mode) }); Text(mode.label)
                 }

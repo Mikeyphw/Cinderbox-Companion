@@ -24,6 +24,29 @@ class Final11C(unittest.TestCase):
         self.assertIn("inventoryEpoch++", vm)
         self.assertIn("if (epoch == inventoryEpoch) observedRevision else -1L", vm)
 
+    def test_sort_controls_are_cached_projection_only(self):
+        vm = read("ui/viewmodels/ModManagerViewModel.kt")
+        policy = read("mods/LocalModSortPolicy.kt")
+        for method in ("setSortOrder", "setSortReversed", "setGroupBySort"):
+            body = vm.split("fun " + method + "(", 1)[1].split("\n    }", 1)[0]
+            self.assertIn("updateDisplayedMods()", body)
+            self.assertIn("saveListPreferences()", body)
+            self.assertNotIn("fileManager", body)
+            self.assertNotIn("loadInstalledMods()", body)
+            self.assertNotIn("selectedModIds = emptySet()", body)
+        projection = vm.split("private fun updateDisplayedMods()", 1)[1]
+        self.assertIn("Dispatchers.Default", projection)
+        self.assertIn("LocalModSortPolicy.project(mods, state.installedMods", projection)
+        self.assertIn("sectionStarts = result.sectionStarts", projection)
+        self.assertNotIn("fileManager", projection)
+        for forbidden in ("java.io.File", "walk(", "listFiles(", "ModFileManager", "dataStore", "http"):
+            self.assertNotIn(forbidden, policy)
+        for screen in ("MyModsScreen", "ModManagerScreen"):
+            ui = read("ui/screens/" + screen + ".kt")
+            self.assertIn("LocalModSortControls(state, viewModel)", ui)
+            self.assertIn("state.sectionStarts[mod.folderName]", ui)
+        self.assertIn('Text("Filter & sort")', read("ui/screens/MyModsScreen.kt"))
+
     def test_upload_only_full_bounded_log_and_fixed_endpoint(self):
         files = read("console/ConsoleLogFiles.kt")
         self.assertIn("readExactly(channel, 0, size.toInt())", files)

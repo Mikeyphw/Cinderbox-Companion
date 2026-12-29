@@ -14,6 +14,7 @@ import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
 import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.ProfileInstallPreference
+import com.sdvsync.mods.LocalModSortPolicy
 import com.sdvsync.mods.LocalModSearch
 import com.sdvsync.mods.LocalSearchField
 import kotlinx.coroutines.sync.withLock
@@ -97,7 +98,8 @@ data class ModHealthState(
     val conflictError: String? = null
 )
 
-enum class ModSortOrder { NAME, AUTHOR, STATUS }
+typealias ModSortOrder = com.sdvsync.mods.ModSortOrder
+
 enum class ModFilter { ALL, ENABLED, DISABLED, HAS_UPDATE, HAS_CONFIG }
 
 data class LocalModAction(
@@ -145,6 +147,10 @@ data class ModManagerState(
     val isRestoringSnapshot: Boolean = false,
     val snapshotError: String? = null,
     val sortOrder: ModSortOrder = ModSortOrder.NAME,
+    val sortReversed: Boolean = false,
+    val groupBySort: Boolean = false,
+    val sectionStarts: Map<String, String> = emptyMap(),
+    val recordedInstallDates: Map<String, Long> = emptyMap(),
     val filter: ModFilter = ModFilter.ALL,
     val searchQuery: String = "",
     val searchFields: Set<LocalSearchField> = setOf(LocalSearchField.NAME),
@@ -229,10 +235,48 @@ class ModManagerViewModel(
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val projectionGeneration = java.util.concurrent.atomic.AtomicLong()
-    private val _state = MutableStateFlow(ModManagerState(autoEnableNewMods = ProfileInstallPreference.autoEnable(context)))
+    private val listPrefs = context.getSharedPreferences("local_mod_catalog_view_v1", Context.MODE_PRIVATE)
+    private fun <T : Enum<T>> savedEnum(key: String, values: List<T>, default: T): T =
+        values.firstOrNull { it.name == listPrefs.getString(key, null) } ?: default
+    private val _state = MutableStateFlow(ModManagerState(
+        autoEnableNewMods = ProfileInstallPreference.autoEnable(context),
+        sortOrder = savedEnum("sort", ModSortOrder.entries, ModSortOrder.NAME),
+        sortReversed = listPrefs.getBoolean("reverse", false),
+        groupBySort = listPrefs.getBoolean("group", false),
+        filter = savedEnum("filter", ModFilter.entries, ModFilter.ALL),
+        groupMode = savedEnum("type", ModGroupMode.entries, ModGroupMode.ALL),
+        updatableOnly = listPrefs.getBoolean("updates", false),
+        searchFields = listPrefs.getStringSet("search_fields", null)?.let { names ->
+            LocalSearchField.entries.filter { it.name in names }.toSet()
+        } ?: setOf(LocalSearchField.NAME)
+    ))
+
+    // Only presentation preferences; query text and selected rows are session-local.
+    private fun saveListPreferences() {
+        val state = _state.value
+        listPrefs.edit().putString("sort", state.sortOrder.name)
+            .putBoolean("reverse", state.sortReversed).putBoolean("group", state.groupBySort)
+            .putString("filter", state.filter.name).putString("type", state.groupMode.name)
+            .putBoolean("updates", state.updatableOnly)
+            .putStringSet("search_fields", state.searchFields.map { it.name }.toSet()).apply()
+    }
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                dataStore.modMetadata.collect { metadata ->
+                    val dates = metadata.entries.groupBy { ModSelectionPolicy.normalized(it.key) }
+                        .mapNotNull { (id, entries) -> entries.singleOrNull()?.value?.installedAt
+                            ?.takeIf { it > 0 }?.let { id to it } }.toMap()
+                    if (_state.value.recordedInstallDates != dates) {
+                        _state.update { it.copy(recordedInstallDates = dates) }
+                        if (_state.value.sortOrder == ModSortOrder.INSTALLED) updateDisplayedMods()
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { AppLogger.e(TAG, "Recorded installation dates unavailable", e) }
+        }
         viewModelScope.launch {
             try {
                 dataStore.ensureDefaultProfile()
@@ -1128,21 +1172,41 @@ class ModManagerViewModel(
 
     fun setFilter(filter: ModFilter) {
         _state.update { it.copy(filter = filter, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setSortOrder(order: ModSortOrder) {
-        _state.update { it.copy(sortOrder = order, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(sortOrder = order, sortReversed = if (it.sortOrder == order) it.sortReversed else false,
+            groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
+            groupBySort = it.groupBySort && order.canGroup, projectionPending = true) }
+        saveListPreferences()
+        updateDisplayedMods()
+    }
+
+    fun setSortReversed(reversed: Boolean) {
+        _state.update { it.copy(sortReversed = reversed, projectionPending = true) }
+        saveListPreferences()
+        updateDisplayedMods()
+    }
+
+    fun setGroupBySort(group: Boolean) {
+        _state.update { it.copy(groupBySort = group && it.sortOrder.canGroup,
+            groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
+            projectionPending = true) }
+        saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setSearchFields(fields: Set<LocalSearchField>) {
         _state.update { it.copy(searchFields = fields, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setUpdatableOnly(enabled: Boolean) {
         _state.update { it.copy(updatableOnly = enabled, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        saveListPreferences()
         updateDisplayedMods()
     }
 
@@ -1153,7 +1217,10 @@ class ModManagerViewModel(
 
     // M25-03 R1: explicit, visible metadata-only selection. No file changes.
     fun setGroupMode(mode: ModGroupMode) {
-        _state.update { it.copy(groupMode = mode, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(groupMode = if (mode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else mode,
+            sortOrder = if (mode == ModGroupMode.BY_AUTHOR) ModSortOrder.AUTHOR else it.sortOrder,
+            groupBySort = if (mode == ModGroupMode.BY_AUTHOR) true else it.groupBySort, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        saveListPreferences()
         updateDisplayedMods()
     }
 
@@ -1764,7 +1831,8 @@ class ModManagerViewModel(
 
     private fun projectionInputs(state: ModManagerState) = listOf(
         state.installedMods, state.updates, state.compatibilityIssues, state.filter,
-        state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.error
+        state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.sortReversed, state.groupBySort,
+        state.recordedInstallDates.takeIf { state.sortOrder == ModSortOrder.INSTALLED }, state.error
     )
 
     @Synchronized
@@ -1796,37 +1864,17 @@ class ModManagerViewModel(
             val issues = state.compatibilityIssues.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet()
             mods = mods.filter { ModSelectionPolicy.matches(it, state.groupMode, attention, issues) }
 
-            // Sort
-            mods = when (state.sortOrder) {
-                ModSortOrder.NAME -> mods.sortedWith(compareBy<InstalledMod> {
-                    it.manifest.name.lowercase(java.util.Locale.ROOT)
-                }.thenBy { it.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }
-                    .thenBy { it.folderName })
-                ModSortOrder.AUTHOR -> mods.sortedWith(compareBy<InstalledMod> {
-                    it.manifest.author.lowercase(java.util.Locale.ROOT)
-                }.thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
-                    .thenBy { it.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }
-                    .thenBy { it.folderName })
-                ModSortOrder.STATUS -> mods.sortedWith(
-                    compareByDescending<InstalledMod> { it.enabled }
-                        .thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
-                        .thenBy { it.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }.thenBy { it.folderName }
-                )
-            }
-
-            if (state.groupMode == ModGroupMode.BY_AUTHOR) {
-                mods = mods.sortedWith(compareBy<InstalledMod> {
-                    it.manifest.author.lowercase(java.util.Locale.ROOT)
-                }.thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }
-                    .thenBy { it.manifest.uniqueID.lowercase(java.util.Locale.ROOT) }
-                    .thenBy { it.folderName })
-            }
+            val order = if (state.groupMode == ModGroupMode.BY_AUTHOR) ModSortOrder.AUTHOR else state.sortOrder
+            val result = LocalModSortPolicy.project(mods, state.installedMods, order,
+                state.sortReversed, state.groupBySort || state.groupMode == ModGroupMode.BY_AUTHOR,
+                state.compatibilityIssues, attention, state.recordedInstallDates)
+            mods = result.mods
             val visibleIds = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
             _state.update { current ->
                 if (generation != projectionGeneration.get() || projectionInputs(current) != projectionInputs(state)) current
                 else {
                     val remainingSelected = current.selectedModIds.intersect(visibleIds)
-                    current.copy(displayedMods = mods, projectionPending = false, selectedModIds = remainingSelected,
+                    current.copy(displayedMods = mods, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
                         bulkPreview = if (remainingSelected != current.selectedModIds) null else current.bulkPreview)
                 }
             }

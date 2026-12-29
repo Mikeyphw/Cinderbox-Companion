@@ -19,6 +19,7 @@ import com.sdvsync.mods.profile.PortableProfileCodec
 import com.sdvsync.mods.models.ModUpdateInfo
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.models.SaveModAssociation
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -211,11 +212,12 @@ class ModDataStore(private val context: Context) {
         }
     }
 
-    suspend fun getAllModMetadata(): Map<String, ModMetadata> = context.modDataStore.data
-        .map { prefs ->
-            prefs[MOD_METADATA_KEY]?.let { parseMetadata(it) } ?: emptyMap()
-        }
-        .first()
+    val modMetadata = context.modDataStore.data
+        .map { it[MOD_METADATA_KEY] }
+        .distinctUntilChanged()
+        .map { raw -> raw?.let(::parseMetadata) ?: emptyMap() }
+
+    suspend fun getAllModMetadata(): Map<String, ModMetadata> = modMetadata.first()
 
     // ── M25-01 versioned, fail-closed mod profiles ──────────────────
     data class ProfileSelection(val profiles: List<ModProfile>, val activeId: String, val pending: Boolean, val seeded: Boolean)
