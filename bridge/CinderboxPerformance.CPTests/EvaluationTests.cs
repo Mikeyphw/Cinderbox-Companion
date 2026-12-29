@@ -51,24 +51,24 @@ internal static class EvaluationTests
         // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
         // This qualifies IL matching without relying on desktop detours or game DLLs.
         var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
-        var list = PatchProcessor.GetOriginalInstructions(condition).ToList();
+        var list = FixtureInstructions.Read(condition);
         Check(CpEvaluationTransforms.Condition(list, typeof(ConditionFixture)), "condition compiler shape");
         Check(list.Any(i => i.operand is MethodInfo m && m.Name == nameof(CpEvaluationOps.AnyCondition)), "condition call rewritten");
         Check(!CpEvaluationTransforms.Condition(list, typeof(ConditionFixture)), "condition rewrite idempotent refusal");
 
         var join = typeof(EvaluationTests).GetMethod(nameof(JoinFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
-        var joinList = PatchProcessor.GetOriginalInstructions(join).ToList();
+        var joinList = FixtureInstructions.Read(join);
         var generator = new DynamicMethod("local_probe", typeof(void), Type.EmptyTypes).GetILGenerator();
         Check(CpEvaluationTransforms.TokenJoin(joinList, generator, join), "token join compiler shape");
         Check(!CpEvaluationTransforms.TokenJoin(joinList, generator, join), "token join idempotent refusal");
 
         var manager = typeof(ManagerFixture).GetMethod(nameof(ManagerFixture.UpdateContext))!;
-        var pending = PatchProcessor.GetOriginalInstructions(manager).ToList();
+        var pending = FixtureInstructions.Read(manager);
         Check(CpEvaluationTransforms.Pending(pending, typeof(object), manager), "pending snapshot compiler shape");
         Check(!CpEvaluationTransforms.Pending(pending, typeof(object), manager), "pending idempotent refusal");
 
         var loaders = typeof(EvaluationTests).GetMethod(nameof(LoaderFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
-        var loaderList = PatchProcessor.GetOriginalInstructions(loaders).ToList();
+        var loaderList = FixtureInstructions.Read(loaders);
         Check(CpEvaluationTransforms.Loaders(loaderList, typeof(object), typeof(string)), "fused loader compiler shape");
         Check(!CpEvaluationTransforms.Loaders(loaderList, typeof(object), typeof(string)), "fused loader idempotent refusal");
         var foreign = new List<CodeInstruction> { new(OpCodes.Nop) };

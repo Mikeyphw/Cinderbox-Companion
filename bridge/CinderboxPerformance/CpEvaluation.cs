@@ -14,6 +14,7 @@ internal sealed class CpEvaluation
     private static CpEvaluation? active;
     private readonly Harmony harmony = new(Owner);
     private readonly Dictionary<MethodBase, Target> targets = new();
+    private readonly List<string> unsupported = new();
     private sealed record Target(string Id, Func<List<CodeInstruction>, ILGenerator, MethodBase, bool> Rewrite)
     {
         internal string State = "pending";
@@ -92,7 +93,7 @@ internal sealed class CpEvaluation
     private void Add(string id, MethodInfo? method, Type returns, Func<List<CodeInstruction>, ILGenerator, MethodBase, bool> rewrite)
     {
         if (method == null || method.ReturnType != returns || method.IsGenericMethod || method.IsStatic)
-            throw new InvalidOperationException("Unexpected signature: " + id);
+        { unsupported.Add(id); return; }
         targets.Add(method, new Target(id, rewrite));
     }
 
@@ -118,7 +119,8 @@ internal sealed class CpEvaluation
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
     internal object Report() => new
     {
-        targets = targets.Select(t => new { id = t.Value.Id, state = HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State }).ToArray(),
+        targets = targets.Select(t => new { id = t.Value.Id, state = HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State })
+            .Concat(unsupported.Select(id => new { id, state = "signature mismatch" })).ToArray(),
         counters = CpEvaluationOps.Report()
     };
     internal void Stop()
