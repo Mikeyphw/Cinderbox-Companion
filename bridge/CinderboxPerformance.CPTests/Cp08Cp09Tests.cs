@@ -55,7 +55,11 @@ internal static class Cp08Cp09Tests
         expected.Converters.Add(new Newtonsoft.Json.Converters.StringEnumConverter());
         var actual = new Newtonsoft.Json.JsonSerializerSettings();
         actual.Converters.Add(new Newtonsoft.Json.Converters.StringEnumConverter());
-        Check(CpJsonAdmission.Refusal(actual, expected) == null, "equivalent settings admitted");
+        var refusal = CpJsonAdmission.Refusal(actual, expected);
+        Check(refusal == null, "equivalent settings admitted: " + refusal);
+        actual.Context = new System.Runtime.Serialization.StreamingContext(System.Runtime.Serialization.StreamingContextStates.Other, new object());
+        Check(CpJsonAdmission.Refusal(actual, expected) == "settings-property:Context", "custom context refused");
+        actual.Context = expected.Context;
         actual.Converters.Add(new Newtonsoft.Json.Converters.VersionConverter());
         Check(CpJsonAdmission.Refusal(actual, expected) == "converter-count", "unknown extra converter refused");
         actual.Converters.RemoveAt(1);

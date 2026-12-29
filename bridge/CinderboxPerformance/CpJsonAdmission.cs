@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.Serialization;
 using Newtonsoft.Json;
 
 namespace CinderboxPerformance;
@@ -15,7 +16,12 @@ internal static class CpJsonAdmission
         .ToArray();
 
     private static bool Same(object? actual, object? expected) =>
-        ReferenceEquals(actual, expected) || (actual != null && expected != null &&
+        ReferenceEquals(actual, expected) ||
+        // Newtonsoft exposes Context as a boxed StreamingContext struct. Compare
+        // its enum and identity only; do not call arbitrary context-object Equals.
+        (actual is StreamingContext a && expected is StreamingContext b &&
+            a.State == b.State && ReferenceEquals(a.Context, b.Context)) ||
+        (actual != null && expected != null &&
         actual.GetType() == expected.GetType() && (actual.GetType().IsPrimitive || actual.GetType().IsEnum || actual is string || actual is decimal) &&
         actual.Equals(expected));
 

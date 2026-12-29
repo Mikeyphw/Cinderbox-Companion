@@ -70,7 +70,7 @@ internal sealed class CpIncludeOps(int maxEntries = 1024, long maxBytes = 4 * 10
                 if (part == null || parts.Count >= MaxParts || cost > maxBytes) parts = null;
                 else parts.Add(part);
             }
-            yield return part;
+            yield return part!;
         }
         if (parts == null) { Interlocked.Increment(ref rejected); yield break; }
         lock (gate)
