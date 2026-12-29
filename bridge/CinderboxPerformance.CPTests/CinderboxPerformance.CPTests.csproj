@@ -20,6 +20,8 @@
     <Compile Include="../CinderboxPerformance/CpJsonAdmission.cs" Link="CpJsonAdmission.cs" />
     <Compile Include="../CinderboxPerformance/CpHookOwnership.cs" Link="CpHookOwnership.cs" />
     <Compile Include="../CinderboxPerformance/QualificationMetrics.cs" Link="QualificationMetrics.cs" />
+    <Reference Include="$(SmapiReferenceDir)/Mono.Cecil*.dll;$(SmapiReferenceDir)/MonoMod*.dll" Condition="Exists('$(SmapiReferenceDir)/Mono.Cecil.dll')" Private="true" />
+    <Reference Include="Iced" HintPath="$(SmapiReferenceDir)/Iced.dll" Condition="Exists('$(SmapiReferenceDir)/Iced.dll')" Private="true" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
   </ItemGroup>

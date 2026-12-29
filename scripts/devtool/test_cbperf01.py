@@ -49,9 +49,15 @@ class PerformanceFoundation(unittest.TestCase):
                 for name in ("SMAPI.Toolkit.dll", "Newtonsoft.Json.dll", "0Harmony.dll"):
                     z.writestr("smapi-internal/" + name, b"MZreference")
                 z.writestr("smapi-internal/Other.dll", b"MZunused")
+                z.writestr("smapi-internal/Mono.Cecil.dll", b"MZcecil")
+                z.writestr("smapi-internal/MonoMod.Core.dll", b"MZcore")
             package.collect_android_references([archive], refs)
             self.assertEqual({p.name for p in refs.iterdir()}, set(package.ANDROID_REFS))
             self.assertEqual((refs / "SMAPI.Toolkit.CoreInterfaces.dll").read_bytes(), b"MZtoolkit")
+            package.collect_harmony_test_references([archive], refs)
+            self.assertEqual({p.name for p in refs.iterdir()}, set(package.ANDROID_REFS) | {"Mono.Cecil.dll", "MonoMod.Core.dll"})
+            with self.assertRaises(SystemExit):
+                package.collect_harmony_test_references([archive, archive], refs)
             with self.assertRaises(SystemExit):
                 package.collect_android_references([archive, archive], refs)
             missing = root / "missing.zip"
