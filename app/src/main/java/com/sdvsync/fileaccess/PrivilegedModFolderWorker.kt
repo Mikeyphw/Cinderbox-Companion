@@ -114,6 +114,7 @@ internal object PrivilegedModFolderWorker {
                     val physical = engine.physicalReview(moves(json), BulkMoveKind.valueOf(json.getString("kind")))
                     JSONObject().put("root", physical.root).put("key", physical.rootKey)
                         .put("witness", physical.witness).put("hashes", JSONArray(physical.hashes))
+                        .put("manifestFingerprints", JSONArray(physical.manifestFingerprints))
                 }
                 "commit", "rollback" -> {
                     val kind = BulkMoveKind.valueOf(json.getString("kind"))

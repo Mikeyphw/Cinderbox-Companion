@@ -27,7 +27,6 @@ import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.ModSnapshot
 import com.sdvsync.mods.ModArchivePreview
-import com.sdvsync.ui.animation.StaggeredAnimatedItem
 import com.sdvsync.ui.components.EmptyState
 import com.sdvsync.ui.components.FolderData
 import com.sdvsync.ui.components.PixelIconButton
@@ -73,7 +72,7 @@ fun ModManagerScreen(
     var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var membershipBusy by remember { mutableStateOf(false) }
-    val membershipBlocked = state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
+    val membershipBlocked = state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || state.profileTransitionActive || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { com.sdvsync.mods.ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
@@ -547,18 +546,19 @@ fun ModManagerScreen(
                             }
                         }
 
-                        itemsIndexed(state.displayedMods, key = { _, mod -> mod.folderName }) { index, mod ->
-                            StaggeredAnimatedItem(index = index) {
+                        itemsIndexed(state.displayedMods, key = { _, mod -> localModRowKey(mod, ModSelectionPolicy.normalized(mod.manifest.uniqueID) in duplicateIds) }) { _, mod ->
+                            Column {
                                 state.sectionStarts[mod.folderName]?.let { title ->
                                     Text(title, style = MaterialTheme.typography.titleSmall)
                                 }
                                 val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
-                                val key = localModRowKey(mod)
+                                val key = localModRowKey(mod, id in duplicateIds)
                                 LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
                                     updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
                                     id in duplicateIds, expandedModKey == key, membershipBlocked,
                                     onExpand = { expandedModKey = if (expandedModKey == key) null else key },
                                     onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
+                                onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
                                     onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
                                     onOpenNexus = onOpenNexusMod,
                                     onCheckUpdates = viewModel::checkForUpdates,

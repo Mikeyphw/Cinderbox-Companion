@@ -14,7 +14,8 @@ class ProfileWorkspace(unittest.TestCase):
         self.assertIn('ProfileWorkspacePolicy.defaultProfile()', store)
         self.assertIn('prefs[ACTIVE_PROFILE_KEY] = target.id', store)
         self.assertIn('require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source))', store)
-        self.assertIn('dataStore.profileSelection.collect', vm)
+        self.assertIn('dataStore.profileSelection.combine(workspaceProfileActive)', vm)
+        self.assertIn('profileRecoveryPending = selected.pending && !live', vm)
         body = vm.split('suspend fun applyWorkspaceProfile(', 1)[1].split('suspend fun createWorkspaceProfile(', 1)[0]
         self.assertLess(body.index('beginWorkspaceProfileTransition'), body.index('fileManager.switchReviewedLoadout'))
         self.assertLess(body.index('check(actual == after)'), body.index('reconcileWorkspaceProfileTransition(actual)'))

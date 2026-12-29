@@ -8,7 +8,8 @@ data class LoadoutComparison(val onlyLeft: Set<String>, val onlyRight: Set<Strin
 data class LoadoutPlan(val source: ModProfile, val target: ModProfile, val included: Set<String>,
                        val omitted: Set<String>, val missing: Set<String>, val ambiguous: Set<String>,
                        val issues: List<String>, val preview: ModProfilePreview,
-                       val provider: String? = null, val filesystemWitness: String? = null) {
+                       val provider: String? = null, val filesystemWitness: String? = null,
+                       val displayRevision: Long? = null) {
     val canSwitch: Boolean get() = preview.blockers.isEmpty()
 }
 
@@ -84,10 +85,17 @@ object AdvancedLoadoutPolicy {
             ModCompatibility.preview(mods, target, compatibilityAdvisory = true))
     }
 
-    fun afterFingerprint(mods: List<InstalledMod>, preview: ModProfilePreview): String {
+    /** Only call after the provider has verified every physical move (or for prediction). */
+    fun postimage(mods: List<InstalledMod>, preview: ModProfilePreview): List<InstalledMod> {
         val moves = preview.steps.associateBy { it.fromFolder }
-        return ModCompatibility.fingerprint(mods.map { mod ->
-            moves[mod.folderName]?.let { mod.copy(folderName = it.toFolder, enabled = it.enable) } ?: mod
-        })
+        return mods.map { mod ->
+            moves[mod.folderName]?.let { step ->
+                val root = mod.folderPath.removeSuffix(mod.folderName)
+                mod.copy(folderName = step.toFolder, folderPath = root + step.toFolder, enabled = step.enable)
+            } ?: mod
+        }
     }
+
+    fun afterFingerprint(mods: List<InstalledMod>, preview: ModProfilePreview): String =
+        ModCompatibility.fingerprint(postimage(mods, preview))
 }

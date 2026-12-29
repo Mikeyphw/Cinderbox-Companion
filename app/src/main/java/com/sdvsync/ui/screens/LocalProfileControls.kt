@@ -27,11 +27,12 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var manage by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var recoverProfile by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<WorkspaceProfileReview?>(null) }
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
-        if (busy || state.isApplyingBulkSelection) return
+        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive) return
         busy = true; error = null
         scope.launch {
             try { action() }
@@ -41,9 +42,11 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
         }
     }
     androidx.activity.compose.BackHandler(enabled = busy) { /* Keep the reviewed transaction attached until completion. */ }
-    LaunchedEffect(busy, review, state.isApplyingBulkSelection) { onBusyChanged(busy || review != null || state.isApplyingBulkSelection) }
-    LaunchedEffect(request, busy, review, state.isApplyingBulkSelection) {
-        if (request != null && !busy && review == null && !state.isApplyingBulkSelection) {
+    LaunchedEffect(busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        onBusyChanged(busy || review != null || state.isApplyingBulkSelection || state.profileTransitionActive)
+    }
+    LaunchedEffect(request, busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        if (request != null && !busy && review == null && !state.isApplyingBulkSelection && !state.profileTransitionActive) {
             onRequestConsumed()
             model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
@@ -51,7 +54,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     Column(Modifier.fillMaxWidth()) {
         if (showSelector) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                TextButton(onClick = { menu = true }, enabled = !busy && !state.isApplyingBulkSelection && !state.profileRecoveryPending,
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.isApplyingBulkSelection && !state.profileRecoveryPending && !state.profileTransitionActive,
                     modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
                     Icon(Icons.Outlined.Layers, "Active profile")
                     Spacer(Modifier.width(8.dp))
@@ -68,10 +71,37 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
             }
             IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
-        if (busy || state.isApplyingBulkSelection) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (state.profileRecoveryPending) Text("Interrupted profile selection. Refresh after recovering storage.", color = MaterialTheme.colorScheme.error)
+        if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && state.pendingMembership.isEmpty())
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.profileRecoveryPending && !state.profileTransitionActive) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Profile recovery required", color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f))
+                TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { recoverProfile = true }) {
+                    Text("Recover")
+                }
+            }
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!showSelector) state.profileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (recoverProfile) {
+        var stopped by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { recoverProfile = false },
+            title = { Text("Recover profile selection") },
+            text = {
+                Column {
+                    Text("Verify the interrupted operation using the original storage provider. Unprovable changes are retained for inspection.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(stopped, { stopped = it }); Text("The game is fully closed")
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = stopped && !busy, onClick = {
+                recoverProfile = false
+                act { model.recoverReviewedStorage(stopped); onApplied() }
+            }) { Text("Recover") } },
+            dismissButton = { TextButton(onClick = { recoverProfile = false }) { Text("Cancel") } })
     }
     if (manage && edit == null && deleting == null) AlertDialog(onDismissRequest = { if (!busy) manage = false },
         title = { Text("Manage profiles") },

@@ -117,7 +117,13 @@ internal class PrivilegedFolderBackend private constructor(
     override fun review(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview =
         request(plan("review", moves, kind)).let {
             FolderPhysicalReview(it.getString("root"), it.getString("key"), it.getString("witness"),
-                PrivilegedModFolderWorker.hashes(it))
+                PrivilegedModFolderWorker.hashes(it),
+                if (kind == BulkMoveKind.PROFILE_TOGGLE) it.getJSONArray("manifestFingerprints").let { rows ->
+                    require(rows.length() == moves.size)
+                    (0 until rows.length()).map { index -> rows.getString(index).also { hash ->
+                        require(hash.matches(Regex("[0-9a-f]{64}")))
+                    } }
+                } else emptyList())
         }
 
     override fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) {

@@ -430,14 +430,22 @@ class ModFileManager(
 
     @Synchronized fun previousLoadout(): ProfileSwitchReceipt? = profileSwitches.read()
 
-    private fun physicalProfileReview(plan: LoadoutPlan, provider: String, undo: Boolean): BulkFolderReview? {
+    private fun physicalProfileReview(plan: LoadoutPlan, provider: String, undo: Boolean,
+                                      current: List<InstalledMod>): BulkFolderReview? {
         if (!plan.canSwitch || plan.preview.steps.isEmpty()) return null
         val engine = profileFolderEngine(provider).first
         val moves = plan.preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
         val physical = if (undo) engine.reviewUndo(plan.preview.fingerprint)
-            else engine.review(moves, plan.preview.fingerprint)
-        check(physical.moves.toSet() == moves.toSet() && physical.kind == BulkMoveKind.TOGGLE) {
+            else engine.review(moves, plan.preview.fingerprint, BulkMoveKind.PROFILE_TOGGLE)
+        check(physical.moves.toSet() == moves.toSet() &&
+            physical.kind in setOf(BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE)) {
             "Previous profile operation does not match the reviewed inverse"
+        }
+        if (physical.kind == BulkMoveKind.PROFILE_TOGGLE) {
+            val byFolder = current.associateBy { it.folderName }
+            check(physical.manifestFingerprints == physical.moves.map { move ->
+                ModCompatibility.fingerprint(listOf(requireNotNull(byFolder[move.from])))
+            }) { "Selected mod manifest changed; refresh the library before retrying" }
         }
         return physical
     }
@@ -453,72 +461,85 @@ class ModFileManager(
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE")
         val proposed = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
         val plan = proposed.copy(issues = proposed.issues + listOfNotNull(observed.warning))
-        val physical = physicalProfileReview(plan, provider, undo != null)
+        val physical = physicalProfileReview(plan, provider, undo != null, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
     }
 
-    /** Build a fresh internal plan for a direct membership action; never use display rows as authorization. */
+    /** Catalog rows choose the paths only; every changed manifest and rename is physically
+     * verified by the selected provider. Explicit refresh discovers external additions. */
     @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean): Pair<LoadoutPlan, List<InstalledMod>> {
         recoverBeforeOrganization()
         val provider = archiveBackend().id
-        val observed = profileInventoryReview(provider, ids)
-        val current = observed.mods
-        val byId = current.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet()
-        require(ids.isNotEmpty() && ids.all { it in byId }) { "Selected mod is missing or has an invalid ID" }
+        val snapshot = cachedDisplayInventory()
+        val current = snapshot?.mods?.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
+            ?: profileInventoryReview(provider, ids).mods
+        val byId = current.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
+        require(ids.isNotEmpty() && ids.all { byId[it]?.size == 1 }) { "Selected mod is missing, duplicated or has an invalid ID" }
         val target = ProfileWorkspacePolicy.membership(source, current, ids, enabled)
-        // Invalid unrelated manifests stay untouched; selected invalid identities were rejected above.
         val plan = AdvancedLoadoutPolicy.plan(target, current, false, false)
-        val physical = physicalProfileReview(plan, provider, false)
-        return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness)) to current
+        val physical = physicalProfileReview(plan, provider, false, current)
+        return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness),
+            displayRevision = snapshot?.revision) to current
     }
 
     private fun commitLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,
-                              undo: ProfileSwitchReceipt?): Pair<Int, List<InstalledMod>> {
+                              undo: ProfileSwitchReceipt?, observed: List<InstalledMod>? = null,
+                              observedRevision: Long? = null): Pair<Int, List<InstalledMod>> {
         check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before switching" }
         recoverBeforeOrganization()
         val provider = requireNotNull(plan.provider) { "Review the provider and exact folder bytes first" }
         check(if (undo == null) archiveBackend().id == provider else profileFolderJournal.undoProvider() == provider) {
             "Profile storage provider changed"
         }
-        val current = profileInventory(provider)
+        val current = if (plan.displayRevision != null) {
+            val cached = cachedDisplayInventory()
+            check(cached?.revision == plan.displayRevision) { "Local mod inventory changed; retry the toggle" }
+            requireNotNull(cached).mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
+        } else if (observed != null && observedRevision != null) {
+            check(observedRevision == inventoryChanges.value.revision) { "Local inventory changed; review again" }
+            observed
+        } else profileInventory(provider)
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE" &&
             AdvancedLoadoutPolicy.ids(plan.target) == undo.oldIds) { "Previous switch changed" }
         val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
         check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
         if (fresh.preview.steps.isEmpty()) return 0 to current
-        val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null))
+        val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null, current))
         check(physicalWitness(physical) == plan.filesystemWitness) { "Reviewed folder contents changed" }
         val receipt = undo ?: profileSwitches.prepare(current, fresh)
         val count = try {
             profileFolderEngine(provider).first.applyOrganization(physical, fresh.preview.fingerprint)
         } catch (failure: Exception) {
-            publishInventoryChange()
+            // A proven rollback does not invalidate a still-current display snapshot.
+            if (failure !is BulkOperationRolledBackException) publishInventoryChange()
             throw failure
         }
-        // The physical transaction committed. Publish the verified postimage, not a second UI scan.
-        val postimage = try {
-            profileInventory(provider).also {
-                check(receipt.status(it) == if (undo == null) "UNDO_AVAILABLE" else "ORIGINAL_LOADOUT") {
-                    "Switch postimage changed; inspect Mods"
-                }
-            }
-        } catch (failure: Exception) {
+        // The provider verified each destination identity and promoted the rollback journal.
+        // The other rows were not touched. Derive the postimage without rewalking Mods.
+        val postimage = AdvancedLoadoutPolicy.postimage(current, fresh.preview)
+        if (receipt.status(postimage) != if (undo == null) "UNDO_AVAILABLE" else "ORIGINAL_LOADOUT") {
             publishInventoryChange()
-            throw failure
+            error("Switch postimage changed; inspect Mods")
         }
         // Profile inventory excludes invalid IDs; retain those display-only rows from the
         // previous full snapshot, if known, rather than losing them from the library.
         val extra = displaySnapshot?.mods?.filterNot { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }.orEmpty()
         if (displaySnapshot != null) publishInventoryChange((postimage + extra).sortedBy { it.manifest.name.lowercase(Locale.ROOT) }, complete = true)
-        else publishInventoryChange()
+        else {
+            // No complete display image exists (e.g. a detail-only caller). Do not hide invalid
+            // rows by presenting a profile-only list as a complete library.
+            publishInventoryChange()
+        }
         return count to postimage
     }
 
     @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int =
         commitLoadout(plan, stopped, observation, null).first
 
-    @Synchronized fun switchReviewedLoadoutWithInventory(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Pair<Int, List<InstalledMod>> =
-        commitLoadout(plan, stopped, observation, null)
+    @Synchronized fun switchReviewedLoadoutWithInventory(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,
+                                                        observed: List<InstalledMod>? = null,
+                                                        observedRevision: Long? = null): Pair<Int, List<InstalledMod>> =
+        commitLoadout(plan, stopped, observation, null, observed, observedRevision)
 
     @Synchronized fun undoReviewedLoadout(receipt: ProfileSwitchReceipt, plan: LoadoutPlan,
                                           stopped: Boolean, observation: GameSessionObservation): Int =
@@ -770,6 +791,7 @@ class ModFileManager(
             review.moves.forEachIndexed { i, move ->
                 append('\u0000'); append(move.from); append('\u0000'); append(move.to)
                 append('\u0000'); append(review.sourceHashes[i])
+                if (review.manifestFingerprints.isNotEmpty()) { append('\u0000'); append(review.manifestFingerprints[i]) }
             }
         }
         return java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))

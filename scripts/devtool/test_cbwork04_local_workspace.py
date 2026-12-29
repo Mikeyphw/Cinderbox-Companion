@@ -10,7 +10,7 @@ class NativeLocalMods(unittest.TestCase):
 
     def test_local_selection_uses_shared_projection_and_review(self):
         s = self.read("ui/screens/MyModsScreen.kt")
-        for marker in ("val installedMods = state.displayedMods", "items(installedMods, key = { it.folderName })",
+        for marker in ("val installedMods = state.displayedMods", "items(installedMods, key = { localModRowKey(it,",
                        "viewModel::selectVisibleMods", "ProfileMembershipRequest(state.selectedModIds, true)",
                        "ProfileMembershipRequest(state.selectedModIds, false)", "ReviewedBulkDialog(preview, viewModel",
                        "ModOrganizationDialog(viewModel, organizationSelection)", "viewModel.toggleSelectedMod("):

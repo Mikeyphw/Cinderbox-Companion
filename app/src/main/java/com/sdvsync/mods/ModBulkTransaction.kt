@@ -14,7 +14,7 @@ import java.util.Locale
 import java.util.Properties
 import java.util.UUID
 
-internal enum class BulkMoveKind { TOGGLE, RELOCATE, CATEGORY_RENAME, CATEGORY_CREATE, CATEGORY_REMOVE;
+internal enum class BulkMoveKind { TOGGLE, PROFILE_TOGGLE, RELOCATE, CATEGORY_RENAME, CATEGORY_CREATE, CATEGORY_REMOVE;
     fun reverse(): BulkMoveKind = when (this) {
         CATEGORY_CREATE -> CATEGORY_REMOVE
         CATEGORY_REMOVE -> CATEGORY_CREATE
@@ -32,7 +32,8 @@ internal data class BulkFolderReview(
     val kind: BulkMoveKind = BulkMoveKind.TOGGLE,
     val undoReceiptDigest: String? = null,
     val rootKey: String? = null,
-    val provider: String = "DIRECT"
+    val provider: String = "DIRECT",
+    val manifestFingerprints: List<String> = emptyList()
 )
 
 /**
@@ -42,7 +43,7 @@ internal data class BulkFolderReview(
  * Byte digests and root direct-child identity are checked before each mutation/recovery.
  */
 internal data class FolderPhysicalReview(val root: String, val rootKey: String, val witness: String,
-                                         val hashes: List<String>)
+                                         val hashes: List<String>, val manifestFingerprints: List<String> = emptyList())
 
 /** App-private journal stays local; only bounded physical observations and moves travel. */
 internal interface FolderTransactionBackend {
@@ -55,8 +56,12 @@ internal interface FolderTransactionBackend {
     fun inventory(): OrganizationInventory
 }
 
+internal class BulkOperationRolledBackException(cause: Exception) :
+    IllegalStateException("Bulk operation refused; original mod folders restored", cause)
+
 internal class ModBulkTransaction(private val privateRoot: File, private val modsDir: File,
-                                  private val backend: FolderTransactionBackend? = null) {
+                                  private val backend: FolderTransactionBackend? = null,
+                                  private val manifestParser: (String) -> com.sdvsync.mods.models.ModManifest? = ModManifestParser()::parse) {
     companion object {
         private val processLock = Any()
         private const val MAX_STEPS = ModTreePaths.MAX_MOD_FOLDERS
@@ -80,7 +85,13 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         return false
     }
     private fun sha(): MessageDigest = MessageDigest.getInstance("SHA-256")
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    private fun hex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+        val alphabet = "0123456789abcdef"
+        for (byte in bytes) {
+            val value = byte.toInt() and 255
+            append(alphabet[value ushr 4]); append(alphabet[value and 15])
+        }
+    }
     private fun MessageDigest.text(text: String) { update(text.toByteArray(Charsets.UTF_8)); update(0) }
     private fun attrs(file: File): BasicFileAttributes = Files.readAttributes(
         file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -93,9 +104,9 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         return modsDir.canonicalFile
     }
 
-    private fun child(name: String, canonicalRoot: File): File {
+    private fun child(name: String, canonicalRoot: File, cache: ModTreePaths.ResolveCache? = null): File {
         require(modsDir.canonicalFile == canonicalRoot) { "Mods root changed" }
-        return ModTreePaths.resolve(modsDir, name)
+        return ModTreePaths.resolve(modsDir, name, cache)
     }
 
     private fun visibleCategory(path: String): Boolean = ModTreePaths.valid(path) &&
@@ -103,7 +114,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
 
     /** Check shapes even during recovery, when exactly one side may exist. Empty is a sentinel,
      * never a resolved path or a reference to Mods root. */
-    private fun validateShape(moves: List<ProfileFolderMove>, canonicalRoot: File, kind: BulkMoveKind) {
+    private fun validateShape(moves: List<ProfileFolderMove>, canonicalRoot: File, kind: BulkMoveKind, cache: ModTreePaths.ResolveCache? = null) {
         require(moves.size in 1..MAX_STEPS) { "Bulk size must be 1..$MAX_STEPS" }
         if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE) {
             val move = moves.single()
@@ -124,10 +135,10 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         }
         if (kind == BulkMoveKind.CATEGORY_RENAME) require(moves.size == 1)
         moves.forEach { move ->
-            child(move.from, canonicalRoot); child(move.to, canonicalRoot)
+            child(move.from, canonicalRoot, cache); child(move.to, canonicalRoot, cache)
             require(move.from != move.to)
             when (kind) {
-                BulkMoveKind.TOGGLE -> require(
+                BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE -> require(
                     ModTreePaths.toggle(move.from, move.from.substringAfterLast('/').startsWith(".")) == move.to
                 ) { "Only exact SMAPI dot toggles are allowed" }
                 BulkMoveKind.RELOCATE -> require(
@@ -148,7 +159,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private fun validatePresent(file: File, kind: BulkMoveKind) {
         require(file.isDirectory && !Files.isSymbolicLink(file.toPath())) { "Source missing or not a directory" }
         when (kind) {
-            BulkMoveKind.RELOCATE -> require(File(file, "manifest.json").isFile &&
+            BulkMoveKind.RELOCATE, BulkMoveKind.PROFILE_TOGGLE -> require(File(file, "manifest.json").isFile &&
                 !Files.isSymbolicLink(File(file, "manifest.json").toPath())) { "Not a mod folder" }
             BulkMoveKind.CATEGORY_RENAME -> require(requireNotNull(file.listFiles()).none {
                 it.name.equals("manifest.json", true)
@@ -160,10 +171,10 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     }
 
     private fun validateMoves(moves: List<ProfileFolderMove>, canonicalRoot: File,
-                              kind: BulkMoveKind): List<File> {
-        validateShape(moves, canonicalRoot, kind)
-        val source = moves.filter { it.from.isNotEmpty() }.map { child(it.from, canonicalRoot) }
-        val target = moves.filter { it.to.isNotEmpty() }.map { child(it.to, canonicalRoot) }
+                              kind: BulkMoveKind, cache: ModTreePaths.ResolveCache? = null): List<File> {
+        validateShape(moves, canonicalRoot, kind, cache)
+        val source = moves.filter { it.from.isNotEmpty() }.map { child(it.from, canonicalRoot, cache) }
+        val target = moves.filter { it.to.isNotEmpty() }.map { child(it.to, canonicalRoot, cache) }
         source.forEach { validatePresent(it, kind) }
         target.forEach { require(!physicalExists(it)) { "Destination already exists: ${it.name}" } }
         return source
@@ -253,6 +264,43 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         return hex(digest.digest())
     }
 
+    /** Rename-only operations never copy/delete asset bytes. Bind the directory inode and bounded
+     * exact manifest bytes instead. On storage without an inode witness, retain the original
+     * full-content witness. Recovery still refuses a different folder/manifest or occupied target. */
+    private fun profileIdentity(directory: File, aggregate: LongArray? = null): Pair<String, com.sdvsync.mods.models.ModManifest> {
+        validatePresent(directory, BulkMoveKind.PROFILE_TOGGLE)
+        val before = attrs(directory)
+        require(before.isDirectory && !before.isSymbolicLink)
+        val manifest = File(directory, "manifest.json")
+        val a = attrs(manifest)
+        require(a.isRegularFile && !a.isSymbolicLink && a.size() in 1..262144L) { "Invalid mod manifest witness" }
+        val bytes = ByteArray(a.size().toInt())
+        FileInputStream(manifest).use { input ->
+            java.io.DataInputStream(input).readFully(bytes)
+            require(input.read() == -1) { "Manifest changed during review" }
+        }
+        val after = attrs(manifest)
+        val folderAfter = attrs(directory)
+        check(after.isRegularFile && a.size() == after.size() && a.lastModifiedTime() == after.lastModifiedTime() &&
+            a.fileKey() == after.fileKey() && before.fileKey() == folderAfter.fileKey()) { "Mod identity changed during review" }
+        val parsed = requireNotNull(manifestParser(bytes.toString(Charsets.UTF_8))) { "Unreadable mod manifest" }
+        val key = before.fileKey()?.toString()?.takeIf { it.isNotBlank() }
+        val hash = if (key == null) treeHash(directory, aggregate) else hex(sha().apply {
+            text("profile-rename-v1"); text(key); update(bytes)
+        }.digest())
+        return hash to parsed
+    }
+
+    private fun folderWitness(directory: File, kind: BulkMoveKind, aggregate: LongArray? = null): String =
+        if (kind == BulkMoveKind.PROFILE_TOGGLE) profileIdentity(directory, aggregate).first else treeHash(directory, aggregate)
+
+    private fun profileRootWitness(canonical: File, sources: List<File>): String = hex(sha().apply {
+        text(canonical.path); text(attrs(modsDir).fileKey()?.toString().orEmpty())
+        for (parent in sources.map { requireNotNull(it.parentFile) }.distinct().sortedBy { it.path }) {
+            text(parent.relativeTo(modsDir).invariantSeparatorsPath); text(attrs(parent).fileKey()?.toString().orEmpty())
+        }
+    }.digest())
+
     private fun sourceHashes(sources: List<File>, kind: BulkMoveKind): List<String> {
         if (kind == BulkMoveKind.CATEGORY_CREATE) return listOf(emptyHash())
         val aggregate = longArrayOf(0L, 0L)
@@ -268,14 +316,26 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
 
     internal fun physicalReview(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview {
         val canonical = root()
-        val sources = validateMoves(moves, canonical, kind)
+        val cache = if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
+        val sources = validateMoves(moves, canonical, kind, cache)
+        if (kind == BulkMoveKind.PROFILE_TOGGLE) {
+            val aggregate = longArrayOf(0L, 0L)
+            val identities = sources.map { profileIdentity(it, aggregate) }
+            val manifests = identities.mapIndexed { i, (_, manifest) ->
+                val path = moves[i].from
+                ModCompatibility.fingerprint(listOf(com.sdvsync.mods.models.InstalledMod(manifest, path,
+                    sources[i].absolutePath, !ModTreePaths.disabled(path) && !path.endsWith(".disabled"))))
+            }
+            return FolderPhysicalReview(canonical.path, attrs(modsDir).fileKey()?.toString().orEmpty(),
+                profileRootWitness(canonical, sources), identities.map { it.first }, manifests)
+        }
         val hashes = sourceHashes(sources, kind)
         return FolderPhysicalReview(canonical.path, attrs(modsDir).fileKey()?.toString().orEmpty(),
             rootWitness(canonical), hashes)
     }
 
     internal fun physicalValidate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
-        validateShape(moves, root(), kind)
+        validateShape(moves, root(), kind, if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null)
 
     private fun identity() = backend?.rootIdentity() ?: physicalRootIdentity()
     private fun observe(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
@@ -291,7 +351,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             val physical = observe(moves, kind)
             BulkFolderReview(UUID.randomUUID().toString(), inventoryFingerprint, physical.witness,
                 moves.toList(), physical.hashes.toList(), kind, rootKey = physical.rootKey,
-                provider = backend?.id ?: "DIRECT")
+                provider = backend?.id ?: "DIRECT", manifestFingerprints = physical.manifestFingerprints)
         }
 
     private fun compareReview(review: BulkFolderReview) {
@@ -300,6 +360,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         check(review.provider == (backend?.id ?: "DIRECT")) { "Reviewed provider changed" }
         val physical = observe(review.moves, review.kind)
         check(physical.witness == review.rootWitness && physical.hashes == review.sourceHashes &&
+            physical.manifestFingerprints == review.manifestFingerprints &&
             (review.rootKey == null || physical.rootKey == review.rootKey)) {
             "Filesystem changed since review" }
     }
@@ -446,6 +507,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         if (moves.size != hashes.size || runCatching { physicalValidate(moves, kind) }.isFailure) return false
         if (rootKey != null && runCatching { physicalRootIdentity().second }.getOrNull() != rootKey) return false
         val canonicalRoot = runCatching { root() }.getOrNull() ?: return false
+        val cache = if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
         if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE) {
             val move = moves.single()
             val path = if (kind == BulkMoveKind.CATEGORY_CREATE) move.to else move.from
@@ -466,30 +528,30 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         val moved = mutableListOf<Boolean>()
         val aggregate = longArrayOf(0L, 0L)
         for ((i, move) in moves.withIndex()) {
-            val source = runCatching { child(move.from, canonicalRoot) }.getOrNull()
+            val source = runCatching { child(move.from, canonicalRoot, cache) }.getOrNull()
                 ?: return false
-            val target = runCatching { child(move.to, canonicalRoot) }.getOrNull()
+            val target = runCatching { child(move.to, canonicalRoot, cache) }.getOrNull()
                 ?: return false
             val old = physicalExists(source)
             val new = physicalExists(target)
             if (old == new) return false
             val present = if (old) source else target
-            if (runCatching { validatePresent(present, kind); treeHash(present, aggregate) }.getOrNull() != hashes[i])
+            if (runCatching { validatePresent(present, kind); folderWitness(present, kind, aggregate) }.getOrNull() != hashes[i])
                 return false
             moved += new
         }
         for (i in moves.indices.reversed()) {
             if (!moved[i]) continue
             val move = moves[i]
-            val source = runCatching { child(move.from, canonicalRoot) }.getOrNull()
+            val source = runCatching { child(move.from, canonicalRoot, cache) }.getOrNull()
                 ?: return false
-            val target = runCatching { child(move.to, canonicalRoot) }.getOrNull()
+            val target = runCatching { child(move.to, canonicalRoot, cache) }.getOrNull()
                 ?: return false
             if (physicalExists(source) || runCatching { Files.move(target.toPath(), source.toPath()) }.isFailure)
                 return false
         }
         for ((i, move) in moves.withIndex()) {
-            if (runCatching { treeHash(child(move.from, canonicalRoot)) }.getOrNull() != hashes[i])
+            if (runCatching { folderWitness(child(move.from, canonicalRoot, cache), kind) }.getOrNull() != hashes[i])
                 return false
         }
         return true
@@ -514,29 +576,30 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         check(actual.witness == review.rootWitness && actual.hashes == review.sourceHashes &&
             (review.rootKey == null || actual.rootKey == review.rootKey)) { "Filesystem changed since review" }
         val canonicalRoot = root()
+        val cache = if (review.kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
         review.moves.forEachIndexed { i, move ->
             when (review.kind) {
                 BulkMoveKind.CATEGORY_CREATE -> {
-                    val target = child(move.to, canonicalRoot)
+                    val target = child(move.to, canonicalRoot, cache)
                     check(!physicalExists(target))
                     Files.createDirectory(target.toPath())
-                    check(treeHash(target) == review.sourceHashes[i])
+                    check(folderWitness(target, review.kind) == review.sourceHashes[i])
                 }
                 BulkMoveKind.CATEGORY_REMOVE -> {
-                    val source = child(move.from, canonicalRoot)
+                    val source = child(move.from, canonicalRoot, cache)
                     validatePresent(source, review.kind)
-                    check(treeHash(source) == review.sourceHashes[i])
+                    check(folderWitness(source, review.kind) == review.sourceHashes[i])
                     Files.delete(source.toPath()) // refuses nonempty directories; no recursive removal
                 }
                 else -> {
-                    val source = child(move.from, canonicalRoot)
-                    val target = child(move.to, canonicalRoot)
+                    val source = child(move.from, canonicalRoot, cache)
+                    val target = child(move.to, canonicalRoot, cache)
                     validatePresent(source, review.kind)
-                    check(!physicalExists(target) && treeHash(source) == review.sourceHashes[i]) {
+                    check(!physicalExists(target) && folderWitness(source, review.kind) == review.sourceHashes[i]) {
                         "Mod changed during commit"
                     }
                     Files.move(source.toPath(), target.toPath()) // no replacement option
-                    check(treeHash(target) == review.sourceHashes[i]) { "Mod bytes changed during move" }
+                    check(folderWitness(target, review.kind) == review.sourceHashes[i]) { "Mod identity or bytes changed during move" }
                 }
             }
         }
@@ -564,7 +627,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         } catch (failure: Exception) {
             check(!retainUndo || exists(journal)) { "MANUAL_REVIEW_REQUIRED: organization commit outcome uncertain" }
             check(recoverInternal(allowOrganization = retainUndo)) { "MANUAL_REVIEW_REQUIRED: bulk rollback could not be proven" }
-            throw IllegalStateException("Bulk operation refused; original mod bytes restored", failure)
+            throw BulkOperationRolledBackException(failure)
         }
     }
 }
