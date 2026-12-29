@@ -1,326 +1,85 @@
 package com.sdvsync.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sdvsync.R
-import com.sdvsync.ui.animation.StaggeredAnimatedItem
-import com.sdvsync.ui.components.ArrowLeftData
-import com.sdvsync.ui.components.BrowseModCard
-import com.sdvsync.ui.components.PixelIcon
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.PixelLoadingSpinner
-import com.sdvsync.ui.components.SearchData
-import com.sdvsync.ui.components.StardewButton
-import com.sdvsync.ui.components.StardewButtonVariant
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewTopAppBar
-import com.sdvsync.ui.viewmodels.BrowseCategory
+import com.sdvsync.ui.components.flatFieldColors
+import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.viewmodels.CatalogSurface
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
-import com.sdvsync.ui.viewmodels.NexusErrorAction
-import com.sdvsync.ui.viewmodels.remoteModSourceIdentifier
 
-@OptIn(ExperimentalLayoutApi::class)
+/** The old browse route is now account access, not a second catalog or a second download flow. */
 @Composable
-fun ModBrowseScreen(
-    viewModel: ModBrowseViewModel,
-    onBack: () -> Unit,
-    onModClick: (modId: String, source: String) -> Unit
-) {
+fun ModBrowseScreen(viewModel: ModBrowseViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
-        viewModel.setCatalogVisible(true)
+        viewModel.configureWorkspace(CatalogSurface.SAVED)
+        viewModel.setCatalogVisible(false)
+        viewModel.refreshCatalogAccess()
         onPauseOrDispose { viewModel.setCatalogVisible(false) }
     }
     val uriHandler = LocalUriHandler.current
-    val browseError = state.error
-    val loadMoreError = state.loadMoreError
+    // Do not use rememberSaveable for a credential.
     var apiKeyInput by remember { mutableStateOf("") }
-
-    LaunchedEffect(state.hasApiKey) {
-        if (state.hasApiKey) {
-            apiKeyInput = ""
+    var reveal by remember { mutableStateOf(false) }
+    var removeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.hasApiKey) { if (state.hasApiKey) { apiKeyInput = ""; reveal = false } }
+    if (removeOpen) AlertDialog(onDismissRequest = { removeOpen = false },
+        title = { Text("Remove Nexus access?") },
+        text = { Text("Saved mods and existing download records remain. A new key is required for live Nexus requests.") },
+        confirmButton = { TextButton(onClick = { removeOpen = false; viewModel.removeApiKey() }) { Text("Remove key") } },
+        dismissButton = { TextButton(onClick = { removeOpen = false }) { Text("Cancel") } })
+    Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 16.dp)
+        .testTag("cbfinal09.nexus.access")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Back") }
+            Text("Nexus access", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
         }
-    }
-
-    Scaffold(
-        topBar = {
-            StardewTopAppBar(
-                title = stringResource(R.string.mods_browse_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (state.hasApiKey) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Outlined.CheckCircle, null, tint = Dark.Forest)
+                    Text("API key saved", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
                 }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (!state.hasApiKey) {
-                item {
-                    StardewCard {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                stringResource(R.string.mods_api_key_title),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                stringResource(R.string.mods_api_key_description),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = apiKeyInput,
-                                onValueChange = { apiKeyInput = it },
-                                label = { Text(stringResource(R.string.mods_api_key_hint)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RectangleShape,
-                                singleLine = true
-                            )
-                            state.apiKeyErrorRes?.let { apiKeyErrorRes ->
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    stringResource(apiKeyErrorRes),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            StardewButton(
-                                onClick = { viewModel.validateAndSaveApiKey(apiKeyInput) },
-                                enabled = apiKeyInput.isNotBlank() && !state.isValidatingKey,
-                                variant = StardewButtonVariant.Action
-                            ) {
-                                if (state.isValidatingKey) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(stringResource(R.string.mods_api_key_save))
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                stringResource(R.string.mods_api_key_get),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    textDecoration = TextDecoration.Underline
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable {
-                                    uriHandler.openUri("https://www.nexusmods.com/users/myaccount?tab=api+access")
-                                }
-                            )
-                        }
-                    }
-                }
-                return@LazyColumn
-            }
-
-            item {
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = { viewModel.search(it) },
-                    placeholder = { Text(stringResource(R.string.mods_search_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RectangleShape,
-                    singleLine = true,
-                    isError = state.searchNeedsMoreCharacters,
-                    supportingText = if (state.searchNeedsMoreCharacters) {
-                        { Text(stringResource(R.string.mods_search_minimum_characters)) }
-                    } else {
-                        null
-                    },
-                    leadingIcon = {
-                        PixelIcon(
-                            pixelData = SearchData,
-                            palette = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            size = 16.dp
-                        )
-                    }
-                )
-            }
-
-            if (state.searchQuery.isBlank()) {
-                item {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = state.category == BrowseCategory.TRENDING,
-                            onClick = { viewModel.loadCategory(BrowseCategory.TRENDING) },
-                            label = { Text(stringResource(R.string.mods_trending)) }, border = null
-                        )
-                        FilterChip(
-                            selected = state.category == BrowseCategory.LATEST,
-                            onClick = { viewModel.loadCategory(BrowseCategory.LATEST) },
-                            label = { Text(stringResource(R.string.mods_latest)) }, border = null
-                        )
-                        FilterChip(
-                            selected = state.category == BrowseCategory.RECENTLY_UPDATED,
-                            onClick = { viewModel.loadCategory(BrowseCategory.RECENTLY_UPDATED) },
-                            label = { Text(stringResource(R.string.mods_recently_updated)) }, border = null
-                        )
-                    }
-                }
-            }
-
-            if (state.isLoading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PixelLoadingSpinner()
-                    }
-                }
-            } else if (browseError != null) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            stringResource(browseError.messageRes),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        when (browseError.action) {
-                            NexusErrorAction.RETRY -> {
-                                Spacer(Modifier.height(16.dp))
-                                StardewButton(onClick = viewModel::retry) {
-                                    Text(stringResource(R.string.action_retry))
-                                }
-                            }
-
-                            NexusErrorAction.REPLACE_API_KEY -> {
-                                Spacer(Modifier.height(16.dp))
-                                StardewButton(onClick = viewModel::removeApiKey) {
-                                    Text(stringResource(R.string.mods_api_key_replace))
-                                }
-                            }
-
-                            NexusErrorAction.NONE -> Unit
-                        }
-                    }
-                }
-            } else if (state.mods.isEmpty() && !state.searchNeedsMoreCharacters) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            stringResource(R.string.mods_no_results),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                Text("Live access is checked by Nexus when you use Discover. A saved key is not proof of a current connection.", color = Dark.Muted)
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Return to Discover") }
+                TextButton(onClick = { removeOpen = true }) { Text("Remove or replace key", color = Dark.Danger) }
             } else {
-                itemsIndexed(state.mods) { index, mod ->
-                    StaggeredAnimatedItem(index = index) {
-                        BrowseModCard(
-                            mod = mod,
-                            isInstalled = state.installedSourceIds.contains(
-                                remoteModSourceIdentifier(mod.sourceId, mod.modId)
-                            ),
-                            onClick = { onModClick(mod.modId, mod.sourceId) }
-                        )
-                    }
+                Text("Connect your Nexus account", color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.mods_api_key_description), color = Dark.Muted)
+                TextField(value = apiKeyInput, onValueChange = { apiKeyInput = it.take(512) },
+                    enabled = !state.isValidatingKey, label = { Text(stringResource(R.string.mods_api_key_hint)) },
+                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { IconButton(onClick = { reveal = !reveal }) {
+                        Icon(if (reveal) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            if (reveal) "Hide API key" else "Show API key")
+                    } }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("cbfinal09.nexus.key"),
+                    colors = flatFieldColors(), isError = state.apiKeyErrorRes != null)
+                state.apiKeyErrorRes?.let { Text(stringResource(it), color = Dark.Danger) }
+                if (state.isValidatingKey) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Button(enabled = apiKeyInput.isNotBlank() && !state.isValidatingKey,
+                    onClick = { viewModel.validateAndSaveApiKey(apiKeyInput) },
+                    modifier = Modifier.fillMaxWidth().testTag("cbfinal09.nexus.connect")) { Text("Validate and save key") }
+                TextButton(onClick = { uriHandler.openUri("https://www.nexusmods.com/users/myaccount?tab=api+access") }) {
+                    Icon(Icons.Outlined.OpenInNew, null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.mods_api_key_get))
                 }
-            }
-
-            if (
-                state.searchQuery.isNotBlank() &&
-                !state.isLoading &&
-                browseError == null &&
-                (state.hasMore || state.isLoadingMore || loadMoreError != null)
-            ) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        when {
-                            state.isLoadingMore -> PixelLoadingSpinner(size = 24.dp)
-                            loadMoreError != null -> {
-                                Text(
-                                    stringResource(loadMoreError.messageRes),
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                when (loadMoreError.action) {
-                                    NexusErrorAction.RETRY -> {
-                                        Spacer(Modifier.height(8.dp))
-                                        StardewButton(onClick = viewModel::loadMore) {
-                                            Text(stringResource(R.string.action_retry))
-                                        }
-                                    }
-
-                                    NexusErrorAction.REPLACE_API_KEY -> {
-                                        Spacer(Modifier.height(8.dp))
-                                        StardewButton(onClick = viewModel::removeApiKey) {
-                                            Text(stringResource(R.string.mods_api_key_replace))
-                                        }
-                                    }
-
-                                    NexusErrorAction.NONE -> Unit
-                                }
-                            }
-
-                            else -> StardewButton(onClick = viewModel::loadMore) {
-                                Text(stringResource(R.string.mods_load_more))
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(Modifier.height(8.dp))
-                TextButton(
-                    onClick = { viewModel.removeApiKey() },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        stringResource(R.string.mods_api_key_remove),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+                Text("Steam is not required. Saved mods remain available without live Nexus access.", color = Dark.Muted,
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }

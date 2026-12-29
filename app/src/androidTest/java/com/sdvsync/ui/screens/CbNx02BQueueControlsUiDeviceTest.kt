@@ -8,7 +8,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sdvsync.mods.ModDownloadRecord
-import com.sdvsync.mods.models.ModDownloadState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -29,12 +28,14 @@ class CbNx02BQueueControlsUiDeviceTest {
     @Test fun queuedCardMovesAndCancelsOnlyItsOwnJob() {
         var up = 0; var down = 0; var cancelled = 0; var paused = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("QUEUED"), ModDownloadState.IDLE,
+            DownloadRecordCard(record("QUEUED"),
                 onReview = {}, onOpenMod = {}, onCancel = {}, onMoveUp = { up++ },
                 onMoveDown = { down++ }, onCancelOne = { cancelled++ }, onPause = { paused++ })
         } }
-        rule.onNodeWithTag("cbnx02b.queue.up").performScrollTo().performClick()
-        rule.onNodeWithTag("cbnx02b.queue.down").performScrollTo().performClick()
+        rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
+        rule.onNodeWithTag("cbnx02b.queue.up").performClick()
+        rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
+        rule.onNodeWithTag("cbnx02b.queue.down").performClick()
         rule.onNodeWithTag("cbnx02b.queue.cancel-one").performScrollTo().performClick()
         rule.onNodeWithTag("cbnx02b.queue.pause").performScrollTo().performClick()
         assertEquals(1, up); assertEquals(1, down)
@@ -44,7 +45,7 @@ class CbNx02BQueueControlsUiDeviceTest {
     @Test fun pausedCardCanResumeWithoutSecondAdmission() {
         var resumed = 0; var fresh = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("PAUSED"), ModDownloadState.IDLE,
+            DownloadRecordCard(record("PAUSED"),
                 onReview = {}, onOpenMod = {}, onCancel = {},
                 onResume = { resumed++ }, onRetryExact = { fresh++ })
         } }
@@ -56,7 +57,7 @@ class CbNx02BQueueControlsUiDeviceTest {
     @Test fun interruptedCardCannotResumeWithoutNewNexusLink() {
         var fresh = 0
         rule.setContent { MaterialTheme {
-            DownloadRecordCard(record("INTERRUPTED"), ModDownloadState.IDLE,
+            DownloadRecordCard(record("INTERRUPTED"),
                 onReview = {}, onOpenMod = {}, onCancel = {}, onRetryExact = { fresh++ })
         } }
         rule.onNodeWithTag("cbnx02b.queue.resume").assertDoesNotExist()

@@ -2,6 +2,7 @@
 """UX-05B-D code/source safety gate. Not a substitute for native runtime tests."""
 from pathlib import Path
 import json
+import re
 ROOT=Path(__file__).resolve().parents[2]
 
 def read(p):
@@ -22,7 +23,7 @@ def check():
     workflow=read('.github/workflows/cinderbox-ux05bd.yml')
     policy=json.loads(read('docs/security/M3_RELEASE_POLICY.json'))
     for text in ('cinderbox.screen.mod-detail','cinderbox.mod-detail.cover',
-                 'cinderbox.mod-detail.compatibility','At a glance','Compatibility',
+                 'cinderbox.mod-detail.compatibility','Provider downloads','Compatibility',
                  'Files & versions','More file download options','StardewBottomBar('):
         assert text in screen, 'UX05BD_DETAIL_MISSING:'+text
     for text in ('ModCompatibility.atLeast(', 'RequirementVerdict.UNKNOWN',
@@ -58,8 +59,9 @@ def check():
     assert 'ux05bd_reference_render.py' in workflow
     assert 'ux05bd-detail-393x852.png' not in workflow or 'ux05bd-detail-${width}x${height}.png' in workflow
     for dangerous in ('startDownload(', 'installFile(', 'deleteRecursively(',
-                      'Runtime.getRuntime()', 'requestShizukuPermission(', 'File('):
+                      'Runtime.getRuntime()', 'requestShizukuPermission('):
         assert dangerous not in screen, 'UX05BD_UNSAFE_PRESENTATION:'+dangerous
+    assert not re.search(r'\bFile\s*\(', screen), 'UX05BD_UNSAFE_FILE_CONSTRUCTOR'
     for setting in ('release_enabled','publication_enabled',
                     'automatic_device_install','device_qualification_complete'):
         assert policy[setting] is False,'UX05BD_RELEASE_GATE_CHANGED:'+setting

@@ -3,11 +3,8 @@ package com.sdvsync.mods
 import android.content.Context
 import com.sdvsync.cinderbox.CinderboxInstallationAdapter
 import com.sdvsync.installation.GameInstallationAdapter
-import com.sdvsync.installation.InstallationCapability
-import com.sdvsync.installation.InstallationLocation
 import com.sdvsync.local.StoragePreflight
 import com.sdvsync.mods.models.ModDownloadProgress
-import com.sdvsync.mods.models.ModDownloadState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,19 +19,18 @@ class ModDownloadManager(private val context: Context,
                       fileId: String = "", requestedJobId: String? = null, forceReview: Boolean = false): ModDownloadAdmission {
         // Storage preflight precedes journal allocation. A failed preflight leaves no ghost QUEUED row.
         val storageReady = runCatching {
-            StoragePreflight.requireWritable(installation.requireLocation(
-                InstallationLocation.MODS, InstallationCapability.MANAGE_MODS))
             StoragePreflight.requireWritable(context.cacheDir)
+            ModFileManager(context, ModManifestParser(), installation).requireDownloadStorage()
         }.isSuccess
-        if (!storageReady) return refused("STORAGE_UNAVAILABLE", modName)
+        if (!storageReady) return refused("STORAGE_UNAVAILABLE")
         if (source == "nexus" && !url.startsWith("https://", ignoreCase = true)) {
-            return refused("INVALID_IDENTITY", modName)
+            return refused("INVALID_IDENTITY")
         }
         val journal = ModDownloadJournal(context)
         val admission = try { journal.admit(modName, source, modId, fileId, requestedJobId) }
                         catch (_: Exception) { ModDownloadAdmission(reason = "JOURNAL_UNAVAILABLE") }
-        if (!admission.accepted) return refused(admission.reason, modName)
-        val id = admission.jobId ?: return refused("JOURNAL_UNAVAILABLE", modName)
+        if (!admission.accepted) return refused(admission.reason)
+        val id = admission.jobId ?: return refused("JOURNAL_UNAVAILABLE")
         return try {
             if (forceReview) ModDownloadService.start(context, url, modName, modId, source, fileId, id, forceReview = true)
             else ModDownloadService.start(context, url, modName, modId, source, fileId, id)
@@ -42,19 +38,18 @@ class ModDownloadManager(private val context: Context,
         } catch (_: Exception) {
             // Do not report success if Android refused to start; this failed attempt stays auditable.
             journal.update(id, "FAILED", detail = "Android could not start download service")
-            refused("START_FAILED", modName)
+            refused("START_FAILED")
         }
     }
 
-    private fun refused(reason: String, modName: String): ModDownloadAdmission {
+    private fun refused(reason: String): ModDownloadAdmission {
         val outcome = ModDownloadAdmission(reason = reason)
         // Never change the progress of an unrelated transfer merely because admission was refused.
-        if (reason == "STORAGE_UNAVAILABLE" || reason == "START_FAILED") {
-            _progress.value = ModDownloadProgress(state = ModDownloadState.ERROR,
-                modName = modName, errorMessage = outcome.userMessage)
-        }
         return outcome
     }
+
+    fun recordsForMod(source: String, modId: String): List<ModDownloadRecord> =
+        NexusDownloadPresentation.scopedRecords(source, modId, ModDownloadJournal(context).list())
 
     fun pause(id: String) { ModDownloadService.pause(context, id) }
     fun resume(id: String) { ModDownloadService.resume(context, id) }

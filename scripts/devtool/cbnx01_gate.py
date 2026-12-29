@@ -106,7 +106,7 @@ required_tokens('app/src/main/java/com/sdvsync/mods/NexusPairingBridge.kt',
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/SettingsScreen.kt',
                 ['cbus05.legacy.toggle', 'if (BuildConfig.CBNX_LAB || legacyEnabled)'])
 required_tokens('app/src/main/java/com/sdvsync/ui/screens/ModDownloadsScreen.kt',
-                ['LaunchedEffect(showLegacy)', 'while (showLegacy)', 'if (showLegacy) Surface'])
+                ['LaunchedEffect(showLegacy, toolsOpen)', 'while (showLegacy && toolsOpen)', 'if (showLegacy) Column'])
 assert 'cinderbox_' not in (ROOT / 'app/src/main/java/com/sdvsync/mods/api/NexusBrowserHandoff.kt').read_text()
 print('CBUS05_STANDARD_DEFAULT_SOURCE_PASS_PHYSICAL_RETIREMENT_PENDING')
 

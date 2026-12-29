@@ -91,6 +91,18 @@ class ModFileManager(
         throw IllegalStateException("No authorized archive storage provider is available", directAvailable.exceptionOrNull())
     }
 
+    /**
+     * Download admission is not install authorization. Check the same archive provider
+     * that will prepare the review, without recovery or a live Mods mutation. Direct
+     * access still receives the existing actual write probe; privileged access is
+     * bounded by the fixed-root worker's review identity and provider authorization.
+     */
+    @Synchronized internal fun requireDownloadStorage() {
+        val backend = archiveBackend()
+        if (backend.id == "DIRECT") com.sdvsync.local.StoragePreflight.requireWritable(modsDir)
+        // Privileged archiveBackend already verifies the fixed-root review identity.
+    }
+
     private fun recoverArchiveBatch(): Boolean = runCatching {
         val provider = batchTransactions.pendingProvider() ?: return@runCatching true
         if (provider == "DIRECT") batchTransactions.recover()

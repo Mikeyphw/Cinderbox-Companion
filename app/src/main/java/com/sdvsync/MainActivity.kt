@@ -610,7 +610,11 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onOpenOperations = { navController.openWorkspaceGlobal("operation_center") },
                 selectedJobId = highlightedDownloadJobId,
                 openDependencyQueue = openDependencyQueue,
-                onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false }
+                onDependencyQueueOpened = { entry.savedStateHandle["openDependencyQueue"] = false },
+                onOpenExactFile = { modId, fileId ->
+                    navController.navigate("mod_detail/${Uri.encode(modId)}/nexus")
+                    navController.currentBackStackEntry?.savedStateHandle?.set("cbnx01_selected_file_id", fileId)
+                }
             )
         }
         composable("smapi_console") {
@@ -809,10 +813,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             val viewModel: ModBrowseViewModel = koinViewModel()
             ModBrowseScreen(
                 viewModel = viewModel,
-                onBack = { navController.popBackStack() },
-                onModClick = { modId, source ->
-                    navController.navigate("mod_detail/$modId/$source")
-                }
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -839,6 +840,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
                 onReviewFiles = {
                     navController.navigate("mod_detail_advanced/" + Uri.encode(modId) + "/" + Uri.encode(source))
                 },
+                onOpenDownloads = { navController.navigate("download_queue") },
                 onSelectTab = { tab ->
                     navController.popBackStack("main", inclusive = false).let { hadMain ->
                         if (!hadMain) navController.navigate("main")

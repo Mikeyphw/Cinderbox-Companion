@@ -35,10 +35,14 @@ class InstallationAdapters(unittest.TestCase):
         manager = self.read("mods/ModDownloadManager.kt")
         service = self.read("mods/ModDownloadService.kt")
         for source in (manager, service):
-            self.assertIn("InstallationLocation.MODS, InstallationCapability.MANAGE_MODS", source)
+            self.assertIn("requireDownloadStorage()", source)
             self.assertIn("StoragePreflight.requireWritable", source)
             self.assertNotIn("CinderboxPaths", source)
-        self.assertIn("fileManager.installation.requireLocation", service)
+        fm = self.read("mods/ModFileManager.kt")
+        self.assertIn("installation.requireLocation(InstallationLocation.MODS,", fm)
+        self.assertIn("InstallationCapability.MANAGE_MODS", fm)
+        self.assertIn("ModFileManager(context, ModManifestParser(), installation)", manager)
+        self.assertIn("fileManager.requireDownloadStorage()", service)
         self.assertLess(manager.index("StoragePreflight.requireWritable"), manager.index("journal.admit("))
 
     def test_selected_inspection_cannot_redirect_steam_operations(self):

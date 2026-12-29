@@ -73,6 +73,7 @@ class NexR5UnifiedDetailTest {
         rule.onNodeWithTag("nex.r5.download-for-review").performClick()
         assertEquals("77", selected)
         assertEquals(1, downloads)
+        rule.onNodeWithTag("cinderbox.mod-detail.list").performScrollToNode(hasTestTag("cinderbox.mod-detail.files"))
         rule.onNodeWithTag("cinderbox.mod-detail.files").assertExists()
         capture("files")
         rule.onNodeWithTag("cinderbox.mod-detail.list")
