@@ -36,3 +36,6 @@ kls_database.db
 /app/src/main/assets/console-bridge.zip
 /bridge/**/obj/
 /bridge/**/bin/
+
+# Generated Cinderbox Performance archive.
+/app/src/main/assets/cinderbox-performance.zip

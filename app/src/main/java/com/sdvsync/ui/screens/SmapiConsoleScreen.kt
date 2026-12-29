@@ -285,6 +285,28 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             else Switch(checked = follow, onCheckedChange = { follow = it })
         }
         if (!historical && !BuildConfig.CBNX_LAB) {
+            val hasPerformanceAsset = remember { runCatching { context.assets.open("cinderbox-performance.zip").use { true } }.getOrDefault(false) }
+            var performanceInstallMessage by remember { mutableStateOf<String?>(null) }
+            if (hasPerformanceAsset) TextButton(enabled = !stagingBridge, onClick = {
+                stagingBridge = true
+                uploadScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val queue = ModReviewQueue(context.filesDir)
+                            check(!queue.hasPending()) { "Finish the existing mod review first" }
+                            val temp = File.createTempFile("performance-", ".zip", context.cacheDir)
+                            try {
+                                context.assets.open("cinderbox-performance.zip").use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                                queue.enqueue(temp, "Cinderbox Performance", "local", "")
+                            } finally { temp.delete() }
+                        }
+                        performanceInstallMessage = "Performance diagnostics staged. Review in Mods, install and restart the game."
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) { performanceInstallMessage = error.message ?: "Unable to stage performance mod" }
+                    finally { stagingBridge = false }
+                }
+            }) { Text("Review performance mod installation") }
+            performanceInstallMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (commandState.ready) "Command bridge ready" else if (commandState.connected) "Game not ready" else "Command bridge", modifier = Modifier.weight(1f))
                 Switch(checked = commandState.enabled, onCheckedChange = { consoleCommands.enable(it) })
