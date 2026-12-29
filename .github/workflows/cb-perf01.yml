@@ -1,0 +1,50 @@
+name: CB-PERF01 managed qualification
+on:
+  push:
+    branches: ['feature/cb-perf*']
+    paths:
+      - 'bridge/CinderboxPerformance/**'
+      - 'bridge/CinderboxPerformance.Tests/**'
+      - 'scripts/bridge/package_performance.py'
+      - 'scripts/devtool/test_cbperf01.py'
+      - '.github/workflows/cb-perf01.yml'
+  pull_request:
+    paths:
+      - 'bridge/CinderboxPerformance/**'
+      - 'bridge/CinderboxPerformance.Tests/**'
+      - 'scripts/bridge/package_performance.py'
+      - 'scripts/devtool/test_cbperf01.py'
+      - '.github/workflows/cb-perf01.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  managed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Source and compatibility contracts
+        run: |
+          python3 -m unittest discover -s scripts/devtool -p test_cbperf01.py -v
+          dotnet run --project bridge/CinderboxPerformance.Tests -c Release
+      - name: Build against pinned Android SMAPI release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-smapi-ref"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/cb-smapi-ref"
+          python3 scripts/bridge/package_performance.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output "$RUNNER_TEMP/cinderbox-performance.zip"
+      - name: Verify standalone archive
+        run: |
+          python3 -c 'import json,os,zipfile; p=os.path.join(os.environ["RUNNER_TEMP"],"cinderbox-performance.zip"); z=zipfile.ZipFile(p); assert sorted(z.namelist())==["CinderboxPerformance/CinderboxPerformance.dll","CinderboxPerformance/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxPerformance/CinderboxPerformance.dll")[:2]==b"MZ"; assert json.loads(z.read("CinderboxPerformance/manifest.json"))["UniqueID"]=="Mikeyphw.CinderboxPerformance"'
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cinderbox-performance-managed
+          path: ${{ runner.temp }}/cinderbox-performance.zip
+          if-no-files-found: error
