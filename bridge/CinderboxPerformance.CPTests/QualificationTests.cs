@@ -52,7 +52,8 @@ internal static class QualificationTests
         var cache = new CpTokenCache(Path.Combine(root, "large-cp07"));
         Check(CpTokenCache.TryParse(json, out var parsed) && JToken.DeepEquals(doc, parsed), "large JSON replay parse parity");
         string key = CpTokenCache.Key("cp07-test", json);
-        Check(cache.TryWrite(key, parsed!) && cache.TryRead(key, out var read) && JToken.DeepEquals(doc, read), "large persistent replay parity");
+        Check(cache.TryWrite(key, parsed!), "large persistent write");
+        Check(cache.TryRead(key, out var read) && JToken.DeepEquals(doc, read), "large persistent replay parity");
         ((JArray)((JObject)read!)["Changes"]!).RemoveAt(0);
         Check(cache.TryRead(key, out var reread) && JToken.DeepEquals(doc, reread), "isolated warm graph");
         Check(!cache.TryRead(CpTokenCache.Key("cp07-test", json + " "), out _), "large source invalidation");
