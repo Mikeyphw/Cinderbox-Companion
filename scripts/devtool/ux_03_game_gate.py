@@ -33,14 +33,14 @@ def check(root: Path=ROOT) -> dict:
     assert 'cinderbox.screen.game' in game and 'cinderbox.game.download-action' in game
     assert 'cinderbox.game.cover' in game and 'cinderbox.game.activity' in game
     assert 'Stardew Valley' in game and 'Connect Steam to download' in game
-    for label in ('Install & download','Modding environment','Storage & recovery','Installation health','Files','Steam game download'):
+    for label in ('Review download requirements','SMAPI & game support','Setup & recovery','Installation health','Advanced game setup'):
         assert label in game, 'UX03_MISSING_APPROVED_SECTION:'+label
     assert 'R43DDestinationPresentation.from(' in game
     assert 'R43DDestinationPresentation.installedLabel(' in game
     assert 'state.primaryGameStatus' in game and 'state.primarySmapiStatus' in game
     assert 'GameDownloadViewModel = koinViewModel()' in game and 'LifecycleResumeEffect(viewModel)' in game
     assert 'if (isSteamConnected) onOpenGameSetup else onConnectSteam' in game
-    assert 'Steam is connected. Game entitlement, access and storage still require verification.' in game
+    assert 'Game entitlement, access and storage still require verification.' in game
     assert 'Not verified' in game and 'Not Steam-verified' not in game
     for unsafe in ('File(', 'deleteRecursively(', 'startDownload(', 'onDownloadButtonClicked(',
                    'startProtectedUpdateConfirmed(', 'installPackage(', 'Runtime.getRuntime()',

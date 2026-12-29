@@ -81,7 +81,7 @@ class UxNativeFidelityCaptureTest {
         capture("game-local")
         navigate(BottomTab.SAVES, "cinderbox.screen.saves")
         capture("saves-local")
-        rule.onNodeWithText("Cloud · Locked").performClick()
+        rule.onNodeWithTag("cinderbox.saves.cloud-tab").performClick()
         rule.onNodeWithText("Cloud saves are optional").assertExists()
         capture("saves-cloud-locked")
         navigate(BottomTab.MODS, "cinderbox.screen.mods")

@@ -31,7 +31,8 @@ internal fun LocalFolderAccessPanel(
     destination: LocalFolderReadPolicy.Destination,
     onFixAccess: () -> Unit,
     onRetryDirect: () -> Unit,
-    showModPreview: Boolean = false
+    showModPreview: Boolean = false,
+    compact: Boolean = false
 ) {
     val context = LocalContext.current.applicationContext
     val access = remember(context) { CinderboxReadAccess(context) }
@@ -39,6 +40,7 @@ internal fun LocalFolderAccessPanel(
     var writeCheck by remember(destination) { mutableStateOf<StorageCheck?>(null) }
     var writeBusy by remember(destination) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
+    var expanded by remember(destination) { mutableStateOf(!compact) }
     var selectionError by remember { mutableStateOf(false) }
     var observation by remember(destination) { mutableStateOf<CinderboxReadAccess.Observation?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -71,6 +73,11 @@ internal fun LocalFolderAccessPanel(
                 else -> "${destination.leaf} · read-only folder access"
             }
         }, style = MaterialTheme.typography.titleSmall)
+        if (compact) Row {
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide access details" else "Access details") }
+            TextButton(onClick = { revision++; onRetryDirect() }) { Text("Retry") }
+        }
+        if (expanded) {
         if (current?.state == LocalFolderState.UNAVAILABLE)
             Text("No usable read provider was observed. Check Shizuku, the selected root mode, or grant the exact folder.",
                 style = MaterialTheme.typography.bodySmall)
@@ -91,7 +98,7 @@ internal fun LocalFolderAccessPanel(
                 }
                 if (preview.mods.size > 80) Text("Showing first 80 readable manifests.", style = MaterialTheme.typography.bodySmall)
             } else {
-                Text("${preview.visibleEntries} top-level entries observed. Installation and updates still require direct write access and normal checks.",
+                Text("${preview.visibleEntries} top-level entries observed. Read access does not authorize writes; deployment and edits require the selected provider and their transaction checks.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -129,8 +136,9 @@ internal fun LocalFolderAccessPanel(
             }
         }
         Row {
-            TextButton(onClick = onFixAccess, modifier = Modifier.weight(1f)) { Text("Fix direct access") }
-            TextButton(onClick = { revision++; onRetryDirect() }, modifier = Modifier.weight(1f)) { Text("Retry") }
+            TextButton(onClick = onFixAccess, modifier = Modifier.weight(1f)) { Text("Manage file access") }
+            if (!compact) TextButton(onClick = { revision++; onRetryDirect() }, modifier = Modifier.weight(1f)) { Text("Retry") }
+        }
         }
     }
 }

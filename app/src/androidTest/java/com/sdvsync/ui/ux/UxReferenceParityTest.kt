@@ -80,7 +80,7 @@ class UxReferenceParityTest {
         selectTab(BottomTab.SAVES, "cinderbox.screen.saves")
         rule.onNodeWithText("My saves").assertExists()
         rule.onNodeWithText("Local saves are always available").assertExists()
-        rule.onNodeWithText("Cloud · Locked").assertExists()
+        rule.onNodeWithTag("cinderbox.saves.cloud-tab").assertExists()
         capture("saves")
     }
 
@@ -97,7 +97,7 @@ class UxReferenceParityTest {
         offlineHome()
         selectTab(BottomTab.SAVES, "cinderbox.screen.saves")
         rule.onNodeWithTag("cinderbox.saves.cloud-pane").assertExists()
-        rule.onNodeWithText("Cloud · Locked").performClick()
+        rule.onNodeWithTag("cinderbox.saves.cloud-tab").performClick()
         rule.onNodeWithText("Cloud saves are optional").assertExists()
         rule.onNodeWithText("Connect Steam").assertExists()
         // No sync or cloud fetch is authorized by clicking the locked pane.

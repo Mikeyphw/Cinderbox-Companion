@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -32,6 +34,7 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
     var search by rememberSaveable { mutableStateOf("") }
     var confirmRestore by remember { mutableStateOf<File?>(null) }
     var confirmCreate by remember { mutableStateOf(false) }
+    var confirmationSave by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedSave) {
         if (requestedSave != null) {
             selected = requestedSave
@@ -52,6 +55,7 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
     val mayWrite = matches && !detail.isLoading && !detail.isRestoring && detail.error == null &&
         !index.loading && index.error == null && index.localKnown && group?.localPresent == true
     val restore = confirmRestore
+    val confirmationMatches = confirmationSave == name && (restore == null || detail.backups.any { it.backupDir == restore })
     if (confirmCreate || restore != null) {
         var stopped by remember(name, restore, confirmCreate) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { confirmRestore = null; confirmCreate = false },
@@ -64,8 +68,8 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                     Text("The game is fully closed")
                 }
             } },
-            confirmButton = { TextButton(enabled = stopped && mayWrite, onClick = {
-                if (name != null && mayWrite) {
+            confirmButton = { TextButton(enabled = stopped && mayWrite && confirmationMatches, onClick = {
+                if (name != null && mayWrite && confirmationMatches) {
                     if (restore != null) model.restoreBackup(restore, stopped)
                     else model.createWorkspaceBackup(name, stopped)
                 }
@@ -79,17 +83,17 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
         item {
             Text(if (name == null) "Save backups" else name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (name != null) OutlinedButton(enabled = !detail.isRestoring, onClick = { selected = null }, border = null) { Text("All saves") }
-                OutlinedButton(enabled = !index.loading && !detail.isRestoring, onClick = {
+                if (name != null) IconButton(enabled = !detail.isRestoring, onClick = { selected = null }) { Icon(Icons.Outlined.ArrowBack, "All saves") }
+                IconButton(enabled = !index.loading && !detail.isRestoring, onClick = {
                     model.loadWorkspaceIndex()
                     name?.let(model::loadBackups)
-                }, border = null) { Text("Refresh") }
+                }) { Icon(Icons.Outlined.Refresh, "Refresh backups") }
                 if (name == null) TextButton(onClick = onOpenSaves) { Text("Local saves") }
             }
             if (index.loading || (matches && (detail.isLoading || detail.isRestoring))) LinearProgressIndicator(Modifier.fillMaxWidth())
             index.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (!index.localKnown && !index.loading) Text("Local presence could not be confirmed. Restore and creation are unavailable.", color = Dark.Warn)
-            if (name == null) OutlinedTextField(search, { search = it.take(120) }, singleLine = true,
+            if (name == null) TextField(search, { search = it.take(120) }, singleLine = true, colors = com.sdvsync.ui.components.flatFieldColors(),
                 label = { Text("Find save or backup") }, modifier = Modifier.fillMaxWidth())
             else if (matches) {
                 detail.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -98,7 +102,7 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                     TextButton(onClick = model::clearRestoreResult) { Text("Dismiss") }
                 }
                 detail.currentMetadata?.let { Text("${it.farmerName} · ${it.displayDate}", color = Dark.Muted) }
-                Button(enabled = mayWrite, onClick = { confirmCreate = true },
+                Button(enabled = mayWrite, onClick = { confirmationSave = name; confirmCreate = true },
                     modifier = Modifier.testTag("cbwork06.backups.create")) { Text("Create backup") }
                 if (group?.localPresent != true && !index.loading)
                     Text("A readable current local save is required for safe restoration. Retained backups remain available for inspection.", color = Dark.Warn)
@@ -109,7 +113,7 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
             if (visible.isEmpty() && !index.loading && index.error == null)
                 item { ModsPanel("No saves or retained backups listed", "Check local access or refresh.") }
             items(visible, key = { it.name }) { row ->
-                ModsEntry(row.name, "${row.retainedCount} retained snapshots",
+                WorkspaceActionRow(Icons.Outlined.Folder, row.name, "${row.retainedCount} retained snapshots · " +
                     if (row.localPresent) "Local save listed" else "Current save not confirmed",
                     onClick = { selected = row.name })
             }
@@ -117,12 +121,12 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
             if (detail.backups.isEmpty() && !detail.isLoading && detail.error == null)
                 item { ModsPanel("No retained snapshots", "Create a backup of the local save or review sync.") }
             items(detail.backups, key = { it.backupDir.name }) { backup ->
-                Card(Modifier.fillMaxWidth()) {
+                WorkspaceSection {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(backup.timestamp, style = MaterialTheme.typography.titleMedium)
                         Text("${backup.fileCount} files · ${android.text.format.Formatter.formatFileSize(androidx.compose.ui.platform.LocalContext.current, backup.totalSize)}")
                         backup.metadata?.let { Text("${it.farmerName} · ${it.displayDate}") }
-                        TextButton(enabled = mayWrite, onClick = { confirmRestore = backup.backupDir },
+                        TextButton(enabled = mayWrite, onClick = { confirmationSave = name; confirmRestore = backup.backupDir },
                             modifier = Modifier.testTag("cbwork06.backups.restore")) { Text("Review restore") }
                     }
                 }
@@ -158,7 +162,9 @@ internal fun WorkspaceSteamAccountScreen(onConnect: () -> Unit, onOpenCloud: () 
                 connection == ConnectionState.DISCONNECTING -> "Disconnecting"
                 else -> "Not connected"
             }
-            ModsPanel(status, if (remembered) "A Steam session is remembered on this device." else "Steam sign-in is optional.") {
+            WorkspaceSection {
+                Text(status, color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+                Text(if (remembered) "A Steam session is remembered on this device." else "Steam sign-in is optional.", color = Dark.Muted)
                 if (account != null && (remembered || loggedIn)) Text(account, color = Dark.Ink)
                 Text("Connection alone does not verify cloud availability or game ownership.", color = Dark.Muted)
                 if (loggedIn) Button(onClick = onOpenCloud, modifier = Modifier.fillMaxWidth()) { Text("Open Steam Cloud") }

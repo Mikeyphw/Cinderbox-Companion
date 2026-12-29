@@ -25,7 +25,6 @@ import org.koin.compose.koinInject
 import com.sdvsync.download.GameRepairPreview
 import com.sdvsync.download.VerifiedGameRepair
 import kotlinx.coroutines.launch
-import com.sdvsync.ui.components.StardewTopAppBar
 import com.sdvsync.ui.components.R44BResponsiveColumn
 import com.sdvsync.ui.components.R44BStatePanel
 import com.sdvsync.ui.policy.R44BStateKind
@@ -69,9 +68,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             InstallationScanner.scan(inspected, packageState.installed, packageState.visibilityKnown)
         }
     }
-    Scaffold(topBar = { StardewTopAppBar("Installation health", navigationIcon = {
-        TextButton(onClick = onBack) { Text("Back") }
-    }) }) { padding ->
+    Scaffold(topBar = { WorkspacePageBar("Installation health", onBack) }) { padding ->
         R44BResponsiveColumn(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
             Text("Read-only checks. Detection is not cryptographic integrity verification.", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
@@ -79,7 +76,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             Text("Mods: ${managed.location(InstallationLocation.MODS)?.path.orEmpty()}",
                 style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = selectedPath, onValueChange = { selectedPath = it },
+            TextField(colors = com.sdvsync.ui.components.flatFieldColors(), value = selectedPath, onValueChange = { selectedPath = it },
                 enabled = !BuildConfig.CBNX_LAB, label = { Text("Game folder to inspect") },
                 modifier = Modifier.fillMaxWidth())
             Text("Inspection only. This does not change where mods, saves or game downloads are managed.",
@@ -99,7 +96,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
                 "download integrity record. Repair never downloads or deletes unrelated files.",
                 style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = repairTarget, onValueChange = {
+            TextField(colors = com.sdvsync.ui.components.flatFieldColors(), value = repairTarget, onValueChange = {
                 repairTarget = it
                 prefs.edit().putString("m10_repair_target", it).apply()
             }, enabled = !BuildConfig.CBNX_LAB,
@@ -153,7 +150,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
                         "Use the existing explicit operation preflight and matching recovery checkpoint.",
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                WorkspaceSection(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text("Destination access: Not tested for writes",
                             style = MaterialTheme.typography.titleSmall)
@@ -220,7 +217,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
 
 @Composable
 private fun HealthRow(title: String, result: InstallAssessment) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    WorkspaceSection(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text("$title: ${result.health.name.replace('_', ' ')}", style = MaterialTheme.typography.titleSmall)
             Text(result.details, style = MaterialTheme.typography.bodySmall)
@@ -231,7 +228,7 @@ private fun HealthRow(title: String, result: InstallAssessment) {
 
 @Composable
 private fun DiscoveryRow(title: String, finding: M23InstallationDiscovery.Finding) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    WorkspaceSection(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text("$title: ${finding.status.name.replace('_', ' ')}",
                 style = MaterialTheme.typography.titleSmall)

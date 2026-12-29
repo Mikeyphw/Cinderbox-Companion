@@ -37,7 +37,7 @@ def check(root:Path=ROOT)->dict:
                 'No local saves found','No cloud saves loaded','Steam Cloud unavailable',
                 'View farm','Backups','Review sync','Sync history','Import & manage saves'):
         assert key in src, 'UX04_MISSING_APPROVED_COPY:'+key
-    for key in ('state.saves.filter','save.hasCloud else save.hasLocal','DashboardViewModel = koinViewModel()',
+    for key in ('state.saves.distinctBy { it.folderName }.filter','save.hasCloud else save.hasLocal','DashboardViewModel = koinViewModel()',
                 'onOpenSave(save.folderName)','onOpenBackups(save.folderName)',
                 'onOpenSyncDetail(save.folderName, save.hasCloud, save.hasLocal)',
                 'onOpenAdvancedSaves','isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))',

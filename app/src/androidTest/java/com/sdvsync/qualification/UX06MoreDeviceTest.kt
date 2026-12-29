@@ -27,6 +27,9 @@ class UX06MoreDeviceTest {
     @Test fun offlineMoreRetainsRealStatusSemanticsAndExplicitActions() {
         var connect = 0
         var settings = 0
+        var storage = 0
+        var nexus = 0
+        var savePrefs = 0
         val fixture = SettingsState(
             isLoggedIn = false,
             hasNexusApiKey = true,  // fixture only: saved key, not proof of authorization
@@ -43,12 +46,15 @@ class UX06MoreDeviceTest {
                 onOpenOperationCenter = {},
                 onOpenInstallationHealth = {},
                 onOpenHelp = {},
-                onOpenAbout = {}
+                onOpenAbout = {},
+                onOpenStorageSettings = { storage++ },
+                onOpenNexus = { nexus++ },
+                onOpenSaveSettings = { savePrefs++ }
             )
         }
         rule.onNodeWithTag("cinderbox.screen.more").assertExists()
         rule.onNodeWithText("Not connected · Local mode").assertExists()
-        rule.onNodeWithText("Dark · default").assertExists()
+        rule.onNodeWithText("App preferences").assertExists()
         rule.onNodeWithText("Key saved").assertExists()
         // Capture the initial approved header/card viewport, not the scrolled test position.
         val bitmap = rule.onRoot().captureToImage().asAndroidBitmap()
@@ -59,7 +65,11 @@ class UX06MoreDeviceTest {
         }
         rule.onNodeWithTag("cinderbox.more.root").performScrollTo().assertExists()
         rule.onNodeWithTag("cinderbox.more.root").performClick()
-        assertTrue("Root row may only navigate to settings", settings == 1)
+        assertTrue("Root row opens storage settings only", storage == 1 && settings == 0)
+        rule.onNodeWithTag("cinderbox.more.nexus").performScrollTo().performClick()
+        assertTrue("Nexus opens dedicated access", nexus == 1 && settings == 0)
+        rule.onNodeWithTag("cinderbox.more.sync").performScrollTo().performClick()
+        assertTrue("Saves opens focused preferences", savePrefs == 1 && settings == 0)
         rule.onNodeWithTag("cinderbox.more.steam-action").performScrollTo().performClick()
         assertTrue("Steam connection is explicit", connect == 1)
         rule.onNodeWithTag("cinderbox.more.help").performScrollTo().assertExists()

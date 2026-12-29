@@ -17,6 +17,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,7 +76,8 @@ fun ApprovedSavesScreen(
     onOpenOperationCenter: () -> Unit = {},
     workspaceTab: WorkspaceTab? = null,
     onOpenCloud: () -> Unit = {},
-    onOpenBackupsWorkspace: () -> Unit = {}
+    onOpenBackupsWorkspace: () -> Unit = {},
+    onFixAccess: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
     var legacyCloudSelected by rememberSaveable { mutableStateOf(false) }
@@ -90,7 +100,7 @@ fun ApprovedSavesScreen(
         if (workspaceTab == null) viewModel.refresh(isUserRefresh = true)
         else viewModel.refreshWorkspaceSaves(includeCloud = cloudSelected)
     }
-    val visible = state.saves.filter { save ->
+    val visible = state.saves.distinctBy { it.folderName }.filter { save ->
         val inPane = if (cloudSelected && workspaceTab != null) when (cloudFilter) {
             "Cloud" -> save.hasCloud
             "Local" -> save.hasLocal && !save.hasCloud
@@ -115,56 +125,49 @@ fun ApprovedSavesScreen(
             )
         }
         item {
-            Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (workspaceTab == WorkspaceTab.CLOUD) "Steam Cloud" else "My saves", color = Dark.Ink,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Bold, fontSize = 25.sp),
-                    modifier = Modifier.semantics { heading() })
-                Text(if (cloudSelected) "Cloud listing and reviewed synchronization." else "Local farms and retained saves.", color = Dark.Muted,
-                    style = MaterialTheme.typography.bodySmall)
+                    style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f).semantics { heading() })
+                IconButton(onClick = { refresh() }, enabled = !state.isLoading && (!cloudSelected || isSteamConnected),
+                    modifier = Modifier.testTag("cbwork06.saves.refresh")) { Icon(Icons.Outlined.Refresh, if (cloudSelected) "Check cloud" else "Scan saves") }
+                IconButton(onClick = if (cloudSelected) onOpenSyncHistory else onOpenBackupsWorkspace) {
+                    Icon(if (cloudSelected) Icons.Outlined.History else Icons.Outlined.Backup,
+                        if (cloudSelected) "Sync history" else "Backups")
+                }
+                if (!cloudSelected) IconButton(onClick = onOpenAdvancedSaves) { Icon(Icons.Outlined.MoreVert, "Import and manage saves") }
             }
         }
         if (workspaceTab == null) item {
-            Surface(color = Dark.Paper, shape = RoundedCornerShape(14.dp),
-                border = null,
-                modifier = Modifier.testTag("cinderbox.saves.cloud-pane")) {
-                Row(Modifier.fillMaxWidth().padding(5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    SavePaneButton("Local saves", selected = !cloudSelected,
-                        modifier = Modifier.weight(1f).testTag("cinderbox.saves.local-tab")) {
-                        legacyCloudSelected = false
-                    }
-                    SavePaneButton(if (isSteamConnected) "Cloud saves" else "Cloud · Locked",
-                        selected = cloudSelected,
-                        modifier = Modifier.weight(1f).testTag("cinderbox.saves.cloud-tab")) {
-                        legacyCloudSelected = true
-                    }
-                }
+            Row(Modifier.fillMaxWidth().testTag("cinderbox.saves.cloud-pane"), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                SavePaneButton("Local saves", !cloudSelected, Modifier.weight(1f).testTag("cinderbox.saves.local-tab")) { legacyCloudSelected = false }
+                SavePaneButton(if (isSteamConnected) "Cloud saves" else "Cloud · Locked", cloudSelected, Modifier.weight(1f).testTag("cinderbox.saves.cloud-tab")) { legacyCloudSelected = true }
             }
         }
-        if (workspaceTab != null) item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = { refresh() }, enabled = !state.isLoading && (!cloudSelected || isSteamConnected),
-                    modifier = Modifier.weight(1f).testTag("cbwork06.saves.refresh")) {
-                    Text(if (cloudSelected) "Check cloud" else "Scan saves")
-                }
-                OutlinedButton(onClick = if (cloudSelected) onOpenSyncHistory else onOpenBackupsWorkspace,
-                    modifier = Modifier.weight(1f), border = null) { Text(if (cloudSelected) "Sync history" else "Backups") }
-            }
-            TextField(search, { search = it.take(120) }, singleLine = true,
-                label = { Text("Find save") }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.saves.search"), colors = com.sdvsync.ui.components.flatFieldColors())
-            if (cloudSelected && state.cloudInventoryKnown && state.localInventoryKnown) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("All", "Cloud", "Local", "Both").forEach { value ->
-                        ModsSmallChip(value, cloudFilter == value) { cloudFilter = value }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextField(search, { search = it.take(120) }, singleLine = true,
+                    placeholder = { Text("Find save") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    modifier = Modifier.weight(1f).testTag("cbwork06.saves.search"), colors = com.sdvsync.ui.components.flatFieldColors())
+                if (cloudSelected && state.cloudInventoryKnown && state.localInventoryKnown) {
+                    var filterOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { filterOpen = true }) { Icon(Icons.Outlined.FilterList, "Filter: $cloudFilter") }
+                        DropdownMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
+                            listOf("All", "Cloud", "Local", "Both").forEach { value ->
+                                DropdownMenuItem(text = { Text(value) }, onClick = { cloudFilter = value; filterOpen = false },
+                                    trailingIcon = if (cloudFilter == value) { { Icon(Icons.Outlined.Check, "Selected") } } else null)
+                            }
+                        }
                     }
                 }
+                if (!cloudSelected && workspaceTab != null) IconButton(onClick = onOpenCloud, modifier = Modifier.testTag("cinderbox.saves.cloud-tab")) { Icon(Icons.Outlined.Cloud, "Steam Cloud") }
             }
             if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.workspaceWarning?.let { Text(it, color = Dark.Warn) }
             state.error?.let { Text(it, color = Dark.Warn) }
             if (state.isStagingMode) Text("Save access points to a staging folder.", color = Dark.Warn)
-            if (!cloudSelected) TextButton(onClick = onOpenCloud) { Text("Review cloud synchronization") }
+            if (!cloudSelected && workspaceTab != null && !state.isLoading && !state.localInventoryKnown)
+                TextButton(onClick = onFixAccess) { Text("Manage file access") }
         }
         if (!cloudSelected && workspaceTab == null) {
             item {
@@ -207,11 +210,14 @@ fun ApprovedSavesScreen(
                     "Local save information is currently unavailable. Existing files were not changed.",
                     "Retry scan", { refresh() })
             }
+        } else if (visible.isEmpty() && (search.isNotBlank() || cloudFilter != "All") && state.saves.isNotEmpty()) {
+            item { SavesEmptyCard("No matching saves", "Clear the search or filter.", "Clear filters", { search = ""; cloudFilter = "All" }) }
         } else if (visible.isEmpty()) {
             item {
                 SavesEmptyCard(if (cloudSelected) "No cloud saves loaded" else "No local saves found",
                     if (cloudSelected) "No Steam Cloud saves were returned. No sync has been started."
-                    else "Check local file access in More. No Steam account is required.")
+                    else "Check local file access in Settings. No Steam account is required.",
+                    if (!cloudSelected) "Manage file access" else null, if (!cloudSelected) onFixAccess else null)
             }
         } else {
             items(visible, key = { it.folderName }) { save ->
@@ -235,7 +241,7 @@ fun ApprovedSavesScreen(
                 Text(if (cloudSelected) "Sync history" else "Scan local saves", color = Dark.Ink)
             }
         }
-        if (workspaceTab != WorkspaceTab.CLOUD) item {
+        if (workspaceTab == null) item {
             OutlinedButton(onClick = onOpenAdvancedSaves, modifier = Modifier.fillMaxWidth(), border = null) {
                 Text("Import & manage saves", color = Dark.Muted)
             }
@@ -245,48 +251,29 @@ fun ApprovedSavesScreen(
 
 @Composable
 private fun SavePaneButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Surface(modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp), color = if (selected) Dark.Mint else Dark.Paper) {
-        Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = if (selected) Dark.Forest else Dark.Muted,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-        }
+    Row(modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Icon(if (label.startsWith("Cloud")) Icons.Outlined.Cloud else Icons.Outlined.Save,
+            label, tint = if (selected) Dark.Forest else Dark.Muted)
     }
 }
 
 @Composable
 private fun SavesNotice(title: String, detail: String) {
-    Surface(color = Dark.Mint, shape = RoundedCornerShape(14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.Top) {
-            Text("✓", color = Dark.Forest, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
-                Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-        }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleSmall)
+        Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 private fun SavesEmptyCard(title: String, detail: String, buttonLabel: String? = null,
                            buttonAction: (() -> Unit)? = null) {
-    Surface(color = Dark.Paper, shape = RoundedCornerShape(20.dp),
-        border = null) {
-        Column(Modifier.fillMaxWidth().padding(23.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("☁", color = Dark.Forest, style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
-            Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-            if (buttonLabel != null && buttonAction != null) {
-                Spacer(Modifier.height(14.dp))
-                Button(onClick = buttonAction,
-                    colors = ButtonDefaults.buttonColors(containerColor = Dark.Mint, contentColor = Dark.Ink)) {
-                    Text(buttonLabel)
-                }
-            }
-        }
+    Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Outlined.FolderOpen, null, tint = Dark.Muted, modifier = Modifier.size(32.dp))
+        Text(title, color = Dark.Ink, style = MaterialTheme.typography.titleMedium)
+        Text(detail, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+        if (buttonLabel != null && buttonAction != null) TextButton(onClick = buttonAction) { Text(buttonLabel) }
     }
 }
 
@@ -295,7 +282,7 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
                             nativeCloud: Boolean = false, syncReady: Boolean = true,
                             onOpenSave: () -> Unit, onOpenBackups: () -> Unit,
                             onReviewSync: () -> Unit, onOpenSaveReview: () -> Unit) {
-    val meta = if (isCloud) save.cloudMeta else save.localMeta
+    val meta = if (isCloud) save.cloudMeta ?: save.localMeta else save.localMeta
     val farmName = meta?.farmName?.takeIf { it.isNotBlank() } ?: save.folderName
     val farmer = meta?.farmerName?.takeIf { it.isNotBlank() } ?: "Farmer details unavailable"
     val season = when (meta?.season) {
@@ -305,51 +292,34 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
         3 -> "Winter"
         else -> "Season unknown"
     }
-    Surface(color = Dark.Paper, shape = RoundedCornerShape(18.dp),
-        border = null,
-        modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.farm-card")) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).background(Dark.Mint, RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center) {
-                    Text("♣", color = Dark.Forest, style = MaterialTheme.typography.titleLarge)
+    val canSync = isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().testTag("cinderbox.saves.farm-card").padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.weight(1f).testTag("cinderbox.saves.review-detail").clickable(role = Role.Button, onClick = onOpenSaveReview),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Outlined.Yard, null, modifier = Modifier.size(38.dp), tint = Dark.Forest)
+            Column(Modifier.weight(1f)) {
+                Text(farmName, color = Dark.Ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("$farmer · ${if (meta == null) "Metadata not available" else "Year ${meta.year}, $season ${meta.dayOfMonth}"}",
+                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                if (nativeCloud) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (save.hasLocal) Icon(Icons.Outlined.Save, "Local listed", modifier = Modifier.size(16.dp), tint = Dark.Muted)
+                    if (save.hasCloud) Icon(Icons.Outlined.Cloud, "Cloud listed, not verified", modifier = Modifier.size(16.dp), tint = Dark.Muted)
                 }
-                Spacer(Modifier.width(11.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(farmName, color = Dark.Ink, style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold)
-                    Text("$farmer · ${if (meta == null) "Metadata not available" else "Year ${meta.year}, $season ${meta.dayOfMonth}"}",
-                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("›", color = Dark.Muted, style = MaterialTheme.typography.titleLarge)
             }
-            Spacer(Modifier.height(12.dp))
-            Text(if (nativeCloud) when {
-                save.hasCloud && save.hasLocal -> "Local and cloud listed · Review required"
-                save.hasCloud -> "Cloud listed · Local copy not confirmed"
-                else -> "Local listed · No cloud counterpart observed"
-            } else if (isCloud) "Cloud copy listed · Not independently verified" else "Local save available",
-                color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+        }
+        if (save.hasLocal && !canSync) IconButton(onClick = onOpenBackups) { Icon(Icons.Outlined.Backup, "Backups for $farmName") }
+        if (canSync) IconButton(onClick = onReviewSync) { Icon(Icons.Outlined.Sync, "Review sync for $farmName") }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Options for $farmName") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Review save details") }, onClick = { menu = false; onOpenSaveReview() })
                 if (save.hasLocal) {
-                    OutlinedButton(onClick = onOpenSave, modifier = Modifier.weight(1f), border = null) {
-                        Text("View farm", color = Dark.Ink, fontSize = 12.sp)
-                    }
-                    OutlinedButton(onClick = onOpenBackups, modifier = Modifier.weight(1f), border = null) {
-                        Text("Backups", color = Dark.Ink, fontSize = 12.sp)
-                    }
+                    DropdownMenuItem(text = { Text("View farm") }, onClick = { menu = false; onOpenSave() })
+                    DropdownMenuItem(text = { Text("Backups") }, onClick = { menu = false; onOpenBackups() })
                 }
-                if (isSteamConnected && syncReady && (save.hasCloud || (nativeCloud && save.hasLocal))) {
-                    OutlinedButton(onClick = onReviewSync, modifier = Modifier.weight(1f), border = null) {
-                        Text("Review sync", color = Dark.Ink, fontSize = 12.sp)
-                    }
-                }
-            }
-            TextButton(onClick = onOpenSaveReview,
-                modifier = Modifier.fillMaxWidth().testTag("cinderbox.saves.review-detail")) {
-                Text("Review save details", color = Dark.Forest)
+                if (canSync) DropdownMenuItem(text = { Text("Review sync") }, onClick = { menu = false; onReviewSync() })
             }
         }
     }

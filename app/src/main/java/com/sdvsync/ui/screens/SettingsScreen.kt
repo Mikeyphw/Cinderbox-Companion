@@ -29,15 +29,8 @@ import com.sdvsync.logging.AppLogger
 import com.sdvsync.ui.policy.DeveloperFeaturePolicy
 import com.sdvsync.steam.SteamBackgroundService
 import com.sdvsync.saves.SaveBackupManager
-import com.sdvsync.ui.components.ArrowLeftData
 import com.sdvsync.ui.components.CinderboxMigrationDialog
-import com.sdvsync.ui.components.PixelDivider
-import com.sdvsync.ui.components.PixelIconButton
-import com.sdvsync.ui.components.StardewButton
 import com.sdvsync.ui.components.StardewButtonVariant
-import com.sdvsync.ui.components.StardewCard
-import com.sdvsync.ui.components.StardewOutlinedButton
-import com.sdvsync.ui.components.StardewTopAppBar
 import com.sdvsync.ui.components.R45SectionIntro
 import com.sdvsync.ui.components.R45AreaGuide
 import com.sdvsync.ui.policy.R45GuideArea
@@ -75,8 +68,12 @@ private fun SectionHeader(text: String) {
 @Composable
 private fun SettingsSectionGap() {
     Spacer(Modifier.height(16.dp))
-    PixelDivider()
-    Spacer(Modifier.height(16.dp))
+
+}
+
+enum class SettingsArea(val title: String) {
+    ALL("Settings"), STORAGE("Storage providers"), SAVES("Saves & backups"), MODS("Mod downloads"), APP("App preferences");
+    companion object { fun from(value: String): SettingsArea = entries.firstOrNull { it.name == value } ?: ALL }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,7 +85,8 @@ fun SettingsScreen(
     onOpenDeveloperDiagnostics: () -> Unit = {},
     onOpenInstallationHealth: () -> Unit = {},
     onOpenOperationCenter: () -> Unit = {},
-    viewModel: SettingsViewModel = koinViewModel()
+    viewModel: SettingsViewModel = koinViewModel(),
+    area: SettingsArea = SettingsArea.ALL
 ) {
     val state by viewModel.state.collectAsState()
     val migrationViewModel: CinderboxMigrationViewModel = koinViewModel()
@@ -99,6 +97,12 @@ fun SettingsScreen(
         mutableStateOf(SteamBackgroundService.isEnabled(context))
     }
     var confirmRoot by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    if (!preLogin && state.isLoggedIn && confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false },
+        title = { Text("Disconnect Steam?") },
+        text = { Text("Forget the remembered Steam session. Local saves and backups remain on this device.") },
+        confirmButton = { TextButton(onClick = { confirmLogout = false; viewModel.logout(); onLogout() }) { Text("Disconnect") } },
+        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } })
     val developerPrefs = remember(context) { context.getSharedPreferences("hidden_developer_features", android.content.Context.MODE_PRIVATE) }
     var developerUnlocked by remember { mutableStateOf(developerPrefs.getBoolean("steam_diagnostics_enabled", false)) }
     var developerTaps by rememberSaveable { mutableIntStateOf(0) }
@@ -117,8 +121,9 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.load()
+    androidx.lifecycle.compose.LifecycleResumeEffect(viewModel, area) {
+        if (area == SettingsArea.ALL || area == SettingsArea.APP) viewModel.load() else viewModel.loadLocal()
+        onPauseOrDispose {}
     }
 
     if (migrationState.showDialog) {
@@ -170,17 +175,7 @@ fun SettingsScreen(
 
     Scaffold(
         topBar = {
-            StardewTopAppBar(
-                title = stringResource(R.string.settings_title),
-                navigationIcon = {
-                    PixelIconButton(
-                        pixelData = ArrowLeftData,
-                        onClick = onBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
+            WorkspacePageBar(area.title, onBack)
         }
     ) { padding ->
         Column(
@@ -191,19 +186,20 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            if (!preLogin) {
+            if (!preLogin && area == SettingsArea.ALL) {
                 R45SectionIntro(
                     "More",
                     "Appearance, permissions and account settings. Sensitive actions retain their confirmations."
                 )
             }
-            if (!preLogin) {
+            if (!preLogin && area == SettingsArea.ALL) {
                 R45AreaGuide(R45GuideArea.MORE)
             }
+            if (area == SettingsArea.ALL || area == SettingsArea.APP) {
             // UX-01: the single approved appearance is fixed and never requires permissions.
             SectionHeader(stringResource(R.string.appearance_section))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Row(Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -219,10 +215,12 @@ fun SettingsScreen(
 
             SettingsSectionGap()
 
+            }
+            if (area == SettingsArea.ALL || area == SettingsArea.STORAGE) {
             // Game mode
             SectionHeader(stringResource(R.string.settings_game_mode_title))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -255,7 +253,7 @@ fun SettingsScreen(
 
             if (state.cinderboxMode && state.hasLegacyCinderboxFiles) {
                 Spacer(Modifier.height(12.dp))
-                StardewCard {
+                WorkspaceSection {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             stringResource(R.string.cinderbox_migrate_settings_title),
@@ -268,7 +266,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(12.dp))
-                        StardewButton(
+                        WorkspacePrimaryButton(
                             onClick = migrationViewModel::showPrompt,
                             variant = StardewButtonVariant.Gold,
                             enabled = !migrationState.isMigrating
@@ -290,7 +288,7 @@ fun SettingsScreen(
             // File access mode
             SectionHeader(stringResource(R.string.settings_file_access))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     if (BuildConfig.CBNX_DEVICE_LAB) {
                         Text("Device lab — live game files", style = MaterialTheme.typography.titleSmall)
@@ -404,10 +402,12 @@ fun SettingsScreen(
 
             SettingsSectionGap()
 
+            }
+            if (area == SettingsArea.ALL || area == SettingsArea.SAVES) {
             // Backups
             SectionHeader(stringResource(R.string.settings_backups_title))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.settings_backups_description),
@@ -423,11 +423,21 @@ fun SettingsScreen(
                         stringResource(R.string.settings_backups_count, sliderValue.roundToInt()),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    var confirmRetention by remember { mutableStateOf<Int?>(null) }
+                    confirmRetention?.let { count ->
+                        AlertDialog(onDismissRequest = { confirmRetention = null; sliderValue = state.maxBackups.toFloat() },
+                            title = { Text("Reduce backup retention?") },
+                            text = { Text("Keep at most $count backups per save. Older retained snapshots may be deleted.") },
+                            confirmButton = { TextButton(onClick = { confirmRetention = null; viewModel.setMaxBackups(count) }) { Text("Apply and prune") } },
+                            dismissButton = { TextButton(onClick = { confirmRetention = null; sliderValue = state.maxBackups.toFloat() }) { Text("Cancel") } })
+                    }
                     Slider(
                         value = sliderValue,
                         onValueChange = { sliderValue = it },
                         onValueChangeFinished = {
-                            viewModel.setMaxBackups(sliderValue.roundToInt())
+                            val count = sliderValue.roundToInt()
+                            if (count < state.maxBackups) confirmRetention = count
+                            else if (count != state.maxBackups) viewModel.setMaxBackups(count)
                         },
                         valueRange =
                         SaveBackupManager.MIN_MAX_BACKUPS.toFloat()..SaveBackupManager.MAX_MAX_BACKUPS.toFloat(),
@@ -439,11 +449,12 @@ fun SettingsScreen(
 
             SettingsSectionGap()
 
+            if (area == SettingsArea.SAVES && !state.isLoggedIn) Text("Automatic cloud sync requires an authorized Steam session.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             // Auto-sync
             if (!preLogin && state.isLoggedIn) {
                 SectionHeader(stringResource(R.string.settings_auto_sync_title))
                 Spacer(Modifier.height(8.dp))
-                StardewCard {
+                WorkspaceSection {
                     Column(modifier = Modifier.padding(12.dp)) {
                         if (state.autoSyncAvailable) {
                             Row(
@@ -482,10 +493,12 @@ fun SettingsScreen(
 
             }
 
+            }
+            if (area == SettingsArea.ALL || area == SettingsArea.MODS) {
             // Mod downloads: approval is optional, but archive safety checks remain mandatory.
             SectionHeader("Mod downloads")
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Row(Modifier.fillMaxWidth().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -504,7 +517,7 @@ fun SettingsScreen(
 
             SectionHeader("Nexus browser downloads")
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Column(Modifier.fillMaxWidth().padding(12.dp)
                     .testTag("cbus01.userscript.guide"),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -549,15 +562,14 @@ fun SettingsScreen(
 
             SettingsSectionGap()
 
+            }
+            if (area == SettingsArea.ALL) {
             // Account
             if (!preLogin && state.isLoggedIn) {
                 SectionHeader(stringResource(R.string.settings_steam_account))
                 Spacer(Modifier.height(8.dp))
-                StardewButton(
-                    onClick = {
-                        viewModel.logout()
-                        onLogout()
-                    },
+                WorkspacePrimaryButton(
+                    onClick = { confirmLogout = true },
                     variant = StardewButtonVariant.Danger
                 ) {
                     Text(stringResource(R.string.settings_logout))
@@ -567,10 +579,12 @@ fun SettingsScreen(
 
             }
 
+            }
+            if (area == SettingsArea.ALL || area == SettingsArea.APP) {
             // About
             SectionHeader(stringResource(R.string.settings_about_title))
             Spacer(Modifier.height(8.dp))
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.settings_about, BuildConfig.VERSION_NAME),
@@ -666,7 +680,7 @@ fun SettingsScreen(
             // Local-first unified operation history; no Steam session required.
             SectionHeader("Operation center")
             Spacer(Modifier.height(8.dp))
-            StardewOutlinedButton(onClick = onOpenOperationCenter, modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSecondaryButton(onClick = onOpenOperationCenter, modifier = Modifier.fillMaxWidth()) {
                 Text("View downloads, mod reviews, sync outcomes and recovery guidance")
             }
             SettingsSectionGap()
@@ -674,14 +688,14 @@ fun SettingsScreen(
             // Local-first installation assessment is available without a Steam session.
             SectionHeader("Installation health")
             Spacer(Modifier.height(8.dp))
-            StardewOutlinedButton(onClick = onOpenInstallationHealth, modifier = Modifier.fillMaxWidth()) {
+            WorkspaceSecondaryButton(onClick = onOpenInstallationHealth, modifier = Modifier.fillMaxWidth()) {
                 Text("Inspect game, Cinderbox, SMAPI and storage")
             }
             SettingsSectionGap()
 
             // Diagnostics
             if (!preLogin) {
-                StardewCard {
+                WorkspaceSection {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -705,12 +719,12 @@ fun SettingsScreen(
             SectionHeader(stringResource(R.string.settings_diagnostics_title))
             Spacer(Modifier.height(8.dp))
             if (developerUnlocked && DeveloperFeaturePolicy.canOpenDiagnostics(context)) {
-                StardewOutlinedButton(onClick = onOpenDeveloperDiagnostics) {
+                WorkspaceSecondaryButton(onClick = onOpenDeveloperDiagnostics) {
                     Text("Developer: Steam diagnostics & 1h connection history")
                 }
                 Spacer(Modifier.height(12.dp))
             }
-            StardewCard {
+            WorkspaceSection {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         stringResource(R.string.settings_share_logs_desc),
@@ -718,10 +732,11 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(12.dp))
-                    StardewOutlinedButton(onClick = { AppLogger.shareLogs(context) }) {
+                    WorkspaceSecondaryButton(onClick = { AppLogger.shareLogs(context) }) {
                         Text(stringResource(R.string.settings_share_logs))
                     }
                 }
+            }
             }
         }
     }
@@ -734,7 +749,7 @@ private fun SAFAccessSection(
     onSelectDirectory: () -> Unit,
     onRevoke: () -> Unit
 ) {
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 stringResource(R.string.settings_saf_title),
@@ -753,7 +768,7 @@ private fun SAFAccessSection(
                     color = MaterialTheme.colorScheme.secondary
                 )
                 Spacer(Modifier.height(8.dp))
-                StardewOutlinedButton(onClick = onRevoke) {
+                WorkspaceSecondaryButton(onClick = onRevoke) {
                     Text(stringResource(R.string.settings_saf_revoke))
                 }
             } else {
@@ -769,7 +784,7 @@ private fun SAFAccessSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
-                StardewOutlinedButton(onClick = onSelectDirectory) {
+                WorkspaceSecondaryButton(onClick = onSelectDirectory) {
                     Text(stringResource(R.string.settings_saf_select))
                 }
             }
@@ -785,7 +800,7 @@ private fun ShizukuStatusSection(
     onRequestPermission: () -> Unit,
     onBindService: () -> Unit
 ) {
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 stringResource(R.string.settings_shizuku_title),
@@ -814,7 +829,7 @@ private fun ShizukuStatusSection(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(Modifier.height(8.dp))
-                    StardewOutlinedButton(onClick = onRequestPermission) {
+                    WorkspaceSecondaryButton(onClick = onRequestPermission) {
                         Text(stringResource(R.string.settings_shizuku_grant_permission))
                     }
                 }
@@ -825,7 +840,7 @@ private fun ShizukuStatusSection(
                         color = MaterialTheme.colorScheme.secondary
                     )
                     Spacer(Modifier.height(8.dp))
-                    StardewOutlinedButton(onClick = onBindService) {
+                    WorkspaceSecondaryButton(onClick = onBindService) {
                         Text(stringResource(R.string.settings_shizuku_connect))
                     }
                 }
@@ -847,10 +862,15 @@ private fun NexusApiKeySection(
     val uriHandler = LocalUriHandler.current
     var showChangeDialog by remember { mutableStateOf(false) }
     var keyInput by remember { mutableStateOf("") }
+    var confirmRemove by remember { mutableStateOf(false) }
+    if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false },
+        title = { Text("Remove Nexus key?") }, text = { Text("Saved mods and download records remain.") },
+        confirmButton = { TextButton(onClick = { confirmRemove = false; onRemoveKey() }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } })
 
     SectionHeader(stringResource(R.string.settings_mods_title))
     Spacer(Modifier.height(8.dp))
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             if (hasKey) {
                 Text(
@@ -878,7 +898,7 @@ private fun NexusApiKeySection(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StardewOutlinedButton(
+                    WorkspaceSecondaryButton(
                         onClick = {
                             keyInput = ""
                             onClearError()
@@ -888,8 +908,8 @@ private fun NexusApiKeySection(
                     ) {
                         Text(stringResource(R.string.settings_nexus_key_change))
                     }
-                    StardewButton(
-                        onClick = onRemoveKey,
+                    WorkspacePrimaryButton(
+                        onClick = { confirmRemove = true },
                         variant = StardewButtonVariant.Danger,
                         enabled = !isValidating
                     ) {
@@ -903,8 +923,9 @@ private fun NexusApiKeySection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                TextField(colors = com.sdvsync.ui.components.flatFieldColors(),
                     value = keyInput,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     onValueChange = {
                         keyInput = it
                         onClearError()
@@ -921,7 +942,7 @@ private fun NexusApiKeySection(
                     }
                 )
                 Spacer(Modifier.height(8.dp))
-                StardewButton(
+                WorkspacePrimaryButton(
                     onClick = { onSaveKey(keyInput) },
                     variant = StardewButtonVariant.Action,
                     enabled = keyInput.isNotBlank() && !isValidating
@@ -955,8 +976,9 @@ private fun NexusApiKeySection(
             title = { Text(stringResource(R.string.settings_nexus_key_change_title)) },
             text = {
                 Column {
-                    OutlinedTextField(
+                    TextField(colors = com.sdvsync.ui.components.flatFieldColors(),
                         value = keyInput,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         onValueChange = {
                             keyInput = it
                             onClearError()
@@ -975,7 +997,7 @@ private fun NexusApiKeySection(
                 }
             },
             confirmButton = {
-                StardewButton(
+                WorkspacePrimaryButton(
                     onClick = {
                         onSaveKey(keyInput)
                         showChangeDialog = false
@@ -994,7 +1016,7 @@ private fun NexusApiKeySection(
                 }
             },
             dismissButton = {
-                StardewButton(onClick = { showChangeDialog = false }) {
+                WorkspacePrimaryButton(onClick = { showChangeDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -1004,7 +1026,7 @@ private fun NexusApiKeySection(
 
 @Composable
 private fun AllFilesAccessSection(permissionGranted: Boolean, accessWorking: Boolean, onGrantPermission: () -> Unit) {
-    StardewCard {
+    WorkspaceSection {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 stringResource(R.string.settings_all_files_title),
@@ -1034,7 +1056,7 @@ private fun AllFilesAccessSection(permissionGranted: Boolean, accessWorking: Boo
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    StardewOutlinedButton(onClick = onGrantPermission) {
+                    WorkspaceSecondaryButton(onClick = onGrantPermission) {
                         Text(stringResource(R.string.settings_all_files_grant))
                     }
                 }
