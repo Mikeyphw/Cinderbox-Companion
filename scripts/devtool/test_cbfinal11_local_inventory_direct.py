@@ -19,6 +19,8 @@ class LocalInventoryDirect(unittest.TestCase):
         self.assertIn('applyInstalledResults(cached.mods, complete = true)', ensure)
         self.assertIn('else loadInstalledMods()', ensure)
         self.assertIn('fileManager.invalidateDisplayInventory()', vm)
+        self.assertIn('if (newInventory) restoreCachedUpdateMetadata()', ensure)
+        self.assertIn('observedRevision = fileManager.inventoryChanges.value.revision', vm.split('catch (e: Exception) {\n                AppLogger.e(TAG, "Failed to load mods"',1)[1].split('finally',1)[0])
     def test_toggle_no_dialog_but_fresh_transaction(self):
         controls = read('ui/screens/LocalProfileControls.kt')
         self.assertIn('model.changeWorkspaceMembership(request.ids, request.enable', controls)

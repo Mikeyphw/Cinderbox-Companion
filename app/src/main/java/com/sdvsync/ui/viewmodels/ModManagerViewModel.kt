@@ -418,9 +418,11 @@ class ModManagerViewModel(
             synchronized(inventoryLock) {
                 val cached = fileManager.cachedDisplayInventory()
                 if (!inventoryLoading && cached != null && inventoryRevision != cached.revision) {
+                    val newInventory = inventoryRevision < 0
                     _state.update { it.copy(isLoading = false, error = null) }
                     applyInstalledResults(cached.mods, complete = true)
                     inventoryRevision = cached.revision
+                    if (newInventory) restoreCachedUpdateMetadata()
                 }
             }
             ensureLocalInventory()
@@ -447,9 +449,11 @@ class ModManagerViewModel(
                 inventoryRevision != fileManager.inventoryChanges.value.revision) {
                 val cached = fileManager.cachedDisplayInventory()
                 if (cached != null && cached.revision == fileManager.inventoryChanges.value.revision) {
+                    val newInventory = inventoryRevision < 0
                     _state.update { it.copy(isLoading = false, error = null) }
                     applyInstalledResults(cached.mods, complete = true)
                     inventoryRevision = cached.revision
+                    if (newInventory) restoreCachedUpdateMetadata()
                 } else loadInstalledMods()
             }
         }
@@ -484,26 +488,7 @@ class ModManagerViewModel(
                 }
                 updateDisplayedMods()
                 loadProfiles()
-                // Cached remote metadata is optional and must not mask a usable local inventory.
-                try {
-                    val versions = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.manifest.version }.toSet()
-                    val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
-                        (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
-                    }
-                    val observations = dataStore.getUpdateObservations()
-                    val lastSuccess = dataStore.getLastUpdateCheck()
-                    val ignored = dataStore.ignoredUpdateVersions()
-                    _state.update {
-                        if (generation != inventoryGeneration.get() || it.installedMods != mods || it.isCheckingUpdates) it else it.copy(
-                            projectionPending = true, rawUpdates = rawUpdates, updates = ModUpdatePolicy.actionable(rawUpdates, ignored),
-                            updateObservations = observations, lastUpdateCheckMs = lastSuccess,
-                            ignoredUpdates = ModUpdatePolicy.ignored(rawUpdates, ignored), updateError = null)
-                    }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (_: Exception) {
-                    _state.update { if (generation == inventoryGeneration.get()) it.copy(updateError = "Cached update metadata unavailable") else it }
-                }
-                updateDisplayedMods()
+                refreshCachedUpdateMetadata(mods, generation)
 
                 // Local inventory refresh deliberately never performs an online update check.
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -529,6 +514,35 @@ class ModManagerViewModel(
                 ensureLocalInventory()
             }
         }
+    }
+
+    /** Also used when a new ViewModel restores the in-memory rows. No network or storage scan. */
+    private suspend fun refreshCachedUpdateMetadata(mods: List<InstalledMod>, generation: Long) {
+        try {
+            val versions = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.manifest.version }.toSet()
+            val rawUpdates = dataStore.getUpdateCache().filterValues { update ->
+                (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
+            }
+            val observations = dataStore.getUpdateObservations()
+            val lastSuccess = dataStore.getLastUpdateCheck()
+            val ignored = dataStore.ignoredUpdateVersions()
+            _state.update {
+                if (generation != inventoryGeneration.get() || it.installedMods != mods || it.isCheckingUpdates) it else it.copy(
+                    projectionPending = true, rawUpdates = rawUpdates, updates = ModUpdatePolicy.actionable(rawUpdates, ignored),
+                    updateObservations = observations, lastUpdateCheckMs = lastSuccess,
+                    ignoredUpdates = ModUpdatePolicy.ignored(rawUpdates, ignored), updateError = null)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            _state.update { if (generation == inventoryGeneration.get()) it.copy(updateError = "Cached update metadata unavailable") else it }
+        }
+        if (generation == inventoryGeneration.get()) updateDisplayedMods()
+    }
+
+    private fun restoreCachedUpdateMetadata() {
+        val mods = _state.value.installedMods
+        val generation = inventoryGeneration.get()
+        viewModelScope.launch(Dispatchers.IO) { refreshCachedUpdateMetadata(mods, generation) }
     }
 
     fun checkForUpdates() {
