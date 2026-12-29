@@ -8,12 +8,18 @@ public sealed class ModEntry : Mod
 {
     private AdapterStatus[] status = [];
     private bool ready;
+    private CpRuntime? cp;
+    private PerformanceConfig config = new();
+    private string cpReason = "not initialized";
 
     public override void Entry(IModHelper helper)
     {
+        config = helper.ReadConfig<PerformanceConfig>();
         helper.Events.GameLoop.GameLaunched += OnLaunched;
-        helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility; no patches are active.", OnStatus);
-        Monitor.Log("Cinderbox Performance initialized in diagnostic mode. No optimization hooks applied.", LogLevel.Info);
+        helper.ConsoleCommands.Add("cb_cp_status", "Report scoped Content Patcher timings and cache counters.", OnCpStatus);
+        helper.ConsoleCommands.Add("cb_cp_mode", "Set Content Patcher mode: off, profile, replay. Replay is experimental and requires restart to affect initial load.", OnCpMode);
+        helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
+        Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
 
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
@@ -38,10 +44,13 @@ public sealed class ModEntry : Mod
             }
             status = Compatibility.Inspect(versions, hints);
             ready = true;
-            Monitor.Log($"Compatibility inventory ready ({status.Length} adapters; 0 enabled). Run cb_perf_status.", LogLevel.Info);
+            CpMode selected = ParseMode(config.ContentPatcherMode);
+            cp = CpRuntime.Install(Helper, Monitor, selected, hints.Contains("ultrasmooth") || hints.Contains("purebinarysave"), out cpReason);
+            Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
         {
+            cp?.Stop(); cp = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
@@ -64,10 +73,42 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = "diagnostic",
-            activeAdapters = 0,
+            mode = cp == null ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true ? 1 : 0,
+            contentPatcher = cp?.Report(),
+            contentPatcherReason = cpReason,
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
+    }
+    private static CpMode ParseMode(string? value) => value?.ToLowerInvariant() switch
+    {
+        "off" => CpMode.Off,
+        "replay" => CpMode.Replay,
+        _ => CpMode.Profile
+    };
+
+    private void OnCpStatus(string command, string[] args)
+    {
+        if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report() }), LogLevel.Info);
+    }
+
+    private void OnCpMode(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("off" or "profile" or "replay"))
+        { Monitor.Log("Usage: cb_cp_mode off|profile|replay", LogLevel.Info); return; }
+        CpMode requested = ParseMode(args[0]);
+        if (cp != null && !cp.SetMode(requested))
+        { Monitor.Log("Replay refused: potential overlapping optimizer or patched target.", LogLevel.Warn); return; }
+        config.ContentPatcherMode = requested.ToString();
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP mode: " + ex.GetType().Name, LogLevel.Warn); }
+        Monitor.Log("CP mode requested: " + requested + "; restart to apply before initial pack load. Cache replay requires qualified hooks and settings.", LogLevel.Info);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) cp?.Stop();
     }
 }

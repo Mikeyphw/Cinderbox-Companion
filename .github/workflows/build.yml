@@ -275,7 +275,7 @@ jobs:
 
       - name: PERF01 compatibility and packaging contracts
         run: |
-          python3 -m unittest discover -s scripts/devtool -p test_cbperf01.py -v
+          python3 -m unittest discover -s scripts/devtool -p 'test_cbperf*.py' -v
           dotnet run --project bridge/CinderboxPerformance.Tests -c Release
           python3 scripts/bridge/package_performance.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output app/src/main/assets/cinderbox-performance.zip
 

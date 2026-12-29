@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROJECT = ROOT / 'bridge/CinderboxPerformance'
 
 
-ANDROID_REFS = ('StardewModdingAPI.dll', 'SMAPI.Toolkit.CoreInterfaces.dll')
+ANDROID_REFS = ('StardewModdingAPI.dll', 'SMAPI.Toolkit.CoreInterfaces.dll', 'SMAPI.Toolkit.dll', 'Newtonsoft.Json.dll', '0Harmony.dll')
 # Compile-only files from Mikeyphw/StardewBuildReferences, commit 36596b49b5b930882cb6c020358a4e151d238ad1.
 GAME_REFS = {
     'Stardew Valley.dll': '7f1e5b8e58d2758b78570ba771bbeb03d33522f62188bf6c32edf0cf626deaee',
@@ -70,6 +70,7 @@ def main():
             build_args.append(f'-p:GameReferenceDir={game}')
         out = work / 'build'
         subprocess.run(['dotnet', 'build', str(PROJECT / 'CinderboxPerformance.csproj'), '-c', 'Release', '-o', str(out), *build_args], check=True)
+        subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'bridge/CinderboxPerformance.CPTests'), '-c', 'Release', f'-p:SmapiReferenceDir={refs}'], check=True)
         dll = out / 'CinderboxPerformance.dll'
         if not dll.is_file() or dll.read_bytes()[:2] != b'MZ':
             raise SystemExit('Performance build did not produce a managed assembly')

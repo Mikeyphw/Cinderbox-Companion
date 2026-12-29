@@ -18,10 +18,10 @@ class PerformanceFoundation(unittest.TestCase):
         project = ET.parse(PROJECT / "CinderboxPerformance.csproj")
         self.assertEqual(project.findtext(".//TargetFramework"), "net10.0")
         refs = {item.get("Include"): item.get("Private") for item in project.findall(".//Reference")}
-        self.assertEqual(refs, {"StardewModdingAPI": "false", "SMAPI.Toolkit.CoreInterfaces": "false", "Stardew Valley": "false", "StardewValley.GameData": "false", "MonoGame.Framework": "false"})
+        self.assertEqual(refs, {"StardewModdingAPI": "false", "SMAPI.Toolkit.CoreInterfaces": "false", "SMAPI.Toolkit": "false", "Newtonsoft.Json": "false", "0Harmony": "false", "Stardew Valley": "false", "StardewValley.GameData": "false", "MonoGame.Framework": "false"})
         self.assertNotIn("Dependencies", manifest)
 
-    def test_diagnostic_only_adapter_contract(self):
+    def test_adapter_inventory_and_scoped_cp_contract(self):
         source = (PROJECT / "ModEntry.cs").read_text()
         registry = (PROJECT / "Compatibility.cs").read_text()
         for expected in ("Pathoschild.ContentPatcher", "spacechase0.SpaceCore",
@@ -29,7 +29,7 @@ class PerformanceFoundation(unittest.TestCase):
                          "PeacefulEnd.CustomCompanions", "ultrasmooth", "purebinarysave"):
             self.assertIn(expected, registry)
         for expected in ("GameLaunched += OnLaunched", "cb_perf_status",
-                         "activeAdapters = 0", "schema = 1", "CBPERF_STATUS"):
+                         "activeAdapters = cp?.IsActive == true ? 1 : 0", "schema = 1", "CBPERF_STATUS"):
             self.assertIn(expected, source)
         for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start(", "UpdateTicked +="):
             self.assertNotIn(prohibited, source + registry)
@@ -46,6 +46,8 @@ class PerformanceFoundation(unittest.TestCase):
             with zipfile.ZipFile(archive, "w") as z:
                 z.writestr("StardewModdingAPI.dll", b"MZandroid")
                 z.writestr("smapi-internal/SMAPI.Toolkit.CoreInterfaces.dll", b"MZtoolkit")
+                for name in ("SMAPI.Toolkit.dll", "Newtonsoft.Json.dll", "0Harmony.dll"):
+                    z.writestr("smapi-internal/" + name, b"MZreference")
                 z.writestr("smapi-internal/Other.dll", b"MZunused")
             package.collect_android_references([archive], refs)
             self.assertEqual({p.name for p in refs.iterdir()}, set(package.ANDROID_REFS))

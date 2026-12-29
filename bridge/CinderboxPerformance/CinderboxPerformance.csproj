@@ -9,6 +9,9 @@
   <ItemGroup>
     <Reference Include="StardewModdingAPI" HintPath="$(SmapiReferenceDir)/StardewModdingAPI.dll" Private="false" />
     <Reference Include="SMAPI.Toolkit.CoreInterfaces" HintPath="$(SmapiReferenceDir)/SMAPI.Toolkit.CoreInterfaces.dll" Private="false" />
+    <Reference Include="SMAPI.Toolkit" HintPath="$(SmapiReferenceDir)/SMAPI.Toolkit.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(GameReferenceDir)' != ''">
     <Reference Include="Stardew Valley" HintPath="$(GameReferenceDir)/Stardew Valley.dll" Private="false" />
@@ -19,5 +22,6 @@
     <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll')" Text="Set SmapiReferenceDir to the extracted Cinderbox SMAPI Android release directory." />
     <Error Condition="!Exists('$(SmapiReferenceDir)/SMAPI.Toolkit.CoreInterfaces.dll')" Text="The pinned Android SMAPI release must contain SMAPI.Toolkit.CoreInterfaces.dll." />
     <Error Condition="'$(GameReferenceDir)' != '' And (!Exists('$(GameReferenceDir)/Stardew Valley.dll') Or !Exists('$(GameReferenceDir)/StardewValley.GameData.dll') Or !Exists('$(GameReferenceDir)/MonoGame.Framework.dll'))" Text="The pinned game reference directory is incomplete." />
+    <Error Condition="!Exists('$(SmapiReferenceDir)/SMAPI.Toolkit.dll') Or !Exists('$(SmapiReferenceDir)/Newtonsoft.Json.dll') Or !Exists('$(SmapiReferenceDir)/0Harmony.dll')" Text="CP adapter requires the matching Android SMAPI Toolkit, Newtonsoft and Harmony references." />
   </Target>
 </Project>
