@@ -1,5 +1,7 @@
 package com.sdvsync.ui.screens
 
+import com.sdvsync.util.JsonText
+
 import android.content.Intent
 import org.json.JSONArray
 import androidx.compose.foundation.layout.*
@@ -375,7 +377,7 @@ internal fun NexusPairingPanel() {
                 val prefs = context.getSharedPreferences("cinderbox_mod_download_journal_v1",
                     android.content.Context.MODE_PRIVATE)
                 val raw = requireNotNull(prefs.getString("records", null)) { "Journal unavailable" }
-                val data = JSONArray(raw)
+                val data = JSONArray(JsonText.comments(raw))
                 check(data.length() <= 60) { "Journal oversized" }
                 val identities = mutableSetOf<String>()
                 (0 until data.length()).map { index ->

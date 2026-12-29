@@ -1,5 +1,7 @@
 package com.sdvsync.steam
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -39,7 +41,7 @@ object SteamDiagnostics {
         runCatching {
             val raw = context!!.getSharedPreferences("steam_diagnostics_history", Context.MODE_PRIVATE)
                 .getString("events", "[]") ?: "[]"
-            val arr = JSONArray(raw)
+            val arr = JSONArray(JsonText.comments(raw))
             val restored = (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val time = obj.optLong("t")

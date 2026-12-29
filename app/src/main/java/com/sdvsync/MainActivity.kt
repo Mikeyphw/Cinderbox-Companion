@@ -135,6 +135,7 @@ import org.koin.core.parameter.parametersOf
 
 class MainActivity : ComponentActivity() {
     private var openDownloadsRequested by mutableStateOf(false)
+    private var openConsoleRequested by mutableStateOf(false)
     private var nxmNotice by mutableStateOf<String?>(null)
     private var highlightedDownloadJobId by mutableStateOf<String?>(null)
 
@@ -191,6 +192,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         openDownloadsRequested = !isUserscriptWakeScheme(intent) && intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
         highlightedDownloadJobId = if (isUserscriptWakeScheme(intent)) null else intent?.getStringExtra("cinderbox_download_job_id")
+        consumeConsoleShortcut(intent)
         handleIncomingIntent(intent)
         // Only launch a foreground service from a STARTED (visible) Activity.
         // The service remains active while the app is backgrounded and until logout/opt-out.
@@ -224,6 +226,14 @@ class MainActivity : ComponentActivity() {
                         openDownloadsRequested = false
                     }
                 }
+                LaunchedEffect(openConsoleRequested) {
+                    if (openConsoleRequested) {
+                        if (navController.currentDestination?.route != "main" &&
+                            !navController.popBackStack("main", inclusive = false)) navController.navigate("main")
+                        navController.currentBackStackEntry?.savedStateHandle?.set("switchToTab", PrimaryNavigationPolicy.CONSOLE)
+                        openConsoleRequested = false
+                    }
+                }
                 LaunchedEffect(nxmNotice) {
                     nxmNotice?.let { message ->
                         // Do not clear the LaunchedEffect key before the suspending
@@ -253,7 +263,16 @@ class MainActivity : ComponentActivity() {
             highlightedDownloadJobId = intent.getStringExtra("cinderbox_download_job_id")
             openDownloadsRequested = true
         }
+        consumeConsoleShortcut(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun consumeConsoleShortcut(intent: Intent?) {
+        if (!BuildConfig.CBNX_LAB && intent?.getBooleanExtra(com.sdvsync.console.ConsoleShortcutActivity.EXTRA_OPEN_CONSOLE, false) == true) {
+            // This extra grants read-only navigation, never overlay start or command authority.
+            intent.removeExtra(com.sdvsync.console.ConsoleShortcutActivity.EXTRA_OPEN_CONSOLE)
+            openConsoleRequested = true
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

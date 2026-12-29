@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.BuildConfig
 import com.sdvsync.cinderbox.CinderboxLabBoundary
@@ -48,7 +50,7 @@ internal object NexusLab04SyntheticTransaction {
     private fun stored(journal: File): JSONObject? {
         if (!journal.exists()) return null
         check(journal.isFile && journal.length() in 1L..2048L) { "LAB04_JOURNAL_INVALID_SIZE" }
-        val data = JSONObject(journal.readText())
+        val data = JSONObject(JsonText.comments(journal.readText()))
         check(data.length() == 8 && NexusLab04SyntheticPolicy.validReceipt(
             data.getString("schema"), data.getString("scope"),
             data.getString("source_provenance"), data.getString("archive_sha256"),

@@ -201,7 +201,7 @@ class R48RealActivityDeviceTest {
         checkpoint("tabs", "console")
         primary(PrimaryDestination.CONSOLE).performClick().assertIsSelected()
         rule.onNodeWithTag("cbfinal.console.screen").assertExists()
-        rule.onNodeWithText("Select SMAPI-latest.txt").assertExists()
+        rule.onNodeWithText("Select SMAPI log file").assertExists()
         assertFivePrimaryTabs()
         primary(PrimaryDestination.GAME).performClick().assertIsSelected()
         rule.onNodeWithText("Stardew Valley").assertExists()

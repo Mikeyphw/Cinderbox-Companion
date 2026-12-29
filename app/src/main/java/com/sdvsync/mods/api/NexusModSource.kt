@@ -1,5 +1,7 @@
 package com.sdvsync.mods.api
 
+import com.sdvsync.util.JsonText
+
 import com.sdvsync.BuildConfig
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.models.ModSearchResult
@@ -322,7 +324,7 @@ class NexusModSource(private val httpClient: OkHttpClient, private val dataStore
     }
 
     private fun parseJsonObject(body: String, endpoint: String): JSONObject = try {
-        JSONObject(body)
+        JSONObject(JsonText.comments(body))
     } catch (e: Exception) {
         throw NexusApiException(
             NexusApiFailure.INVALID_RESPONSE,
@@ -332,7 +334,7 @@ class NexusModSource(private val httpClient: OkHttpClient, private val dataStore
     }
 
     private fun parseJsonArray(body: String, endpoint: String): JSONArray = try {
-        JSONArray(body)
+        JSONArray(JsonText.comments(body))
     } catch (e: Exception) {
         throw NexusApiException(
             NexusApiFailure.INVALID_RESPONSE,

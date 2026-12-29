@@ -208,7 +208,7 @@ fun ApprovedModsScreen(
         if (workspaceTab == null) item { ModQueueActivity(onOpenQueue) }
         when (pane) {
             ModsPane.INSTALLED -> {
-                if (state.error == null && !state.isLoading) item {
+                if (state.error == null && (!state.isLoading || state.installedMods.isNotEmpty())) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
                             enabled = !state.isLoading && !profileBusy, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Search installed mods") },
@@ -258,7 +258,7 @@ fun ApprovedModsScreen(
                             TextButton(onClick = viewModel::clearProfileMessage) { Text("Dismiss") }
                         }
                     }
-                    if (state.projectionPending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.projectionPending || state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (state.selectionMode) {
@@ -283,7 +283,7 @@ fun ApprovedModsScreen(
                     }
                 }
                 when {
-                    state.isLoading -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
+                    state.isLoading && state.installedMods.isEmpty() -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
                     state.error != null -> item {
                         ModsPanel("Mods could not be loaded", state.error.orEmpty()) {
                             com.sdvsync.ui.components.LocalFolderAccessPanel(

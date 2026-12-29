@@ -54,9 +54,9 @@ class ProfileWorkspace(unittest.TestCase):
 
     def test_manifest_errors_do_not_hide_profiles(self):
         manager = self.read("mods/ModFileManager.kt")
-        self.assertIn('rejectInvalidKnownIdentity = true', manager)
+        self.assertNotIn('rejectInvalidKnownIdentity = true', manager.split('private fun profileInventoryReview', 1)[1].split('fun observeProfileInventory', 1)[0])
         self.assertIn('mods.none { it.manifest.uniqueID.lowercase(Locale.ROOT) in invalidIds }', manager)
-        self.assertIn('also(ModOrganization::validateInventory)', manager)
+        self.assertIn('require(ModTreePaths.disjoint(observed.mods.map { it.folderName }))', manager)
 
 if __name__ == '__main__':
     unittest.main()

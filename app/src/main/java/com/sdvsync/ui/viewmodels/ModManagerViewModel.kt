@@ -410,11 +410,11 @@ class ModManagerViewModel(
 
     /** Downloads uses the review state only; local inventory is loaded on local screen entry. */
     fun setLocalInventoryVisible(visible: Boolean) {
-        localInventoryVisible.set(visible)
-        if (visible) {
+        val wasVisible = localInventoryVisible.getAndSet(visible)
+        if (visible && !wasVisible) {
             // Retry a failed scan on re-entry (e.g. after returning from permissions).
             synchronized(inventoryLock) {
-                if (_state.value.error != null && !inventoryLoading) inventoryRevision = -1L
+                if (!inventoryLoading) inventoryRevision = -1L
             }
             ensureLocalInventory()
             loadProfiles()

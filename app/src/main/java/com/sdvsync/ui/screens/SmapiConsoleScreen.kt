@@ -1,11 +1,17 @@
 package com.sdvsync.ui.screens
 
-import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import android.net.Uri
-import android.os.ParcelFileDescriptor
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,134 +25,235 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.sdvsync.console.*
+import com.sdvsync.BuildConfig
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import java.io.IOException
+import android.content.ClipboardManager
+import android.content.ClipData
+import org.koin.compose.koinInject
+import java.text.DateFormat
+import java.util.Date
 
-/**
- * A bounded, read-only view of an explicitly selected SMAPI log.
- * No permission escalation, fabricated connection, shell input or command delivery.
- * A new session may replace its log; re-open the document if the provider retains the old inode.
- */
-private suspend fun readLogTail(context: Context, uri: Uri): List<String> = withContext(Dispatchers.IO) {
-    val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
-        ?: throw IOException("Cannot open SMAPI log")
-    ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-        val channel = input.channel
-        val size = channel.size()
-        val start = (size - 128 * 1024).coerceAtLeast(0L)
-        channel.position(start)
-        val bytes = ByteArray((size - start).toInt())
-        var offset = 0
-        while (offset < bytes.size) {
-            val count = input.read(bytes, offset, bytes.size - offset)
-            if (count <= 0) break
-            offset += count
-        }
-        decodeLogTail(bytes, offset, start > 0)
-    }
-}
-
+/** Shared read-only console. Navigation never creates an independent tailer. */
 @Composable
 fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
+    val engine: LiveConsoleEngine = koinInject()
+    val state by engine.state.collectAsState()
     val context = LocalContext.current
+    val overlayStatus by ConsoleOverlayService.status.collectAsState()
+    var overlayMessage by remember { mutableStateOf<String?>(null) }
+    val overlayPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        overlayMessage = if (Settings.canDrawOverlays(context))
+            "Overlay allowed. Tap Floating console to start." else "Display over other apps permission was not granted."
+    }
+    var notificationsEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    fun enableNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else runCatching { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
+    }
+    fun toggleOverlay() {
+        overlayMessage = null
+        if (overlayStatus == OverlayStatus.RUNNING) {
+            ConsoleOverlayService.stop(context)
+        } else if (Settings.canDrawOverlays(context)) {
+            ConsoleOverlayService.start(context)
+        } else try {
+            overlayPermission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")))
+        } catch (_: RuntimeException) {
+            overlayMessage = "Enable Display over other apps for Companion in Android settings."
+        }
+    }
     val owner = LocalLifecycleOwner.current
-    var selectedUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var paused by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(engine, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            val lease = engine.acquire()
+            try { awaitCancellation() } finally { lease.close() }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) engine.select(ConsoleMode.DOCUMENT, uri)
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) engine.select(ConsoleMode.TREE, uri)
+    }
+    var historicalId by rememberSaveable { mutableStateOf<String?>(null) }
     var follow by rememberSaveable { mutableStateOf(true) }
     var search by rememberSaveable { mutableStateOf("") }
     var level by rememberSaveable { mutableStateOf(LogLevel.ALL.name) }
     var filterOpen by remember { mutableStateOf(false) }
-    var lines by remember { mutableStateOf(emptyList<String>()) }
-    var failure by remember { mutableStateOf(false) }
-    var observed by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            selectedUri = uri.toString()
-            lines = emptyList()
-            failure = false
-            observed = false
-            paused = false
-        }
+    var menuOpen by remember { mutableStateOf(false) }
+    var historyOpen by remember { mutableStateOf(false) }
+    var clearOpen by remember { mutableStateOf(false) }
+    var uploadConfirm by remember { mutableStateOf(false) }
+    var uploading by remember { mutableStateOf(false) }
+    var uploadedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
+    val uploadScope = rememberCoroutineScope()
+    fun copyUrl(url: String) {
+        (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+            .setPrimaryClip(ClipData.newPlainText("SMAPI log URL", url))
     }
-
-    LaunchedEffect(selectedUri, paused, owner) {
-        val uri = selectedUri?.let(Uri::parse) ?: return@LaunchedEffect
-        if (paused) return@LaunchedEffect
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
+    if (uploadConfirm) AlertDialog(onDismissRequest = { uploadConfirm = false },
+        title = { Text("Upload SMAPI log?") },
+        text = { Text("Uploads the complete current log (up to 8 MiB) to smapi.io. Anyone with the link can view it; logs may contain personal information. The link will be copied to your clipboard.") },
+        confirmButton = { TextButton(onClick = {
+            uploadConfirm = false; uploading = true; uploadError = null; uploadedUrl = null
+            uploadScope.launch {
                 try {
-                    lines = readLogTail(context, uri)
-                    failure = false
-                    observed = true
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    failure = true
-                }
-                delay(1200)
+                    uploadedUrl = engine.uploadCurrentLog()
+                    copyUrl(requireNotNull(uploadedUrl))
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { uploadError = "Upload or clipboard failed. Check the log, storage access and internet connection; retry if needed." }
+                finally { uploading = false }
             }
-        }
-    }
-
-    val visible = remember(lines, level, search) {
-        val selected = LogLevel.valueOf(level)
+        }) { Text("Upload and copy URL") } },
+        dismissButton = { TextButton(onClick = { uploadConfirm = false }) { Text("Cancel") } })
+    val archive = state.history.firstOrNull { it.id == historicalId }
+    val selected = archive ?: state.current
+    val historical = archive != null
+    val listState = rememberLazyListState()
+    val visible = remember(selected?.lines, level, search) {
+        val wanted = LogLevel.valueOf(level)
         var current: LogLevel? = null
-        lines.mapNotNull { line ->
+        selected?.lines.orEmpty().mapNotNull { line ->
             logLevel(line)?.let { current = it }
-            if ((selected == LogLevel.ALL || selected == current) &&
-                line.contains(search, ignoreCase = true)) line to current else null
+            if ((wanted == LogLevel.ALL || wanted == current) && line.contains(search, ignoreCase = true))
+                line to current else null
         }
     }
-    LaunchedEffect(visible, follow) {
-        if (follow && visible.isNotEmpty()) listState.scrollToItem(visible.lastIndex)
+    LaunchedEffect(visible, follow, historical) {
+        if (follow && !historical && visible.isNotEmpty()) listState.scrollToItem(visible.lastIndex)
     }
+    LaunchedEffect(historicalId) { if (historicalId != null && visible.isNotEmpty()) listState.scrollToItem(0) }
+    LaunchedEffect(historicalId, state.history) {
+        if (historicalId != null && archive == null) historicalId = null
+    }
+    fun openFile() { picker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) }
 
-    Column(Modifier.fillMaxSize().testTag("cbfinal.console.screen").padding(horizontal = 12.dp)) {
+    if (clearOpen) AlertDialog(onDismissRequest = { clearOpen = false },
+        title = { Text("Clear saved sessions?") },
+        text = { Text("Deletes archived console snapshots on this device. The current session and actual SMAPI log are retained.") },
+        confirmButton = { TextButton(onClick = { clearOpen = false; historicalId = null; engine.clearHistory() }) { Text("Clear history") } },
+        dismissButton = { TextButton(onClick = { clearOpen = false }) { Text("Cancel") } })
+
+    Column(Modifier.fillMaxSize().background(Dark.Background).testTag("cbfinal.console.screen").padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
             Text("Console", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { picker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) }) {
-                Icon(Icons.Outlined.FolderOpen, "Open SMAPI log")
-            }
-            IconButton(onClick = { paused = !paused }, enabled = selectedUri != null) {
-                Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, if (paused) "Resume" else "Pause")
+            InlineAction(if (state.status == ConsoleStatus.PAUSED) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                if (state.status == ConsoleStatus.PAUSED) "Resume live console" else "Pause live console",
+                !historical, { engine.pause(state.status != ConsoleStatus.PAUSED) })
+            Box {
+                InlineAction(Icons.Outlined.History, "Session history", true, { historyOpen = true })
+                DropdownMenu(expanded = historyOpen, onDismissRequest = { historyOpen = false }) {
+                    DropdownMenuItem(text = { Text("Live session") }, onClick = { historicalId = null; historyOpen = false })
+                    state.history.forEach { session ->
+                        DropdownMenuItem(text = { Column {
+                            Text(DateFormat.getDateTimeInstance().format(Date(session.startedAt)))
+                            Text("${session.source} · ${session.lines.size} lines", style = MaterialTheme.typography.bodySmall)
+                        } }, onClick = { historicalId = session.id; historyOpen = false })
+                    }
+                    DropdownMenuItem(text = { Text("Clear saved sessions") }, enabled = state.history.isNotEmpty(),
+                        onClick = { historyOpen = false; clearOpen = true })
+                }
             }
             Box {
-                IconButton(onClick = { filterOpen = true }) { Icon(Icons.Outlined.FilterList, "Filter log levels") }
+                InlineAction(Icons.Outlined.MoreVert, "Console options", true, { menuOpen = true })
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Automatic log discovery") }, onClick = {
+                        menuOpen = false; historicalId = null; engine.select(ConsoleMode.AUTO)
+                    })
+                    DropdownMenuItem(text = { Text("Select SMAPI log file") }, enabled = !BuildConfig.CBNX_LAB, onClick = { menuOpen = false; historicalId = null; openFile() })
+                    DropdownMenuItem(text = { Text("Select ErrorLogs folder") }, enabled = !BuildConfig.CBNX_LAB, onClick = {
+                        menuOpen = false; historicalId = null; folderPicker.launch(null)
+                    })
+                    DropdownMenuItem(text = { Text(if (uploading) "Uploading log…" else "Upload log to smapi.io") },
+                        enabled = !BuildConfig.CBNX_LAB && !historical && selected != null &&
+                            state.status != ConsoleStatus.NO_LOG && !uploading,
+                        onClick = { menuOpen = false; uploadConfirm = true })
+                    DropdownMenuItem(text = { Text("Retry log access") }, onClick = { menuOpen = false; engine.retry() })
+                }
+            }
+        }
+        val status = when {
+            historical -> "Saved session · ${archive?.ended ?: "Closed"}"
+            state.status == ConsoleStatus.PAUSED -> "Paused"
+            state.status == ConsoleStatus.WATCHING -> "Watching · ${state.provider} · read only"
+            state.status == ConsoleStatus.NO_LOG -> "No readable SMAPI log found"
+            else -> "Discovering SMAPI logs…"
+        }
+        Text(status, color = if (state.status == ConsoleStatus.NO_LOG && !historical) Dark.Warn else Dark.Muted,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbfinal11.console.status"))
+        if (!BuildConfig.CBNX_LAB) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { toggleOverlay() }, enabled = overlayStatus != OverlayStatus.STARTING,
+                    modifier = Modifier.testTag("cbfinal11.overlay.toggle")) {
+                    Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(when (overlayStatus) {
+                        OverlayStatus.RUNNING -> "Close floating console"
+                        OverlayStatus.STARTING -> "Starting floating console…"
+                        else -> "Floating console"
+                    })
+                }
+                if (overlayStatus == OverlayStatus.RUNNING)
+                    Text("Visible over other apps", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            if (!notificationsEnabled) TextButton(onClick = { enableNotifications() }) { Text("Enable console notifications") }
+            (overlayMessage ?: if (overlayStatus == OverlayStatus.FAILED)
+                "Floating console could not start. Check overlay permission and retry." else null)?.let {
+                Text(it, color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (uploading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        uploadError?.let { Text(it, color = Dark.Warn, style = MaterialTheme.typography.bodySmall) }
+        uploadedUrl?.let { url ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(url, modifier = Modifier.weight(1f), color = Dark.Ink, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { copyUrl(url) }) { Text("Copy URL") }
+            }
+        }
+        selected?.let { Text(it.source, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
+        state.sourceError?.let { Text(it, color = Dark.Warn, style = MaterialTheme.typography.bodySmall) }
+        if (state.historyError) Text("Could not save or read session history.", color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
+        if (state.status == ConsoleStatus.NO_LOG && state.current != null && !historical)
+            Text("Showing the last readable session.", color = Dark.Warn, style = MaterialTheme.typography.bodySmall)
+        if ((selected?.gaps ?: 0) > 0) Text("Some earlier output was outside the retained read window.", color = Dark.Warn,
+            style = MaterialTheme.typography.bodySmall)
+        if (selected?.trimmed == true) Text("Older lines trimmed to the session history limit.", color = Dark.Muted,
+            style = MaterialTheme.typography.bodySmall)
+        if (selected == null && !historical) TextButton(onClick = { openFile() }, enabled = !BuildConfig.CBNX_LAB) { Text("Select SMAPI log file") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextField(value = search, onValueChange = { search = it.take(200) }, modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                placeholder = { Text("Search log") }, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            Box {
+                InlineAction(Icons.Outlined.FilterList, "Filter log levels", true, { filterOpen = true })
                 DropdownMenu(expanded = filterOpen, onDismissRequest = { filterOpen = false }) {
                     LogLevel.entries.forEach {
-                        DropdownMenuItem(text = { Text(it.label) }, onClick = { level = it.name; filterOpen = false })
+                        DropdownMenuItem(text = { Text(it.label + if (level == it.name) " ✓" else "") },
+                            onClick = { level = it.name; filterOpen = false })
                     }
                 }
             }
         }
-        Text(when {
-            selectedUri == null -> "Select SMAPI-latest.txt"
-            failure -> "Log unavailable. Reopen the file or check access."
-            paused -> "Paused"
-            observed -> "Watching selected log • read only"
-            else -> "Opening log…"
-        }, color = if (failure) Dark.Warn else Dark.Muted, style = MaterialTheme.typography.bodySmall)
-        TextField(value = search, onValueChange = { search = it.take(200) },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            placeholder = { Text("Search log") }, singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, null) },
-            colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-        if (failure && lines.isNotEmpty()) Text("Showing the last readable snapshot.", color = Dark.Warn)
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().testTag("cbfinal11.console.lines")) {
             items(visible) { (line, severity) ->
                 Text(line, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     color = when (severity) {
@@ -157,14 +264,15 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
                     }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
             if (visible.isEmpty()) item {
-                Text(if (selectedUri == null) "Open a log to start watching new output." else if (failure) "Check log access." else "No matching complete lines.", color = Dark.Muted)
+                Text(if (selected == null) "Waiting for readable log output." else "No matching complete lines.", color = Dark.Muted)
             }
         }
         Row(Modifier.fillMaxWidth().navigationBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Follow latest", modifier = Modifier.weight(1f))
-            Switch(checked = follow, onCheckedChange = { follow = it })
+            Text(if (historical) "Saved snapshot" else "Follow latest", modifier = Modifier.weight(1f))
+            if (historical) TextButton(onClick = { historicalId = null }) { Text("Go live") }
+            else Switch(checked = follow, onCheckedChange = { follow = it })
         }
-        Text("Command input requires a Cinderbox-compatible bridge.", color = Dark.Muted,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 12.dp))
+        Text("Read only · Commands require a Cinderbox-compatible bridge", color = Dark.Muted,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
     }
 }

@@ -1,5 +1,7 @@
 package com.sdvsync.mods.api
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.mods.ModDownloadAdmission
 import com.sdvsync.mods.ModDownloadJournal
@@ -20,7 +22,7 @@ internal class NxmRecoveryLedger(context: Context, private val state: MutableSta
 
     init {
         runCatching {
-            val json = JSONArray(prefs.getString("rows", "[]"))
+            val json = JSONArray(JsonText.comments(checkNotNull(prefs.getString("rows", "[]"))))
             check(json.length() <= NxmRecoveryPolicy.LIMIT)
             rows = (0 until json.length()).map { index ->
                 val o = json.getJSONObject(index)

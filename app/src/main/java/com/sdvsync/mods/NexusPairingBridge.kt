@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.BuildConfig
 import com.sdvsync.cinderbox.CinderboxInstallationAdapter
@@ -261,7 +263,7 @@ internal object NexusPairingBridge {
                 if (got <= 0) return
                 n += got
             }
-            try { JSONObject(String(raw, StandardCharsets.UTF_8)) }
+            try { JSONObject(JsonText.comments(String(raw, StandardCharsets.UTF_8))) }
                 catch (_: Exception) { respond(output, 400, JSONObject().put("error", "json"), origin); return }
         } else JSONObject()
         val result: Pair<Int, JSONObject> = synchronized(guard) {
@@ -369,7 +371,7 @@ internal object NexusPairingBridge {
                                 // Starting a scan is cheap; no filesystem work occurs here.
                                 val cached = authorityCache.getOrLaunch(
                                     records, ModDownloadJournal.revision.value, time)
-                                val authority = if (cached != null) JSONObject(cached) else
+                                val authority = if (cached != null) JSONObject(JsonText.comments(cached)) else
                                     JSONObject().put("schema", 1)
                                         .put("scope", "LOCAL_SMAPI_AND_JOURNAL")
                                         .put("inventory_state", "REFRESHING")

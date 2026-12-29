@@ -1,5 +1,7 @@
 package com.sdvsync.fileaccess
 
+import com.sdvsync.util.JsonText
+
 import com.sdvsync.BuildConfig
 import com.sdvsync.local.PlatformStoragePaths
 import com.sdvsync.mods.*
@@ -71,7 +73,7 @@ internal object PrivilegedModFolderWorker {
                 require(n > 0 && output.size() + n <= MAX_INFLATED)
                 output.write(buffer, 0, n)
             }
-            JSONObject(output.toString("UTF-8"))
+            JSONObject(JsonText.comments(output.toString("UTF-8")))
         }
     }
 
@@ -94,7 +96,7 @@ internal object PrivilegedModFolderWorker {
     fun execute(request: ByteArray): ByteArray = synchronized(lock) {
         require(!BuildConfig.CBNX_LAB && android.os.Process.myUid() in setOf(0, 2000))
         require(request.size in 1..MAX_REQUEST)
-        val json = JSONObject(request.toString(Charsets.UTF_8))
+        val json = JSONObject(JsonText.comments(request.toString(Charsets.UTF_8)))
         val folder = root
         require(PlatformStoragePaths.inspect(folder).safe && folder.isDirectory)
         fun perform(): ByteArray {

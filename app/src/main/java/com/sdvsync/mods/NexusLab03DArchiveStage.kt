@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.BuildConfig
 import com.sdvsync.cinderbox.CinderboxLabBoundary
@@ -55,7 +57,7 @@ internal object NexusLab03DArchiveStage {
                 count += got
                 check(count < out.size) { "LAB03D_ZIP_ENTRY_TOO_LARGE" }
             }
-            val manifest = JSONObject(String(out, 0, count, Charsets.UTF_8))
+            val manifest = JSONObject(JsonText.comments(String(out, 0, count, Charsets.UTF_8)))
             check(manifest.getString("UniqueID") == "CBNX06.LAB03.Synthetic" &&
                 manifest.getString("Version") == "1.0.0") { "LAB03D_NOT_SYNTHETIC_MANIFEST" }
             zip.closeEntry()
@@ -104,7 +106,7 @@ internal object NexusLab03DArchiveStage {
             sourceReceipt.length() in 1L..4096L) { "LAB03D_SOURCE_MISSING_OR_OVERSIZED" }
         val sourceHash = digest(source)
         check(sourceHash == preview.archiveSha256) { "LAB03D_SOURCE_DIGEST_MISMATCH" }
-        val previous = JSONObject(sourceReceipt.readText())
+        val previous = JSONObject(JsonText.comments(sourceReceipt.readText()))
         check(previous.getString("schema") == NexusLab03DArchivePolicy.SOURCE_SCHEMA &&
             previous.getString("scope") == NexusLab03DArchivePolicy.SCOPE &&
             previous.getString("archive_sha256") == sourceHash &&
@@ -133,7 +135,7 @@ internal object NexusLab03DArchiveStage {
         }
         check(stage.isFile && receipt.isFile && receipt.length() in 1L..4096L) {
             "LAB03D_STAGE_MISSING_OR_UNSAFE" }
-        val saved = JSONObject(receipt.readText())
+        val saved = JSONObject(JsonText.comments(receipt.readText()))
         check(NexusLab03DArchivePolicy.validLocalReceipt(
             saved.getString("schema"), saved.getString("scope"),
             saved.getString("source_sha256"), saved.getString("staged_sha256"),

@@ -5,6 +5,7 @@ import com.sdvsync.mods.models.ContentPackFor
 import com.sdvsync.mods.models.ModDependency
 import com.sdvsync.mods.models.ModManifest
 import org.json.JSONObject
+import com.sdvsync.util.JsonText
 
 /**
  * Parses SMAPI manifest.json files.
@@ -18,7 +19,7 @@ class ModManifestParser {
 
     fun parse(jsonString: String): ModManifest? {
         return try {
-            val obj = JSONObject(sanitizeJson(jsonString))
+            val obj = JSONObject(JsonText.comments(jsonString, trailingCommas = true))
             ModManifest(
                 name = obj.getStringCI("Name") ?: return null,
                 author = obj.getStringCI("Author") ?: "Unknown",
@@ -55,10 +56,7 @@ class ModManifestParser {
 
     /** Recover an identity from parseable JSON even if required manifest fields are absent. */
     internal fun readUniqueId(jsonString: String): String? =
-        runCatching { JSONObject(sanitizeJson(jsonString)).getStringCI("UniqueID") }.getOrNull()
-
-    /** Strip trailing commas before } and ] — common in SMAPI mod manifests. */
-    private fun sanitizeJson(json: String): String = json.replace(Regex(",\\s*([}\\]])"), "$1")
+        runCatching { JSONObject(JsonText.comments(jsonString, trailingCommas = true)).getStringCI("UniqueID") }.getOrNull()
 
     /** Case-insensitive string lookup. */
     private fun JSONObject.getStringCI(key: String): String? {

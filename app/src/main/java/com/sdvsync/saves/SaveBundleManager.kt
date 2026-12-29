@@ -1,5 +1,7 @@
 package com.sdvsync.saves
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.ModFileManager
@@ -222,7 +224,7 @@ class SaveBundleManager(
     }
 
     private fun parseManifest(json: String): BundleManifest? = try {
-        val obj = JSONObject(json)
+        val obj = JSONObject(JsonText.comments(json))
         val saveObj = obj.getJSONObject("save")
         val modsArray = obj.optJSONArray("mods") ?: JSONArray()
 

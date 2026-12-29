@@ -96,11 +96,11 @@ object ModCompatibility {
         return issues.distinct()
     }
 
-    fun preview(mods: List<InstalledMod>, profile: ModProfile): ModProfilePreview {
+    fun preview(mods: List<InstalledMod>, profile: ModProfile, compatibilityAdvisory: Boolean = false): ModProfilePreview {
         val target = profile.enabledModIds.map(::id).toSet()
         val currentById = mods.groupBy { id(it.manifest.uniqueID) }
         val errors = (target - currentById.keys).sorted().map { missing ->
-            ModCompatibilityIssue(profile.name, "Profile references missing mod: $missing", true)
+            ModCompatibilityIssue(profile.name, "Profile references missing mod: $missing", !compatibilityAdvisory)
         }
         val pathIssues = mods.filterNot { ModTreePaths.valid(it.folderName) }.map {
             ModCompatibilityIssue(it.manifest.name, "Unsafe folder path: expected a valid Mods-relative path", true)
@@ -128,6 +128,6 @@ object ModCompatibility {
             listOf(ModCompatibilityIssue(profile.name, "Destination folder collision or overlapping mod paths", true))
         } else emptyList()
         return ModProfilePreview(fingerprint(mods), steps,
-            (errors + nameIssues + pathIssues + audit(mods, target)).distinct())
+            (errors + nameIssues + pathIssues + audit(mods, target).map { if (compatibilityAdvisory) it.copy(blocking = false) else it }).distinct())
     }
 }

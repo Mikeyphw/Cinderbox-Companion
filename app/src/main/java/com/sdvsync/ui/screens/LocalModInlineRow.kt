@@ -167,7 +167,7 @@ internal fun LocalModInlineRow(
             }
             if (technical) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InlineFact("Unique ID", mod.manifest.uniqueID)
-                InlineFact("Size", formatBytes(mod.fileSize))
+                InlineFact("Size", if (mod.fileSize > 0) formatBytes(mod.fileSize) else "Not measured")
                 if (mod.installedAt > 0) InlineFact("Installed", DateFormat.getDateInstance().format(Date(mod.installedAt)))
                 mod.manifest.entryDll?.let { InlineFact("Entry DLL", it) }
                 mod.manifest.minimumApiVersion?.let { InlineFact("Declared SMAPI version (not evaluated)", it) }
