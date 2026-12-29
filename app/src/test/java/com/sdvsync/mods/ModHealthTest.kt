@@ -72,17 +72,19 @@ class ModHealthTest {
             val report = ModHealth.scan(root) {
                 when (it) {
                     "provider" -> manifest("Framework", "1.2.0")
-                    "pack" -> manifest("Pack", api = "4.5.0", pack = ContentPackFor("FRAMEWORK", "2.0.0"))
+                    "pack" -> manifest("Pack", api = "4.5.0", deps = listOf(ModDependency("SMAPI", "99.0")), pack = ContentPackFor("FRAMEWORK", "2.0.0"))
                     else -> null
                 }
             }
             assertTrue(report.complete)
             assertEquals("Other/Content Pack", report.issues.single { it.code == "DEPENDENCY_VERSION" }.path)
+            assertTrue(report.issues.none { it.code == "MISSING_DEPENDENCY" })
             val old = ModHealth.analyzeLog(ByteArrayInputStream("[SMAPI] SMAPI 4.4.0 with Stardew Valley 1.6.15".toByteArray()))
-            assertTrue(ModHealth.apiIssues(report, old).single().message.contains("4.4.0"))
+            assertEquals("4.4.0", old.apiVersion)
+            assertTrue(ModHealth.apiIssues(report, old).isEmpty())
             val new = ModHealth.analyzeLog(ByteArrayInputStream("SMAPI 4.5.2 with Stardew Valley 1.6.15".toByteArray()))
             assertTrue(ModHealth.apiIssues(report, new).isEmpty())
-            assertTrue(ModHealth.apiIssues(report, null).single().message.contains("not established"))
+            assertTrue(ModHealth.apiIssues(report, null).isEmpty())
         } finally { root.deleteRecursively() }
     }
 

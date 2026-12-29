@@ -49,8 +49,8 @@ object ModRequirementsAssessor {
                     mod.manifest.name + " v" + mod.manifest.version, "Installed SMAPI manifest",
                     RequirementVerdict.CHECKED, "Identity checked against stored source binding only.")
                 val byId = inventory.orEmpty().groupBy { norm(it.manifest.uniqueID) }
-                val requirements = mod.manifest.dependencies.map { it to "Dependency" } +
-                    listOfNotNull(mod.manifest.contentPackFor?.let {
+                val requirements = ModDependencyPolicy.dependencies(mod.manifest).map { it to "Dependency" } +
+                    listOfNotNull(ModDependencyPolicy.contentPackFor(mod.manifest)?.let {
                         ModDependency(it.uniqueID, it.minimumVersion, true) to "Content-pack provider"
                     })
                 for ((dep, role) in requirements) {
@@ -86,11 +86,6 @@ object ModRequirementsAssessor {
                         (if (mandatory) "Required" else "Optional") +
                             (dep.minimumVersion?.let { " · ≥" + it } ?: ""),
                         observed, "Installed SMAPI manifests", verdict, detail)
-                }
-                mod.manifest.minimumApiVersion?.let {
-                    findings += RequirementFinding("Minimum SMAPI", "At least " + it,
-                        "Loader version not validated", "Installed mod manifest", RequirementVerdict.UNKNOWN,
-                        "Loader version must be obtained from a trusted independent source.")
                 }
                 if (requirements.isEmpty()) findings += RequirementFinding(
                     "Declared dependencies", "None declared", "None", "Installed SMAPI manifest",

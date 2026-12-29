@@ -48,7 +48,7 @@ object LocalModSearch {
                     LocalSearchField.NAME -> q in normalize(manifest.name)
                     LocalSearchField.GROUP -> listOf(group, mod.folderName, manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
                     LocalSearchField.TOP_GROUP -> listOf(group.substringBefore('/'), manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
-                    LocalSearchField.REQUIREMENTS -> (manifest.dependencies.map { it.uniqueID } + listOfNotNull(manifest.contentPackFor?.uniqueID))
+                    LocalSearchField.REQUIREMENTS -> (ModDependencyPolicy.dependencies(manifest).map { it.uniqueID } + listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.uniqueID))
                         .any { id -> q in normalize(id) || namesById[id.lowercase(Locale.ROOT)].orEmpty().any { q in it } }
                 }
             }

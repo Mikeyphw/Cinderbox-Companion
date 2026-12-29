@@ -15,6 +15,21 @@ class ModCompatibilityTest {
         manifest = ModManifest(id, "Test", version, id, description = "", dependencies = deps, contentPackFor = pack),
         folderName = if (enabled) id else ".$id", folderPath = "/mods/$id", enabled = enabled
     )
+    @Test fun loaderDeclarationsNeverAffectModStatesButRealDependenciesStillDo() {
+        val original = mod("addon", deps = listOf(ModDependency("sMaPi", "999.0"),
+            ModDependency("PATHOSCHILD.SMAPI", "not-a-version", false)),
+            pack = ContentPackFor("SMAPI", "999.0"))
+        val addon = original.copy(manifest = original.manifest.copy(minimumApiVersion = "999.0"))
+        assertTrue(ModDependencyPolicy.requirements(addon.manifest).isEmpty())
+        assertTrue(ModCompatibility.audit(listOf(addon)).isEmpty())
+        assertTrue(ModCompatibility.preview(listOf(addon), ModProfile("x", setOf("addon"))).blockers.isEmpty())
+        val actual = addon.copy(manifest = addon.manifest.copy(
+            dependencies = addon.manifest.dependencies + ModDependency("SMAPI.OtherMod", "2.0")))
+        val issue = ModCompatibility.audit(listOf(actual)).single()
+        assertTrue(issue.blocking)
+        assertTrue(issue.message.contains("SMAPI.OtherMod"))
+        assertEquals("999.0", addon.manifest.minimumApiVersion)
+    }
     @Test fun missingRequiredDependencyBlocksProfile() {
         val m = mod("addon", deps = listOf(ModDependency("base", isRequired = true)))
         val preview = ModCompatibility.preview(listOf(m), ModProfile("x", setOf("addon")))

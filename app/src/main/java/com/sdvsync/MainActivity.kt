@@ -570,6 +570,7 @@ fun SdvSyncNavGraph(navController: NavHostController, highlightedDownloadJobId: 
             ModManagerScreen(
                 onBack = { navController.popBackStack() },
                 onBrowseClick = { navController.navigate("discover") { launchSingleTop = true } },
+                onOpenNexusMod = { modId -> navController.navigate("mod_detail/${Uri.encode(modId)}/nexus") },
                 onModClick = { uniqueId ->
                     navController.navigate("installed_mod/${Uri.encode(uniqueId)}")
                 }

@@ -28,7 +28,8 @@ class ProfileWorkspace(unittest.TestCase):
         self.assertIn('model.previewWorkspaceMembership', controls)
         self.assertIn('model.applyWorkspaceProfile(approved, stopped)', controls)
         self.assertIn('LocalProfileControls(model', self.read("ui/screens/WorkspaceToolsScreen.kt"))
-        self.assertIn('onOpenNexusMod(nexusId)', screen)
+        self.assertIn('onOpenNexus = onOpenNexusMod', screen)
+        self.assertIn('onOpenNexus(it)', self.read('ui/screens/LocalModInlineRow.kt'))
 
     def test_large_profile_budget_is_end_to_end(self):
         codec = self.read("mods/profile/PortableProfileCodec.kt")

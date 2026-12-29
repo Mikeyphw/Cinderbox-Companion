@@ -34,8 +34,8 @@ object AdvancedUpdatePolicy {
             if (id in done) return
             check(visiting.add(id)) { "Circular selected dependencies; update individually after review" }
             val mod = mods.single { key(it.manifest.uniqueID) == id }
-            val deps = mod.manifest.dependencies.filter { it.isRequired }.map { key(it.uniqueID) } +
-                listOfNotNull(mod.manifest.contentPackFor?.let { key(it.uniqueID) })
+            val deps = ModDependencyPolicy.dependencies(mod.manifest).filter { it.isRequired }.map { key(it.uniqueID) } +
+                listOfNotNull(ModDependencyPolicy.contentPackFor(mod.manifest)?.let { key(it.uniqueID) })
             deps.distinct().sorted().filter { it in selected }.forEach(::visit)
             visiting.remove(id)
             done.add(id)
@@ -84,8 +84,8 @@ object AdvancedUpdatePolicy {
         val edges = mutableMapOf<String, List<String>>()
         for (mod in enabled) {
             val id = key(mod.manifest.uniqueID)
-            val required = mod.manifest.dependencies.filter { it.isRequired }.map { it.uniqueID to it.minimumVersion } +
-                listOfNotNull(mod.manifest.contentPackFor?.let { it.uniqueID to it.minimumVersion })
+            val required = ModDependencyPolicy.dependencies(mod.manifest).filter { it.isRequired }.map { it.uniqueID to it.minimumVersion } +
+                listOfNotNull(ModDependencyPolicy.contentPackFor(mod.manifest)?.let { it.uniqueID to it.minimumVersion })
             edges[id] = required.map { key(it.first) }
             for ((providerId, minimum) in required) {
                 val provider = groups[key(providerId)]?.singleOrNull()

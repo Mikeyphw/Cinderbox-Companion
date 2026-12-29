@@ -100,7 +100,16 @@ data class ModHealthState(
 enum class ModSortOrder { NAME, AUTHOR, STATUS }
 enum class ModFilter { ALL, ENABLED, DISABLED, HAS_UPDATE, HAS_CONFIG }
 
+data class LocalModAction(
+    val mod: InstalledMod,
+    val backup: Boolean,
+    val busy: Boolean = true,
+    val review: ModFileManager.RemovalReview? = null,
+    val error: String? = null
+)
+
 data class ModManagerState(
+    val localModAction: LocalModAction? = null,
     val installedMods: List<InstalledMod> = emptyList(),
     val updates: Map<String, ModUpdateInfo> = emptyMap(),
     val rawUpdates: Map<String, ModUpdateInfo> = emptyMap(),
@@ -575,6 +584,50 @@ class ModManagerViewModel(
                 updateDisplayedMods()
             } catch (e: Exception) {
                 _state.update { it.copy(updateError = "Update preference not changed") }
+            }
+        }
+    }
+
+    fun reviewLocalModAction(mod: InstalledMod, backup: Boolean) {
+        if (_state.value.localModAction?.busy == true || _state.value.profileRecoveryPending) return
+        val action = LocalModAction(mod, backup)
+        _state.update { it.copy(localModAction = action) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
+                check(review.version == mod.manifest.version) { "Mod changed; close this review and refresh the library" }
+                _state.update { it.copy(localModAction = action.copy(busy = false, review = review)) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                _state.update { it.copy(localModAction = action.copy(busy = false, error = reviewProblem(error))) }
+            }
+        }
+    }
+
+    fun dismissLocalModAction() {
+        _state.update { if (it.localModAction?.busy == true) it else it.copy(localModAction = null) }
+    }
+
+    fun confirmLocalModAction(stopped: Boolean) {
+        val action = _state.value.localModAction ?: return
+        val review = action.review ?: return
+        if (!stopped || action.busy || _state.value.profileRecoveryPending) return
+        _state.update { it.copy(localModAction = action.copy(busy = true, review = null)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val message = if (action.backup) {
+                    val snapshot = fileManager.createReviewedSnapshot(review, stopped)
+                    "Backup retained: ${snapshot.id.take(8)}"
+                } else {
+                    check(fileManager.removeReviewed(review, stopped))
+                    runCatching { dataStore.removeModMetadata(review.uniqueId) }
+                    "Mod removed; verified backup retained"
+                }
+                _state.update { it.copy(localModAction = null, profileMessage = message) }
+                refreshRetainedSnapshots()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                _state.update { it.copy(localModAction = action.copy(busy = false, review = null, error = reviewProblem(error))) }
             }
         }
     }

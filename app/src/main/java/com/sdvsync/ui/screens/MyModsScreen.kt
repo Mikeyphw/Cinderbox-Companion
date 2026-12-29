@@ -129,6 +129,7 @@ fun ApprovedModsScreen(
     var groupMenuExpanded by remember { mutableStateOf(false) }
     var actionMenu by remember { mutableStateOf(false) }
     var filtersOpen by remember { mutableStateOf(false) }
+    var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var profileBusy by remember { mutableStateOf(false) }
     val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -138,6 +139,7 @@ fun ApprovedModsScreen(
         }
     }
     if (pane == ModsPane.INSTALLED) {
+        LocalModActionDialog(state, viewModel)
         if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection) { showOrganization = false }
         healthTab?.let { tab ->
             ModHealthDialog(viewModel, tab, healthArchive) { healthTab = null; healthArchive = null }
@@ -167,7 +169,7 @@ fun ApprovedModsScreen(
     }
 
     val localScroll = rememberLazyListState()
-    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending
+    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.localModAction != null
     val installedMods = state.displayedMods
     val groupStart = remember(installedMods, state.groupMode) {
         if (state.groupMode == ModGroupMode.BY_AUTHOR)
@@ -179,10 +181,9 @@ fun ApprovedModsScreen(
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
-    val updateIds = remember(state.updates) { state.updates.keys.map(ModSelectionPolicy::normalized).toSet() }
-    val issueIds = remember(state.compatibilityIssues) { state.compatibilityIssues.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet() }
-    val blockingIds = remember(state.compatibilityIssues) {
-        state.compatibilityIssues.filter { it.blocking }.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet()
+    val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
+    val issuesById = remember(state.compatibilityIssues) {
+        state.compatibilityIssues.groupBy { it.uniqueId?.let(ModSelectionPolicy::normalized) }
     }
     Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)) {
     LocalProfileControls(viewModel, { initialProfileId = state.activeProfileId; advancedLoadouts = true },
@@ -315,46 +316,19 @@ fun ApprovedModsScreen(
                             val groupTitle = ModSelectionPolicy.section(mod, state.groupMode)
                             if (state.groupMode == ModGroupMode.BY_AUTHOR && mod.folderName in groupStart)
                                 Text(groupTitle, color = Dark.Muted, style = MaterialTheme.typography.titleSmall)
-                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                if (state.selectionMode) Checkbox(checked = id in state.selectedModIds, enabled = !inventoryBusy && !duplicate,
-                                    onCheckedChange = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) })
-                                Column(Modifier.weight(1f).clickable(enabled = !inventoryBusy, role = Role.Button) {
-                                    if (duplicate) healthTab = 0
-                                    else if (state.selectionMode) viewModel.toggleSelectedMod(mod.manifest.uniqueID)
-                                    else onOpenInstalledMod(mod.manifest.uniqueID)
-                                }.padding(vertical = 6.dp, horizontal = 4.dp)) {
-                                    Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
-                                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (duplicate || id in issueIds) {
-                                            val blocking = duplicate || id in blockingIds
-                                            Icon(if (blocking) Icons.Outlined.Warning else Icons.Outlined.Info,
-                                                if (duplicate) "Duplicate UniqueID; open health" else "Compatibility finding",
-                                                tint = if (blocking) Dark.Danger else Dark.Warn, modifier = Modifier.size(16.dp))
-                                        }
-                                        if (id in updateIds) Icon(Icons.Outlined.SystemUpdate, "Update available", tint = Dark.Forest, modifier = Modifier.size(16.dp))
-                                        if (mod.hasConfig == true) Icon(Icons.Outlined.Settings, "Has configuration", tint = Dark.Muted, modifier = Modifier.size(16.dp))
-                                        if (mod.manifest.dependencies.isNotEmpty() || mod.manifest.contentPackFor != null)
-                                            Icon(Icons.Outlined.Extension, "Has requirements", tint = Dark.Muted, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                if (!state.selectionMode) {
-                                    ProfileWorkspacePolicy.nexusId(mod)?.let { nexusId ->
-                                        IconButton(onClick = { onOpenNexusMod(nexusId) }, enabled = !inventoryBusy) {
-                                            Icon(Icons.Outlined.OpenInNew, "Open Nexus listing for ${mod.manifest.name}")
-                                        }
-                                    }
-                                    Switch(checked = mod.enabled, enabled = !duplicate && !inventoryBusy,
-                                        onCheckedChange = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
-                                        modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
-                                            contentDescription = "Enable ${mod.manifest.name} in active profile"
-                                        })
-                                }
-                            }
+                            val key = localModRowKey(mod)
+                            LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
+                                updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
+                                duplicate, expandedModKey == key, inventoryBusy,
+                                onExpand = { expandedModKey = if (expandedModKey == key) null else key },
+                                onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
+                                onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                onOpenNexus = onOpenNexusMod,
+                                onCheckUpdates = viewModel::checkForUpdates,
+                                onBackup = { viewModel.reviewLocalModAction(mod, true) },
+                                onRemove = { viewModel.reviewLocalModAction(mod, false) },
+                                onAdvanced = { onOpenInstalledMod(mod.manifest.uniqueID) })
+
                         }
                     }
                 }

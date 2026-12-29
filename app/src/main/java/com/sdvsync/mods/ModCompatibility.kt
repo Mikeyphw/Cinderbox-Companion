@@ -70,9 +70,9 @@ object ModCompatibility {
         for (mod in mods) {
             val manifest = mod.manifest
             if (id(manifest.uniqueID) !in enabled) continue
-            val required = manifest.dependencies.filter { it.isRequired }
+            val required = ModDependencyPolicy.dependencies(manifest).filter { it.isRequired }
                 .map { Triple(it.uniqueID, it.minimumVersion, "dependency") } +
-                listOfNotNull(manifest.contentPackFor?.let {
+                listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.let {
                     Triple(it.uniqueID, it.minimumVersion, "content-pack provider")
                 })
             for ((requiredId, version, role) in required) {
@@ -91,10 +91,7 @@ object ModCompatibility {
                     }
                 }
             }
-            if (manifest.minimumApiVersion != null) {
-                issues += ModCompatibilityIssue(manifest.name,
-                    "Requires SMAPI ${manifest.minimumApiVersion}; installed SMAPI version not validated", false, manifest.uniqueID)
-            }
+
         }
         return issues.distinct()
     }

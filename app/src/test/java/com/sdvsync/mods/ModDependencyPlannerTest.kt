@@ -15,6 +15,15 @@ class ModDependencyPlannerTest {
     private fun report(vararg entries: ModHealthEntry, complete: Boolean = true) =
         ModHealthReport("/Mods", entries.toList(), emptyList(), entries.size, complete, 0)
 
+    @Test fun loaderVersionsNeverCreateDependencyNodes() {
+        val root = manifest("Root", deps = listOf(ModDependency("SmApI", "999.0"),
+            ModDependency("SMAPI.OtherMod")), cpf = ContentPackFor("Pathoschild.SMAPI", "999.0"))
+            .copy(minimumApiVersion = "999.0")
+        val plan = ModDependencyPlanner.plan(report(), listOf(root))
+        assertEquals(listOf("smapi.othermod"), plan.ordered.map { it.id })
+        assertEquals(DependencyStatus.MISSING, plan.ordered.single().status)
+    }
+
     @Test fun transitiveDependenciesPrecedeDependentsAndCombineMinimumVersions() {
         val root = manifest("Content.Root", deps = listOf(ModDependency("Framework.A", "2.0"),
             ModDependency("provider.b", "2.0"), ModDependency("Optional.Extra", isRequired = false)))
