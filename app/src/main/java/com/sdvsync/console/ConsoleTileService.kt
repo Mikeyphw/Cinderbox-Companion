@@ -1,5 +1,6 @@
 package com.sdvsync.console
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -56,7 +57,6 @@ class ConsoleTileService : TileService() {
         if (isLocked) unlockAndRun { handleClick() } else handleClick()
     }
 
-    @Suppress("DEPRECATION")
     private fun handleClick() {
         when (ConsoleOverlayService.status.value) {
             OverlayStatus.RUNNING -> ConsoleOverlayService.stop(this)
@@ -68,9 +68,19 @@ class ConsoleTileService : TileService() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(
                     this, 1101, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                else startActivityAndCollapse(launch)
+                else collapseLegacy(launch)
             }
         }
+    }
+
+    // The PendingIntent overload was introduced in API 34. This is the only
+    // supported collapse API on older releases; keep the lint exception local
+    // and independently guard the deprecated overload against API 34+.
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun collapseLegacy(launch: Intent) {
+        check(Build.VERSION.SDK_INT < 34)
+        startActivityAndCollapse(launch)
     }
 
     companion object {

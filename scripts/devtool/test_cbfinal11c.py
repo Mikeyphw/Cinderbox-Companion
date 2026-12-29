@@ -14,7 +14,12 @@ class Final11C(unittest.TestCase):
         self.assertIn("displayCache = true", display)
         self.assertIn("recoverArchiveBatch()", display)
         self.assertIn("SHA-256", read("mods/LocalManifestCache.kt"))
-        self.assertIn("getAndSet(visible)", read("ui/viewmodels/ModManagerViewModel.kt"))
+        vm = read("ui/viewmodels/ModManagerViewModel.kt")
+        self.assertIn("getAndSet(visible)", vm)
+        reentry = vm.split("fun setLocalInventoryVisible", 1)[1].split("private fun reconcileInventoryChange", 1)[0]
+        self.assertIn("inventoryEpoch++", reentry)
+        self.assertIn("inventoryRevision = -1L", reentry)
+        self.assertIn("if (epoch == inventoryEpoch) observedRevision else -1L", vm)
 
     def test_upload_only_full_bounded_log_and_fixed_endpoint(self):
         files = read("console/ConsoleLogFiles.kt")

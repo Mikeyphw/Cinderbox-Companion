@@ -19,6 +19,15 @@ class Final11B(unittest.TestCase):
         self.assertIn("startActivityAndCollapse(PendingIntent", read("console/ConsoleTileService.kt"))
         self.assertIn("onWindowFocusChanged", read("console/ConsoleShortcutActivity.kt"))
 
+    def test_tile_legacy_lint_exception_is_api_bounded(self):
+        tile = read("console/ConsoleTileService.kt")
+        self.assertIn('if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent', tile)
+        self.assertIn('else collapseLegacy(launch)', tile)
+        self.assertIn('@SuppressLint("StartActivityAndCollapseDeprecated")', tile)
+        legacy = tile.split('private fun collapseLegacy', 1)[1].split('companion object', 1)[0]
+        self.assertIn('check(Build.VERSION.SDK_INT < 34)', legacy)
+        self.assertEqual(tile.count('startActivityAndCollapse(launch)'), 1)
+
     def test_notification_session_and_shared_engine(self):
         service = read("console/ConsoleOverlayService.kt")
         self.assertIn("intent?.getStringExtra(SESSION) != session", service)

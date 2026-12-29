@@ -412,9 +412,11 @@ class ModManagerViewModel(
     fun setLocalInventoryVisible(visible: Boolean) {
         val wasVisible = localInventoryVisible.getAndSet(visible)
         if (visible && !wasVisible) {
-            // Retry a failed scan on re-entry (e.g. after returning from permissions).
+            // Re-entry invalidates any observation started before this visit,
+            // including one still in flight while external files were edited.
             synchronized(inventoryLock) {
-                if (!inventoryLoading) inventoryRevision = -1L
+                inventoryEpoch++
+                inventoryRevision = -1L
             }
             ensureLocalInventory()
             loadProfiles()
