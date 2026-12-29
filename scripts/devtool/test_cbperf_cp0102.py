@@ -30,6 +30,7 @@ class CpFoundation(unittest.TestCase):
                        "File.Move(temp, path, overwrite: true)", "StrictUtf8", "NodeBudget"):
             self.assertIn(marker, cache)
         self.assertNotIn("File.WriteAllText", cache)
+        self.assertEqual(cache.count("ex is InvalidDataException or IOException"), 2)
 
     def test_commands_and_packaging(self):
         source = (MOD / "ModEntry.cs").read_text()

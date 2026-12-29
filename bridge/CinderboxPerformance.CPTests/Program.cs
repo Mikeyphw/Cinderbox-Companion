@@ -2,6 +2,7 @@ using CinderboxPerformance;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Text;
+using System.Security.Cryptography;
 
 static void Check(bool ok, string reason) { if (!ok) throw new Exception(reason); }
 string dir = Path.Combine(Path.GetTempPath(), "cb-cp-test-" + Guid.NewGuid().ToString("N"));
@@ -30,6 +31,19 @@ try
     File.WriteAllBytes(path, corrupted);
     Check(!cache.TryRead(key, out _), "corrupt payload must bypass");
     Check(cache.TryWrite(key, token!), "replace corrupt entry");
+    // A structurally invalid payload with a valid digest must also fail open.
+    using (var file = File.Create(path))
+    using (var writer = new BinaryWriter(file, Encoding.UTF8))
+    {
+        byte[] payload = [255];
+        writer.Write(1);
+        writer.Write(Convert.FromHexString(key));
+        writer.Write(SHA256.HashData(payload));
+        writer.Write(payload.Length);
+        writer.Write(payload);
+    }
+    Check(!cache.TryRead(key, out _), "unknown token with valid checksum must bypass");
+    Check(cache.TryWrite(key, token!), "replace structurally invalid entry");
     File.WriteAllBytes(path, File.ReadAllBytes(path)[..32]);
     Check(!cache.TryRead(key, out _), "truncated entry must bypass");
     // Behavioral parity on supported ordinary typed models, not a substitute for CP-device tests.
