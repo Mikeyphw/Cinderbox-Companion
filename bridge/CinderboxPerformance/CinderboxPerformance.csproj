@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CinderboxPerformance</AssemblyName>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="StardewModdingAPI" HintPath="$(SmapiReferenceDir)/StardewModdingAPI.dll" Private="false" />
+    <Reference Include="SMAPI.Toolkit.CoreInterfaces" HintPath="$(SmapiReferenceDir)/SMAPI.Toolkit.CoreInterfaces.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GameReferenceDir)' != ''">
+    <Reference Include="Stardew Valley" HintPath="$(GameReferenceDir)/Stardew Valley.dll" Private="false" />
+    <Reference Include="StardewValley.GameData" HintPath="$(GameReferenceDir)/StardewValley.GameData.dll" Private="false" />
+    <Reference Include="MonoGame.Framework" HintPath="$(GameReferenceDir)/MonoGame.Framework.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireSmapiReference" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll')" Text="Set SmapiReferenceDir to the extracted Cinderbox SMAPI Android release directory." />
+    <Error Condition="!Exists('$(SmapiReferenceDir)/SMAPI.Toolkit.CoreInterfaces.dll')" Text="The pinned Android SMAPI release must contain SMAPI.Toolkit.CoreInterfaces.dll." />
+    <Error Condition="'$(GameReferenceDir)' != '' And (!Exists('$(GameReferenceDir)/Stardew Valley.dll') Or !Exists('$(GameReferenceDir)/StardewValley.GameData.dll') Or !Exists('$(GameReferenceDir)/MonoGame.Framework.dll'))" Text="The pinned game reference directory is incomplete." />
+  </Target>
+</Project>

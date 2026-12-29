@@ -30,3 +30,9 @@ kls_database.db
 **/__pycache__/
 *.py[cod]
 /.devtool/artifacts/
+
+# Generated Cinderbox Performance archive and managed build output.
+/app/src/main/assets/cinderbox-performance.zip
+/bridge/**/obj/
+/bridge/**/bin/
+/.private-game-references/

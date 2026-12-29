@@ -261,6 +261,31 @@ jobs:
           CINDERBOX_DEBUG_CERT_SHA256: ${{ vars.CINDERBOX_DEBUG_CERT_SHA256 }}
         run: python3 scripts/devtool/m16_debug_signing.py provision --path "$RUNNER_TEMP/cinderbox-stable-debug.p12"
 
+      - name: Set up .NET 10 for Cinderbox Performance
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download pinned Android SMAPI compile references
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-smapi-ref"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/cb-smapi-ref"
+
+      - name: PERF01 compatibility and packaging contracts
+        run: |
+          python3 -m unittest discover -s scripts/devtool -p test_cbperf01.py -v
+          dotnet run --project bridge/CinderboxPerformance.Tests -c Release
+          python3 scripts/bridge/package_performance.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output app/src/main/assets/cinderbox-performance.zip
+
+      - name: Upload standalone performance archive
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5 Node24
+        with:
+          name: cinderbox-performance
+          path: app/src/main/assets/cinderbox-performance.zip
+          if-no-files-found: error
+
       - name: Test, lint, and build debug APK
         env:
           CINDERBOX_DEBUG_STORE_PASSWORD: ${{ secrets.CINDERBOX_DEBUG_STORE_PASSWORD }}
