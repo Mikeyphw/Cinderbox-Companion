@@ -143,11 +143,14 @@ class ConsoleOverlayService : Service() {
                 onOpacity = { prefs.edit().putInt("opacity", it).apply() },
                 onMinimize = { toggleMinimized() }, onClose = { stopSelf() },
                 onMove = { dx, dy, finish -> move(dx, dy, finish) },
-                onResize = { dx, dy, finish -> resize(dx, dy, finish) })
+                onResize = { dx, dy, finish -> resize(dx, dy, finish) },
+                onCommandFocus = { focus -> commandFocus(focus) },
+                onCommand = { consoleCommands.submit(it) })
             panel = view
             val lp = WindowManager.LayoutParams(1, 1,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.LEFT }
             params = lp
             layout(update = false)
@@ -160,6 +163,8 @@ class ConsoleOverlayService : Service() {
             lease = engine.acquire()
             publish(this, OverlayStatus.RUNNING)
             scope.launch { engine.state.collect { view.render(it); refreshNotification() } }
+            scope.launch { consoleCommands.state.collect { view.renderCommands(it) } }
+            scope.launch { while (isActive) { consoleCommands.expire(); delay(500) } }
             scope.launch {
                 while (isActive) {
                     delay(1000)
@@ -238,6 +243,14 @@ class ConsoleOverlayService : Service() {
         }
     }
 
+    private fun commandFocus(focus: Boolean) {
+        val lp = params ?: return
+        if (focus && !minimized) lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        else lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        layout()
+    }
+
     private fun toggleMinimized() {
         val old = fitted()
         if (!minimized) { bubbleX = old.x; bubbleY = old.y }
@@ -290,6 +303,7 @@ class ConsoleOverlayService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        panel?.finishCommandInput()
         lease?.close(); lease = null
         if (registered) runCatching { unregisterReceiver(receiver) }
         if (displayRegistered) runCatching { displayManager.unregisterDisplayListener(displayListener) }
@@ -300,3 +314,4 @@ class ConsoleOverlayService : Service() {
         super.onDestroy()
     }
 }
+

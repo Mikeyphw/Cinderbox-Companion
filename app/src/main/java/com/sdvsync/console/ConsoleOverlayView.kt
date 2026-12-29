@@ -8,15 +8,20 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.text.InputFilter
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.*
+import android.annotation.SuppressLint
 import com.sdvsync.ui.screens.LogLevel
 import com.sdvsync.ui.screens.logLevel
 import kotlin.math.abs
 
-/** Native overlay controls do not require an Activity, IME, or separate console reader. */
+/** Native overlay uses the IME only during explicit command entry. */
 internal class ConsoleOverlayView(
     context: Context, initialOpacity: Int,
     private val onOpacity: (Int) -> Unit,
@@ -24,7 +29,9 @@ internal class ConsoleOverlayView(
     private val onMinimize: () -> Unit,
     private val onClose: () -> Unit,
     private val onMove: (Int, Int, Boolean) -> Unit,
-    private val onResize: (Int, Int, Boolean) -> Unit
+    private val onResize: (Int, Int, Boolean) -> Unit,
+    private val onCommandFocus: (Boolean) -> Unit = {},
+    private val onCommand: (String) -> Boolean = { false }
 ) : FrameLayout(context) {
     private val ink = Color.rgb(238, 241, 245)
     private val muted = Color.rgb(183, 190, 204)
@@ -46,6 +53,65 @@ internal class ConsoleOverlayView(
         setPadding(dp(9), 0, dp(9), 0)
     }
     private val rows = LineAdapter()
+    private val commandFeedback = label("", 11f, muted)
+    private val commandRow = horizontal()
+    // This standalone WindowManager overlay intentionally uses platform widgets;
+    // its context is not an AppCompat-themed Activity.
+    @SuppressLint("AppCompatCustomView")
+    private val commandInput = object : AutoCompleteTextView(context) {
+        override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                finishCommandInput(); return true
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
+    }.apply {
+        setSingleLine(true); setTextColor(ink); setHintTextColor(muted); hint = "SMAPI command"
+        textSize = 13f; filters = arrayOf(InputFilter.LengthFilter(1024)); threshold = 1
+        imeOptions = EditorInfo.IME_ACTION_SEND
+        isFocusableInTouchMode = false
+        setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP && isEnabled) {
+                onCommandFocus(true); isFocusableInTouchMode = true; requestFocus()
+                post { (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) }
+            }
+            false
+        }
+        setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_SEND) { submitCommand(); true } else false }
+    }
+    private val sendCommand = Button(context).apply {
+        text = "Send"; textSize = 11f; setTextColor(ink); setOnClickListener { submitCommand() }
+    }
+    private var completion = emptyList<String>()
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) { finishCommandInput(); return false }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun submitCommand() {
+        if (onCommand(commandInput.text.toString())) { commandInput.setText(""); finishCommandInput() }
+    }
+    fun finishCommandInput() {
+        if (commandInput.isFocusableInTouchMode) {
+            commandInput.dismissDropDown()
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(commandInput.windowToken, 0)
+            commandInput.clearFocus(); commandInput.isFocusableInTouchMode = false; onCommandFocus(false)
+        }
+    }
+    fun renderCommands(state: CommandBridgeState) {
+        commandRow.visibility = if (state.enabled) VISIBLE else GONE
+        commandFeedback.visibility = if (state.enabled) VISIBLE else GONE
+        commandFeedback.text = if (!state.connected) "Waiting for bridge · enable in Companion" else state.feedback
+        val ready = state.enabled && state.connected && state.ready && !state.busy
+        if (!ready) finishCommandInput()
+        commandInput.isEnabled = ready; sendCommand.isEnabled = ready
+        val next = (state.history + state.suggestions.map { it.name }).distinct()
+        if (next != completion) {
+            completion = next
+            commandInput.setAdapter(ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, next))
+        }
+    }
     private val followButton = button("follow", "Stop following latest log") {
         setFollow(!follow)
         if (follow) scrollLatest()
@@ -87,6 +153,11 @@ internal class ConsoleOverlayView(
         }
         column.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        commandRow.addView(commandInput, LinearLayout.LayoutParams(0, -1, 1f))
+        commandRow.addView(sendCommand, LinearLayout.LayoutParams(-2, -1))
+        column.addView(commandFeedback, LinearLayout.LayoutParams(-1, -2))
+        column.addView(commandRow, LinearLayout.LayoutParams(-1, dp(44)))
+        renderCommands(CommandBridgeState())
         val footer = horizontal()
         footer.addView(followButton, square())
         val opacityColumn = LinearLayout(context).apply {
@@ -151,6 +222,7 @@ internal class ConsoleOverlayView(
     }
 
     fun setMinimized(value: Boolean) {
+        if (value) finishCommandInput()
         minimized = value
         column.visibility = if (value) GONE else VISIBLE
         bubble.visibility = if (value) VISIBLE else GONE
@@ -296,3 +368,4 @@ private class ConsoleIcon(private val kind: String, color: Int) : Drawable() {
     override fun setColorFilter(filter: ColorFilter?) { pen.colorFilter = filter; invalidateSelf() }
     @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
+
