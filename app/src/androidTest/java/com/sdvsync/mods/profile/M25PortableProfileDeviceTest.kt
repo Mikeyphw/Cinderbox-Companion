@@ -25,6 +25,8 @@ class M25PortableProfileDeviceTest {
         assertFalse(text.contains("nexus_api_key"))
         val decoded = PortableProfileCodec.import(ByteArrayInputStream(portable))
         assertEquals(item.id, decoded.id)
+        assertEquals(decoded, PortableProfileCodec.import(ByteArrayInputStream(
+            ("/* profile metadata */\n" + text + "\n// end").toByteArray(Charsets.UTF_8))))
         assertEquals(setOf("author.example"), decoded.enabledModIds)
         assertEquals("Personal notes", decoded.notes["author.example"])
 
@@ -65,6 +67,7 @@ class M25PortableProfileDeviceTest {
     @Test fun legacyMigrationIsStableAcrossLoadsAndStoreWrites() {
         val old = """[{"name":"Farm","enabledModIds":["My.Mod"],"createdAt":2}]"""
         val profile = PortableProfileCodec.decodeStored(old).single()
+        assertEquals(profile, PortableProfileCodec.decodeStored("// legacy\n" + old).single())
         assertEquals(profile.id, PortableProfileCodec.decodeStored(old).single().id)
         assertEquals(profile.id, PortableProfileCodec.decodeStored(
             PortableProfileCodec.encodeStored(listOf(profile))).single().id)

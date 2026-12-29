@@ -1,5 +1,7 @@
 package com.sdvsync.ui.screens
 
+import com.sdvsync.util.JsonText
+
 import androidx.compose.runtime.remember
 import com.sdvsync.mods.ModDownloadJournal
 import com.sdvsync.mods.ModReviewQueue
@@ -112,7 +114,7 @@ internal fun RemoteMod.asCard(): ModCardData = ModCardData(
 
 /** Bounded on-device metadata only; no mod file/archive content or API keys. */
 internal fun readSavedCards(raw: String?): Map<String, ModCardData> = runCatching {
-    val arr = JSONArray(raw ?: "[]")
+    val arr = JSONArray(JsonText.comments(raw ?: "[]"))
     val found = linkedMapOf<String, ModCardData>()
     for (i in 0 until minOf(arr.length(), 256)) {
         val item = arr.optJSONObject(i) ?: continue

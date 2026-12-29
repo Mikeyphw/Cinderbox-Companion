@@ -21,4 +21,6 @@ interface IFileService {
     void transactModArchive(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 13;
     void transactModFoldersStream(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 14;
     void transactGameDeployment(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 15;
+    byte[] readSmapiConsoleWindow() = 16;
+    ParcelFileDescriptor openSmapiLogUpload() = 17;
 }

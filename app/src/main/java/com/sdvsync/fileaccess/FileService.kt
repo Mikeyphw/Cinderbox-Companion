@@ -106,6 +106,14 @@ class FileService : IFileService.Stub() {
         } catch (_: Exception) { throw RemoteException("Game deployment refused or unresolved") }
     }
 
+    override fun readSmapiConsoleWindow(): ByteArray =
+        try { com.sdvsync.console.ConsoleLogFiles.privileged() }
+        catch (_: Exception) { throw RemoteException("SMAPI log unavailable") }
+
+    override fun openSmapiLogUpload(): android.os.ParcelFileDescriptor =
+        try { com.sdvsync.console.ConsoleLogFiles.openUpload() }
+        catch (_: Exception) { throw RemoteException("SMAPI log unavailable") }
+
     override fun destroy() = exitProcess(0)
 
     override fun fileExists(path: String): Boolean = try {

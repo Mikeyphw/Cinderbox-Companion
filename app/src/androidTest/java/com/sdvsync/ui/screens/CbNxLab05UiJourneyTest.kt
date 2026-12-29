@@ -8,6 +8,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -121,7 +124,13 @@ class CbNxLab05UiJourneyTest {
         val folder = File(mods(), NexusLab04SyntheticPolicy.FOLDER)
         assertTrue(folder.isDirectory)
         assertTrue(File(folder, "manifest.json").isFile)
-        rule.onNodeWithTag("cbnx06.lab04.action-feedback").assertExists()
+        // The durable journal is written on IO before the coroutine publishes
+        // its Compose feedback on Main. Wait for the successful UI outcome too.
+        rule.waitUntil(15000) {
+            rule.onAllNodes(hasTestTag("cbnx06.lab04.action-feedback") and
+                hasText("LAB04 INSTALLED", substring = true)).fetchSemanticsNodes().size == 1
+        }
+        rule.onNodeWithTag("cbnx06.lab04.action-feedback").assertTextContains("LAB04 INSTALLED", substring = true)
         rule.onNodeWithTag("cbnx06.lab04.request-rollback").performScrollTo().performClick()
         rule.onNodeWithTag("cbnx06.lab04.confirm-action").performClick()
         rule.waitUntil(90000) {
@@ -130,7 +139,11 @@ class CbNxLab05UiJourneyTest {
             }.getOrDefault(false)
         }
         assertTrue(mods().listFiles()?.isEmpty() == true)
-        rule.onNodeWithTag("cbnx06.lab04.action-feedback").assertExists()
+        rule.waitUntil(15000) {
+            rule.onAllNodes(hasTestTag("cbnx06.lab04.action-feedback") and
+                hasText("LAB04 ROLLED_BACK", substring = true)).fetchSemanticsNodes().size == 1
+        }
+        rule.onNodeWithTag("cbnx06.lab04.action-feedback").assertTextContains("LAB04 ROLLED_BACK", substring = true)
         assertFalse(NexusPairingBridge.snapshot().handoffEnabled)
     }
 }

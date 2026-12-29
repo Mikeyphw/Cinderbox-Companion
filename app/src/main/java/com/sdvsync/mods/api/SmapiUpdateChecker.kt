@@ -1,5 +1,7 @@
 package com.sdvsync.mods.api
 
+import com.sdvsync.util.JsonText
+
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.UpdateAssessment
@@ -64,7 +66,7 @@ class SmapiUpdateChecker(private val httpClient: OkHttpClient) {
                 check(it.isSuccessful) { "SMAPI HTTP response unsuccessful" }
                 it.body?.string() ?: error("SMAPI response body absent")
             }
-            val results = JSONArray(responseBody)
+            val results = JSONArray(JsonText.comments(responseBody))
 
             val result = SmapiUpdateResponseParser.parse(mods, results, System.currentTimeMillis())
             AppLogger.d(TAG, "Update check completed: ${mods.size} mods requested; " +

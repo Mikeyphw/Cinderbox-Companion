@@ -1,5 +1,7 @@
 package com.sdvsync.sync
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -72,7 +74,7 @@ class SyncHistoryStore(private val context: Context) {
     }
 
     private fun parseEntries(json: String): List<SyncHistoryEntry> = try {
-        val array = JSONArray(json)
+        val array = JSONArray(JsonText.comments(json))
         (0 until array.length()).map { i ->
             val obj = array.getJSONObject(i)
             SyncHistoryEntry(

@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.mods.api.NexusBrowserHandoff
 import com.sdvsync.mods.models.ModManifest
@@ -44,7 +46,7 @@ class DependencyQueue(private val context: Context) {
     }.toString()
     private fun decode(raw: String): DependencyFile {
         require(raw.length <= 16384) { "Dependency binding exceeds limit" }
-        val obj = JSONObject(raw)
+        val obj = JSONObject(JsonText.comments(raw))
         val array = obj.getJSONArray("minimums")
         require(array.length() <= 64)
         return DependencyFile(obj.getString("uid"), (0 until array.length()).map { array.getString(it) },
@@ -69,7 +71,7 @@ class DependencyQueue(private val context: Context) {
     fun active(): List<DependencyFile> = synchronized(lock) {
         val raw = prefs.getString(ACTIVE, "[]") ?: "[]"
         require(raw.length <= 4096)
-        val list = JSONArray(raw)
+        val list = JSONArray(JsonText.comments(raw))
         require(list.length() <= MAX_QUEUE)
         (0 until list.length()).map { index ->
             val pair = list.getString(index).split(':')

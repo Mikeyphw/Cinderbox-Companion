@@ -39,7 +39,7 @@ GROUP_TESTS = {
     'downloads': ['test_cbnx01_nxm_ingress.py', 'test_ux08a_gate.py', 'test_cbfinal09.py'],
     'nexus': ['test_nex_r5_gate.py', 'test_cbnx01_nxm_ingress.py', 'test_cbwork05_discover.py',
               'test_nex_r1_gate.py', 'test_nex_r4_gate.py', 'test_cbfinal09.py'],
-    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py', 'test_cbfinal10.py'],
+    'ui': ['test_ux08a_gate.py', 'test_r47_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_cbwork07_operations.py', 'test_cbwork08_hardening.py', 'test_r48_gate.py', 'test_ux_04_saves.py', 'test_ux08c_gate.py', 'test_ui_earthy.py', 'test_cbfinal10.py', 'test_cbfinal11_console.py', 'test_cbfinal11_overlay.py', 'test_cbfinal11b.py', 'test_cbfinal11c.py'],
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py', 'test_cbfinal05_archive_backend.py', 'test_cbfinal05_privileged_transport.py', 'test_cbfinal05_removal.py', 'test_cbfinal067_profiles_recovery.py', 'test_cbfinal08_profile_workspace.py', 'test_cbfinal08_r1.py'],
     'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py', 'test_cbfinal07_game_deployment.py'],
 }
@@ -86,9 +86,9 @@ def classify(paths: list[str]) -> dict:
                 or low.endswith(('/approvedmodsscreen.kt', '/mymodsscreen.kt', '/modbrowseviewmodel.kt',
                                  '/nexr4offlinesavedtest.kt'))):
             groups.add('nexus')
-        if (p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/'))
+        if (p.startswith(('app/src/main/java/com/sdvsync/ui/', 'app/src/androidTest/java/com/sdvsync/ui/', 'app/src/main/java/com/sdvsync/console/', 'app/src/test/java/com/sdvsync/console/'))
                 or p == 'app/src/main/java/com/sdvsync/MainActivity.kt'
-                or 'ux0' in low or 'cbfinal10' in low or 'ui_d01' in low or 'earthy_ui_source' in low or 'test_ui_earthy' in low):
+                or 'ux0' in low or 'cbfinal10' in low or 'cbfinal11' in low or 'jsontext' in low or 'ui_d01' in low or 'earthy_ui_source' in low or 'test_ui_earthy' in low):
             groups.add('ui')
         if (p.startswith(('app/src/main/java/com/sdvsync/mods/', 'app/src/test/java/com/sdvsync/mods/',
                           'app/src/main/java/com/sdvsync/installation/', 'app/src/test/java/com/sdvsync/installation/',

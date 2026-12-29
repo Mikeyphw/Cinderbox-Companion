@@ -1,5 +1,7 @@
 package com.sdvsync.mods.api
 
+import com.sdvsync.util.JsonText
+
 import org.json.JSONObject
 
 enum class NexusApiFailure {
@@ -21,7 +23,7 @@ internal fun classifyNexusHttpFailure(statusCode: Int): NexusApiFailure = when (
 
 internal fun nexusHttpException(statusCode: Int, body: String): NexusApiException {
     val serverMessage = runCatching {
-        JSONObject(body).optString("message").takeIf(String::isNotBlank)
+        JSONObject(JsonText.comments(body)).optString("message").takeIf(String::isNotBlank)
     }.getOrNull()
     return NexusApiException(
         failure = classifyNexusHttpFailure(statusCode),

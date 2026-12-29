@@ -391,7 +391,9 @@ internal fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -
                     }
                 }
                 if (!undo && onCopy != null) TextButton(onClick = onCopy) { Text("Save proposed IDs as new profile") }
-                if (!plan.canSwitch) Text("Resolve blockers before switching.", color = MaterialTheme.colorScheme.error)
+                if (!plan.canSwitch) Text("Unsafe folder changes must be resolved before switching.", color = MaterialTheme.colorScheme.error)
+                else if (plan.issues.isNotEmpty() || plan.preview.issues.isNotEmpty() || plan.ambiguous.isNotEmpty())
+                    Text("Compatibility warnings do not prevent switching. SMAPI may reject affected mods.", color = MaterialTheme.colorScheme.tertiary)
                 Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
                 Button(enabled = plan.canSwitch && stopped && (plan.filesystemWitness != null && plan.preview.steps.isNotEmpty() || allowNoChanges && plan.preview.steps.isEmpty() && plan.provider != null), onClick = { onApply(stopped) },
                     modifier = Modifier.fillMaxWidth().testTag("cbmod14.confirm-switch")) { Text(if (undo) "Undo reviewed switch" else "Apply reviewed switch") }

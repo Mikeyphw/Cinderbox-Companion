@@ -80,6 +80,7 @@ val appModule = module {
 
     // File access
     single { FileAccessDetector(androidContext()) }
+    single { com.sdvsync.console.LiveConsoleEngine(androidContext()) }
     factory<FileAccessStrategy> { get<FileAccessDetector>().resolveStrategy() }
 
     // Saves

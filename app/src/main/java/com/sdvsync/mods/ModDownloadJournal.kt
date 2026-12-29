@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -60,7 +62,7 @@ class ModDownloadJournal(private val context: Context) {
 
     private fun parse(): MutableList<ModDownloadRecord> {
         val rows = mutableListOf<ModDownloadRecord>()
-        val data = try { JSONArray(prefs.getString(KEY, "[]")) } catch (_: Exception) { JSONArray() }
+        val data = try { JSONArray(JsonText.comments(checkNotNull(prefs.getString(KEY, "[]")))) } catch (_: Exception) { JSONArray() }
         for (n in 0 until minOf(data.length(), 80)) {
             val row = data.optJSONObject(n) ?: continue
             val id = row.string("id", 64)
@@ -122,7 +124,7 @@ class ModDownloadJournal(private val context: Context) {
 
     /** Status-only observer: malformed storage is unavailable, not an empty queue. */
     fun statusSnapshot(): List<String> = synchronized(lock) {
-        val raw = JSONArray(prefs.getString(KEY, "[]"))
+        val raw = JSONArray(JsonText.comments(checkNotNull(prefs.getString(KEY, "[]"))))
         val rows = parse()
         check(raw.length() == rows.size) { "Download journal is unavailable" }
         rows.map { it.status }
@@ -130,7 +132,7 @@ class ModDownloadJournal(private val context: Context) {
 
     /** Dependency bindings and journal admission share an exact-file exclusion boundary. */
     internal fun <T> withDependencyBinding(action: (List<ModDownloadRecord>) -> T): T = synchronized(lock) {
-        check(runCatching { JSONArray(prefs.getString(KEY, "[]")) }.isSuccess) { "Download journal is unavailable" }
+        check(runCatching { JSONArray(JsonText.comments(checkNotNull(prefs.getString(KEY, "[]")))) }.isSuccess) { "Download journal is unavailable" }
         action(parse().filter { it.status in protectedStatuses })
     }
 
@@ -181,7 +183,7 @@ class ModDownloadJournal(private val context: Context) {
             return@synchronized ModDownloadAdmission(reason = "INVALID_IDENTITY")
         }
         // An unreadable journal is never equivalent to an empty journal.
-        if (runCatching { JSONArray(prefs.getString(KEY, "[]")) }.isFailure) {
+        if (runCatching { JSONArray(JsonText.comments(checkNotNull(prefs.getString(KEY, "[]")))) }.isFailure) {
             return@synchronized ModDownloadAdmission(reason = "JOURNAL_UNAVAILABLE")
         }
         val rows = parse()

@@ -53,6 +53,17 @@ class WorkspaceHardening(unittest.TestCase):
         self.assertLess(nav.index("route == startupRoute"), nav.index("restoreState = true"))
         self.assertIn("popUpTo(mainNavController.graph.findStartDestination().id) { saveState = true }", nav)
 
+    def test_explicit_route_is_not_replaced_by_saved_stack_alias(self):
+        main = self.read("MainActivity.kt")
+        nav = main.split("val navigateToPrimaryTab:", 1)[1].split("val parentEntry", 1)[0]
+        self.assertIn("targetPrimary != null && mainNavController.currentDestination?.route != route", nav)
+        self.assertIn("mainNavController.popBackStack(route, inclusive = false, saveState = false)", nav)
+        self.assertLess(nav.index("restoreState = true"), nav.index("restoreState = false"))
+        self.assertIn('testTag("cbfinal.route.${currentRoute.orEmpty()}")', self.read("ui/components/WorkspaceChrome.kt"))
+        device = (ROOT / "app/src/androidTest/java/com/sdvsync/qualification/R48RealActivityDeviceTest.kt").read_text()
+        self.assertIn("awaitRoute(destination.route)", device)
+        self.assertIn("awaitRoute(tab.route)", device)
+
     def test_native_workplaces_do_not_duplicate_global_queue_observation(self):
         for name in ("MyModsScreen", "ApprovedModsScreen"):
             ui = self.read(f"ui/screens/{name}.kt")

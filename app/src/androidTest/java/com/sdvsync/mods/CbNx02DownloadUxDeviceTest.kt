@@ -185,14 +185,28 @@ class CbNx02DownloadUxDeviceTest {
             val result = manager.installFromZip(valid, preview.approvalKey)
             assertTrue(result is com.sdvsync.mods.models.InstallResult.Success)
             await { it.installedMods.any { mod -> mod.manifest.uniqueID == "Test.ReviewHotfix" } }
+            // Add a real external edit while the library is hidden. Re-entry
+            // must observe fresh manifest boundaries even with an unrelated broken manifest.
+            val external = File(root, "Mods/External/manifest.json")
+            external.parentFile!!.mkdirs()
+            external.writeText("""{"Name":"External","Author":"Test","Version":"1.0.0","UniqueID":"Test.External"}""")
             instrumentation.runOnMainSync { vm.setLocalInventoryVisible(true) }
-            // If entry re-runs the strict full inventory, the unrelated invalid
-            // manifest will cause an error; a cached delta leaves Library usable.
-            Thread.sleep(300)
-            assertNull(vm.state.value.error)
-            assertFalse(vm.state.value.isLoading)
-            instrumentation.runOnMainSync { vm.loadInstalledMods() }
-            await { !it.isLoading && it.error != null }
+            val refreshed = await { !it.isLoading && it.error == null &&
+                it.installedMods.any { mod -> mod.manifest.uniqueID == "Test.External" } }
+            assertTrue(refreshed.installedMods.any { it.manifest.uniqueID == "Test.ReviewHotfix" })
+            assertFalse(refreshed.installedMods.any { it.manifest.uniqueID == "Test.Unrelated" })
+            assertTrue(malformed.isFile) // display must not modify invalid manifests
+
+            // The strict transaction inventory remains fail-closed; cache tolerance
+            // is display-only, and a content edit must invalidate the cached parse.
+            assertTrue(runCatching { manager.listInstalledMods() }.isFailure)
+            val oldTimestamp = external.lastModified()
+            external.writeText(external.readText().replace("1.0.0", "1.0.1"))
+            external.setLastModified(oldTimestamp)
+            val latest = manager.listInstalledModsForDisplay()
+            assertEquals("1.0.1", latest.single { it.manifest.uniqueID == "Test.External" }.manifest.version)
+            assertTrue(latest.any { it.manifest.uniqueID == "Test.ReviewHotfix" })
+            assertFalse(latest.any { it.manifest.uniqueID == "Test.Unrelated" })
         } finally {
             instrumentation.runOnMainSync { store.clear() }
             base.deleteSharedPreferences("${suffix}_cinderbox_mod_download_journal_v1")

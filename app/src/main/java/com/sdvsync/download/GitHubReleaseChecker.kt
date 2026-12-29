@@ -1,5 +1,7 @@
 package com.sdvsync.download
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import android.content.pm.PackageManager
 import com.sdvsync.logging.AppLogger
@@ -160,7 +162,7 @@ class GitHubReleaseChecker(private val context: Context, private val httpClient:
         return httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val body = response.body?.string() ?: return@use null
-            JSONObject(body)
+            JSONObject(JsonText.comments(body))
         }
     }
 
@@ -173,7 +175,7 @@ class GitHubReleaseChecker(private val context: Context, private val httpClient:
         return httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val body = response.body?.string() ?: return@use null
-            val array = JSONArray(body)
+            val array = JSONArray(JsonText.comments(body))
             // Skip drafts; pre-releases are allowed (some repos only have pre-releases)
             for (i in 0 until array.length()) {
                 val release = array.getJSONObject(i)
@@ -195,7 +197,7 @@ class GitHubReleaseChecker(private val context: Context, private val httpClient:
     }.toString()
 
     private fun parseReleaseInfoFromCache(json: String): GitHubReleaseInfo? = try {
-        val obj = JSONObject(json)
+        val obj = JSONObject(JsonText.comments(json))
         GitHubReleaseInfo(
             tagName = obj.getString("tagName"),
             version = obj.getString("version"),

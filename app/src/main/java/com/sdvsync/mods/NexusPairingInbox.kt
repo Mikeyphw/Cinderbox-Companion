@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,7 +33,7 @@ internal object NexusPairingInbox {
             check(prefs.contains(KEY)) { "Missing previously initialized inbox" }
         }
         val raw = checkNotNull(prefs.getString(KEY, "[]")) { "Missing inbox" }
-        val array = JSONArray(raw)
+        val array = JSONArray(JsonText.comments(raw))
         check(array.length() <= MAX_HISTORY + MAX_PENDING) { "Oversized inbox" }
         val entries = ArrayList<Entry>(array.length())
         val seen = HashSet<String>()

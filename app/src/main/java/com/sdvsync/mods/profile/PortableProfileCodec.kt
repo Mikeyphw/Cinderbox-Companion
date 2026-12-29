@@ -3,6 +3,7 @@ package com.sdvsync.mods.profile
 import com.sdvsync.mods.models.ModProfile
 import org.json.JSONArray
 import org.json.JSONObject
+import com.sdvsync.util.JsonText
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -119,8 +120,9 @@ object PortableProfileCodec {
     /** Deterministically read legacy profile arrays without writing/mutating their original bytes. */
     fun decodeStored(text: String): List<ModProfile> {
         require(text.toByteArray(Charsets.UTF_8).size <= MAX_STORED_BYTES) { "Stored profiles too large" }
-        val legacy = text.trimStart().startsWith("[")
-        val array = if (legacy) JSONArray(text) else JSONObject(text).let { root ->
+        val normalized = JsonText.comments(text)
+        val legacy = normalized.trimStart().startsWith("[")
+        val array = if (legacy) JSONArray(normalized) else JSONObject(normalized).let { root ->
             checkKeys(root, setOf("schema_version", "profiles"))
             require(root.getInt("schema_version") == 2) { "Unknown stored profile schema" }
             root.getJSONArray("profiles")
@@ -168,7 +170,7 @@ object PortableProfileCodec {
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(out.toByteArray())).toString()
-        val root = JSONObject(text)
+        val root = JSONObject(JsonText.comments(text))
         checkKeys(root, setOf("format", "schema_version", "profile"))
         require(root.getString("format") == "cinderbox-mod-profile") { "Unrecognized profile format" }
         require(root.getInt("schema_version") == 1) { "Unsupported profile schema" }

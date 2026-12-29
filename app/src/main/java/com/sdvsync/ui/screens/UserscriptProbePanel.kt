@@ -1,5 +1,7 @@
 package com.sdvsync.ui.screens
 
+import com.sdvsync.util.JsonText
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -187,7 +189,7 @@ internal fun UserscriptBatchControls(probe: UserscriptProbe, directory: File, ru
         snapshot = null
         while (true) {
             val result = withContext(Dispatchers.IO) { runCatching { probe.batchStatus(offset) }.getOrNull() }
-            snapshot = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+            snapshot = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(JsonText.comments(it.body)) }.getOrNull() }
             if (snapshot == null && offset > 0) { offset = 0; break }
             delay(1500)
         }
@@ -208,7 +210,7 @@ internal fun UserscriptBatchControls(probe: UserscriptProbe, directory: File, ru
                         val result = withContext(Dispatchers.IO) {
                             runCatching { probe.openSavedBatch(directory, runs, admission, id) }.getOrNull()
                         }
-                        val opened = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+                        val opened = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(JsonText.comments(it.body)) }.getOrNull() }
                         if (opened != null) { offset = 0; snapshot = opened; saved = null }
                         else message = "Could not open saved run."
                         busy = false
@@ -236,7 +238,7 @@ internal fun UserscriptBatchControls(probe: UserscriptProbe, directory: File, ru
             val result = withContext(Dispatchers.IO) {
                 runCatching { probe.batchControl(batch, revision, action, index, page) }.getOrNull()
             }
-            val updated = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+            val updated = result?.takeIf { it.status == 200 }?.let { runCatching { JSONObject(JsonText.comments(it.body)) }.getOrNull() }
             if (updated != null) {
                 if (offset == page) snapshot = updated
                 message = if (updated.optBoolean("requested"))

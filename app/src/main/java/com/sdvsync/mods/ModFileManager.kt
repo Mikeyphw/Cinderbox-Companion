@@ -63,6 +63,7 @@ class ModFileManager(
         if (BuildConfig.CBNX_LAB) CinderboxLabBoundary.requireModsRoot(modsDir)
     }
 
+    private val displayManifestCache = LocalManifestCache()
     private val safety = ModSafety(context.filesDir, modsDir)
     private val profileTransactions = ModProfileTransaction(context.filesDir, modsDir)
     private val batchTransactions = ModBatchTransaction(context.filesDir, modsDir)
@@ -313,7 +314,7 @@ class ModFileManager(
     private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?)
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
-    private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false): ReviewInventory {
+    private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false, displayCache: Boolean = false): ReviewInventory {
         val mods = mutableListOf<InstalledMod>()
         val problems = mutableListOf<String>()
         val invalidIds = mutableSetOf<String>()
@@ -324,8 +325,8 @@ class ModFileManager(
         for (candidate in rows) {
             val relative = candidate.path
             val text = candidate.text
-            val manifest = parser.parse(text)
-            val identity = manifest?.uniqueID ?: parser.readUniqueId(text)
+            val manifest = if (displayCache) displayManifestCache.parse(text, parser::parse) else parser.parse(text)
+            val identity = manifest?.uniqueID ?: if (displayCache) null else parser.readUniqueId(text)
             if (!candidate.valid || manifest == null) {
                 require(identity == null || identity.lowercase(Locale.ROOT) !in incomingIds) {
                     "Incoming mod identity conflicts with an invalid or misplaced installed manifest: $relative"
@@ -386,10 +387,18 @@ class ModFileManager(
         profileFolderEngine(provider).first.recoverOrganization()
     }.getOrDefault(false)
 
-    private fun profileInventory(provider: String): List<InstalledMod> {
-        return scanInventoryForReview(emptySet(), archiveBackend(provider) as? PrivilegedArchiveBackend,
-            rejectInvalidKnownIdentity = true).mods.also(ModOrganization::validateInventory)
+    private fun profileInventoryReview(provider: String): ReviewInventory {
+        val observed = scanInventoryForReview(emptySet(), archiveBackend(provider) as? PrivilegedArchiveBackend)
+        // Profile membership is by ID, including all valid copies. Invalid
+        // manifests/IDs stay untouched and are reported as advisory findings.
+        require(ModTreePaths.disjoint(observed.mods.map { it.folderName })) { "Unsafe or overlapping mod inventory" }
+        val (valid, invalid) = observed.mods.partition { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
+        return ReviewInventory(valid, listOfNotNull(observed.warning,
+            invalid.takeIf { it.isNotEmpty() }?.let { "${it.size} mod(s) have invalid profile IDs and will not be changed." })
+            .joinToString(" ").ifBlank { null })
     }
+
+    private fun profileInventory(provider: String): List<InstalledMod> = profileInventoryReview(provider).mods
 
     @Synchronized fun observeProfileInventory(): List<InstalledMod> {
         recoverBeforeOrganization()
@@ -416,9 +425,11 @@ class ModFileManager(
         recoverBeforeOrganization()
         val provider = if (undo == null) archiveBackend().id else
             requireNotNull(profileFolderJournal.undoProvider()) { "No provider-bound previous switch; review a new switch" }
-        val current = profileInventory(provider)
+        val observed = profileInventoryReview(provider)
+        val current = observed.mods
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE")
-        val plan = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
+        val proposed = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
+        val plan = proposed.copy(issues = proposed.issues + listOfNotNull(observed.warning))
         val physical = physicalProfileReview(plan, provider, undo != null)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
     }
@@ -830,7 +841,7 @@ class ModFileManager(
         val backend = runCatching { archiveBackend() }.getOrElse { failure ->
             // Reading a known accessible folder does not require write authority.
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE)
-                return scanInventoryForReview(emptySet()).mods
+                return scanInventoryForReview(emptySet(), displayCache = true).mods.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.MISSING &&
                 !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
                 !safety.hasPendingRecovery()) return emptyList()
@@ -838,8 +849,18 @@ class ModFileManager(
         }
         return if (backend is PrivilegedArchiveBackend) {
             check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
-            scanInventoryForReview(emptySet(), backend).mods
-        } else listInstalledMods()
+            scanInventoryForReview(emptySet(), backend, displayCache = true).mods.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+        } else {
+            check(bulkTransactions.recover() && recoverProfileTransactions() && safety.recover()) {
+                "Mod transaction recovery requires manual inspection"
+            }
+            // Only manifest boundaries; never recurse through mod assets for listing.
+            val rows = scanInventoryForReview(emptySet(), displayCache = true).mods
+            // Retain the legacy migration only when an old disabled suffix actually exists.
+            if (rows.any { it.folderName.substringAfterLast('/').endsWith(DISABLED_SUFFIX) &&
+                    !it.folderName.substringAfterLast('/').startsWith(".") }) listInstalledMods()
+            else rows.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+        }
     }
 
     @Synchronized fun previewRemoval(folder: String, uniqueId: String): RemovalReview {

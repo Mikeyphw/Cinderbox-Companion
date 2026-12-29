@@ -158,7 +158,7 @@ fun InstalledModDetailScreen(
             if (technical) {
                 DetailFact("Unique ID", mod.manifest.uniqueID)
                 DetailFact("Folder", mod.folderPath)
-                DetailFact("Size", formatBytes(mod.fileSize))
+                DetailFact("Size", if (mod.fileSize > 0) formatBytes(mod.fileSize) else "Not measured")
                 if (mod.installedAt > 0) DetailFact("Installed", dateFormat.format(Date(mod.installedAt)))
                 mod.manifest.entryDll?.let { DetailFact("Entry DLL", it) }
                 mod.manifest.minimumApiVersion?.let { DetailFact("Declared SMAPI version (not evaluated)", it) }

@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import com.sdvsync.mods.api.NexusBrowserHandoff
 import com.sdvsync.mods.models.InstalledMod
@@ -39,7 +41,7 @@ class AdvancedUpdateStore(private val context: Context) {
     }.toString()
     private fun decode(raw: String): UpdateFileSelection {
         require(raw.length <= 8192)
-        val o = JSONObject(raw)
+        val o = JSONObject(JsonText.comments(raw))
         return UpdateFileSelection(o.getString("id"), o.getString("from"), o.getString("to"),
             o.getString("folder"), o.getString("mod"), o.getString("file"), o.getString("name")).also(::validate)
     }
@@ -54,7 +56,7 @@ class AdvancedUpdateStore(private val context: Context) {
     fun active(): List<UpdateFileSelection> = synchronized(lock) {
         val raw = prefs.getString(QUEUE, "[]") ?: "[]"
         require(raw.length <= 4096)
-        val array = JSONArray(raw)
+        val array = JSONArray(JsonText.comments(raw))
         require(array.length() <= 32)
         (0 until array.length()).map { index ->
             val pair = array.getString(index).split(':')

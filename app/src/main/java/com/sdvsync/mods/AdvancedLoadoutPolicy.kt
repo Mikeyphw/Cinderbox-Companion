@@ -9,7 +9,7 @@ data class LoadoutPlan(val source: ModProfile, val target: ModProfile, val inclu
                        val omitted: Set<String>, val missing: Set<String>, val ambiguous: Set<String>,
                        val issues: List<String>, val preview: ModProfilePreview,
                        val provider: String? = null, val filesystemWitness: String? = null) {
-    val canSwitch: Boolean get() = missing.isEmpty() && ambiguous.isEmpty() && issues.isEmpty() && preview.blockers.isEmpty()
+    val canSwitch: Boolean get() = preview.blockers.isEmpty()
 }
 
 object AdvancedLoadoutPolicy {
@@ -25,7 +25,7 @@ object AdvancedLoadoutPolicy {
         !name.startsWith(".") && name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
 
     /** Traverse installed required edges only. Missing providers remain in the proposed
-     * IDs and block switching; optional dependencies are intentionally left alone. */
+     * IDs as advisory findings; optional dependencies are intentionally left alone. */
     fun plan(profile: ModProfile, mods: List<InstalledMod>, includeRequired: Boolean, omitMissing: Boolean): LoadoutPlan {
         val original = ids(profile)
         require(original.all(::validId))
@@ -62,7 +62,7 @@ object AdvancedLoadoutPolicy {
             edges[id] = required
         }
         // Detect selected required cycles without recursion. A residual may include
-        // dependents of a cycle; report the cycle as a blocker, not an exact diagnosis.
+        // dependents of a cycle; report the cycle as an advisory finding, not an exact diagnosis.
         val remaining = selected.associateWith { id -> edges[id].orEmpty().count { it in selected } }.toMutableMap()
         val ready = ArrayDeque<String>()
         remaining.filterValues { it == 0 }.keys.forEach(ready::addLast)
@@ -81,7 +81,7 @@ object AdvancedLoadoutPolicy {
         return LoadoutPlan(profile, target, selected - original, omitted,
             selected.filter { groups[it].isNullOrEmpty() }.toSet(),
             selected.filter { (groups[it]?.size ?: 0) > 1 }.toSet(), problems.toList(),
-            ModCompatibility.preview(mods, target))
+            ModCompatibility.preview(mods, target, compatibilityAdvisory = true))
     }
 
     fun afterFingerprint(mods: List<InstalledMod>, preview: ModProfilePreview): String {

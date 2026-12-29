@@ -32,7 +32,8 @@ fun PrimaryTopBar(active: PrimaryDestination?, currentRoute: String?,
     // Close the menu on a destination change rather than showing tools for the preceding screen.
     var expanded by remember(currentRoute) { mutableStateOf(false) }
     Surface(color = Dark.Background, modifier = Modifier.fillMaxWidth().testTag("cbwork01.shell.top")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            .testTag("cbfinal.route.${currentRoute.orEmpty()}"),
             verticalAlignment = Alignment.CenterVertically) {
             Text("Cinderbox", color = Dark.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

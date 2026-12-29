@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
@@ -86,7 +88,7 @@ class ModDataStore(private val context: Context) {
     suspend fun getNexusCatalogFilters(): NexusCatalogFilters = context.modDataStore.data
         .map { prefs ->
             runCatching {
-                val obj = JSONObject(prefs[NEX_R1_FILTERS_KEY] ?: "{}")
+                val obj = JSONObject(JsonText.comments(prefs[NEX_R1_FILTERS_KEY] ?: "{}"))
                 NexusCatalogFilters(
                     categoryName = obj.optString("category", ""),
                     includeTag = obj.optString("include_tag", ""),
@@ -171,7 +173,7 @@ class ModDataStore(private val context: Context) {
     private fun parseIgnoredUpdates(raw: String?): Map<String, String> {
         if (raw == null) return emptyMap()
         require(raw.length <= 65536) { "Ignored update metadata is too large" }
-        val objectValue = JSONObject(raw)
+        val objectValue = JSONObject(JsonText.comments(raw))
         require(objectValue.length() <= 512) { "Too many ignored updates" }
         val output = linkedMapOf<String, String>()
         val keys = objectValue.keys()
@@ -288,7 +290,7 @@ class ModDataStore(private val context: Context) {
     suspend fun reconcileWorkspaceProfileTransition(fingerprint: String) {
         context.modDataStore.edit { prefs ->
             val raw = prefs[PROFILE_INTENT_KEY] ?: return@edit
-            val pending = JSONObject(raw)
+            val pending = JSONObject(JsonText.comments(raw))
             val source = PortableProfileCodec.decodeStored(pending.getString("source")).single()
             val target = PortableProfileCodec.decodeStored(pending.getString("target")).single()
             val profiles = decodedProfiles(prefs)
@@ -397,7 +399,7 @@ class ModDataStore(private val context: Context) {
     private fun decodeSaveProfiles(raw: String?): Map<String, String> {
         if (raw == null) return emptyMap()
         require(raw.length <= 262144)
-        val json = JSONObject(raw)
+        val json = JSONObject(JsonText.comments(raw))
         require(json.length() <= 512)
         return json.keys().asSequence().associateWith { save ->
             require(AdvancedLoadoutPolicy.validSaveName(save))
@@ -480,7 +482,7 @@ class ModDataStore(private val context: Context) {
     }
 
     private fun parseAssociations(json: String): Map<String, SaveModAssociation> = try {
-        val obj = JSONObject(json)
+        val obj = JSONObject(JsonText.comments(json))
         val result = mutableMapOf<String, SaveModAssociation>()
         obj.keys().forEach { saveName ->
             val item = obj.getJSONObject(saveName)
@@ -526,7 +528,7 @@ class ModDataStore(private val context: Context) {
     }
 
     private fun parseUpdateCache(json: String): Map<String, ModUpdateInfo> = try {
-        val obj = JSONObject(json)
+        val obj = JSONObject(JsonText.comments(json))
         val result = mutableMapOf<String, ModUpdateInfo>()
         obj.keys().forEach { key ->
             val item = obj.getJSONObject(key)
@@ -560,7 +562,7 @@ class ModDataStore(private val context: Context) {
     }
 
     private fun parseMetadata(json: String): Map<String, ModMetadata> = try {
-        val obj = JSONObject(json)
+        val obj = JSONObject(JsonText.comments(json))
         val result = mutableMapOf<String, ModMetadata>()
         obj.keys().forEach { key ->
             val item = obj.getJSONObject(key)

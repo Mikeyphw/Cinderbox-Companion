@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,7 +55,7 @@ internal object NexusPairingAuthority {
                 if (!manifest.exists()) continue
                 if (!manifest.isFile || !manifest.canRead() ||
                     manifest.length() !in 2L..MAX_MANIFEST_BYTES) return Inventory(false, emptyMap())
-                val json = JSONObject(manifest.readText(Charsets.UTF_8))
+                val json = JSONObject(JsonText.comments(manifest.readText(Charsets.UTF_8)))
                 val id = json.stringCI("UniqueID") ?: return Inventory(false, emptyMap())
                 val version = json.stringCI("Version") ?: return Inventory(false, emptyMap())
                 if (!uniqueId.matches(id) || !versionPattern.matches(version)) {

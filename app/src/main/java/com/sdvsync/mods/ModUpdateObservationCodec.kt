@@ -1,5 +1,7 @@
 package com.sdvsync.mods
 
+import com.sdvsync.util.JsonText
+
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,7 +41,7 @@ object ModUpdateObservationCodec {
 
     fun decode(value: String): Map<String, ModUpdateObservation> {
         require(value.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Observation storage too large" }
-        val root = JSONObject(value)
+        val root = JSONObject(JsonText.comments(value))
         val rootKeys = root.keys()
         while (rootKeys.hasNext()) require(rootKeys.next() in setOf("schema", "items"))
         require(root.getInt("schema") == 1) { "Unknown update observation schema" }

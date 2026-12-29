@@ -3,6 +3,7 @@ package com.sdvsync.mods
 import com.sdvsync.local.PlatformStoragePaths
 import org.json.JSONArray
 import org.json.JSONObject
+import com.sdvsync.util.JsonText
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -165,7 +166,7 @@ internal object ModConflictScanner {
                 before.size() == after.size() && before.fileKey() == after.fileKey())
             val text = data.toString(Charsets.UTF_8).removePrefix("\uFEFF")
             check(text.none { it == '\u0000' || it == '\uFFFD' } && boundedJson(text))
-            return JSONObject(text)
+            return JSONObject(JsonText.comments(text, trailingCommas = true))
         }
         for (mod in inventory.entries.filter { it.enabled && it.manifest.contentPackFor?.uniqueID.equals("Pathoschild.ContentPatcher", true) }) {
             val owned = filesByMod[mod.path].orEmpty()
@@ -250,8 +251,8 @@ internal object ModConflictScanner {
                 else if (c == quote) quote = '\u0000'
             } else when {
                 c == '"' || c == '\'' -> quote = c
-                c == '/' && i < text.length && text[i] == '/' -> { while (i < text.length && text[i] != '\n') i++ }
-                c == '#' -> { while (i < text.length && text[i] != '\n') i++ }
+                c == '/' && i < text.length && text[i] == '/' -> { while (i < text.length && text[i] != '\n' && text[i] != '\r') i++ }
+                c == '#' -> { while (i < text.length && text[i] != '\n' && text[i] != '\r') i++ }
                 c == '/' && i < text.length && text[i] == '*' -> {
                     val end = text.indexOf("*/", i + 1); if (end < 0) return false; i = end + 2
                 }

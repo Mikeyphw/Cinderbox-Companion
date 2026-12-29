@@ -85,6 +85,12 @@ class EvidenceTests(unittest.TestCase):
             r48_capture.validated_checkpoint(r48_capture.TESTS[0], b'independent_discover'),
             'independent_discover')
 
+    def test_root_switch_checkpoint_is_allowlisted(self):
+        for phase in ("primary_mods_from_saved", "primary_profiles_from_mods",
+                      "primary_discover_from_profiles", "primary_mods_from_discover",
+                      "primary_profiles_final"):
+            self.assertEqual(r48_capture.validated_checkpoint(r48_capture.TESTS[0], phase.encode()), phase)
+
     def test_phase_diagnostics_never_leak_raw_paths_or_credentials(self):
         for secret in (b'/storage/emulated/0/private', b'access_token_123456',
                        b'content_saves' + b'Z' * 100, b'\xff\xfe', b'UNKNOWN'):
