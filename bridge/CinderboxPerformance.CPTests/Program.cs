@@ -93,7 +93,8 @@ try
     Check(byteLimited.TryPromote("one", new JObject { ["x"] = "a" }), "byte-limited cache admits small tree");
     Check(byteLimited.TryPromote("two", new JObject { ["x"] = "b" }), "byte-limited cache can evict");
     Check(byteLimited.Snapshot().Count == 1 && !byteLimited.TryGet("one", out _), "byte pressure evicts independently of count");
-    Console.WriteLine("CP03 session include cache contracts passed.");
+    Console.WriteLine("CP02 session include cache contracts passed.");
+    EvaluationTests.Run();
 }
 finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
 

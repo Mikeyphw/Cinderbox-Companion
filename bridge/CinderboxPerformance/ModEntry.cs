@@ -9,6 +9,8 @@ public sealed class ModEntry : Mod
     private AdapterStatus[] status = [];
     private bool ready;
     private CpRuntime? cp;
+    private CpEvaluation? evaluation;
+    private string evaluationReason = "not initialized";
     private PerformanceConfig config = new();
     private string cpReason = "not initialized";
 
@@ -19,6 +21,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_status", "Report scoped Content Patcher timings and cache counters.", OnCpStatus);
         helper.ConsoleCommands.Add("cb_cp_mode", "Set Content Patcher mode: off, profile, replay. Replay is experimental and requires restart to affect initial load.", OnCpMode);
         helper.ConsoleCommands.Add("cb_cp_hot", "Enable or disable the session include cache: on|off.", OnCpHot);
+        helper.ConsoleCommands.Add("cb_cp_eval", "Configure CP03/CP04: expressions|patches on|off; restart required.", OnCpEvaluation);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
@@ -46,12 +49,15 @@ public sealed class ModEntry : Mod
             status = Compatibility.Inspect(versions, hints);
             ready = true;
             CpMode selected = ParseMode(config.ContentPatcherMode);
-            cp = CpRuntime.Install(Helper, Monitor, selected, hints.Contains("ultrasmooth") || hints.Contains("purebinarysave"), config.ContentPatcherHotCache, out cpReason);
+            bool overlap = hints.Contains("ultrasmooth") || hints.Contains("purebinarysave");
+            cp = CpRuntime.Install(Helper, Monitor, selected, overlap, config.ContentPatcherHotCache, out cpReason);
+            evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, overlap, out evaluationReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
         {
             cp?.Stop(); cp = null;
+            evaluation?.Stop(); evaluation = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
@@ -74,10 +80,11 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = cp == null ? "diagnostic" : "cp-supported",
-            activeAdapters = cp?.IsActive == true ? 1 : 0,
+            mode = cp == null && evaluation == null ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true ? 1 : 0,
             contentPatcher = cp?.Report(),
             contentPatcherReason = cpReason,
+            evaluation = evaluation?.Report(), evaluationReason,
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -92,7 +99,7 @@ public sealed class ModEntry : Mod
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report() }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason }), LogLevel.Info);
     }
 
     private void OnCpMode(string command, string[] args)
@@ -120,8 +127,22 @@ public sealed class ModEntry : Mod
         Monitor.Log("CP include memory cache requested: " + (enabled ? "on (replay only)" : "off (disk replay only)"), LogLevel.Info);
     }
 
+    private void OnCpEvaluation(string command, string[] args)
+    {
+        if (args.Length != 2 || args[0].ToLowerInvariant() is not ("expressions" or "patches") ||
+            args[1].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_eval expressions|patches on|off", LogLevel.Info); return; }
+        bool enabled = args[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+        if (args[0].Equals("expressions", StringComparison.OrdinalIgnoreCase)) config.ContentPatcherExpressions = enabled;
+        else config.ContentPatcherPatchEvaluation = enabled;
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP evaluation preference: " + ex.GetType().Name, LogLevel.Warn); }
+        // On/off applies on next launch, never patch a running context update.
+        Monitor.Log("CP evaluation preference saved; restart Cinderbox to apply.", LogLevel.Info);
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing) cp?.Stop();
+        if (disposing) { cp?.Stop(); evaluation?.Stop(); }
     }
 }

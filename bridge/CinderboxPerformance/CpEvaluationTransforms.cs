@@ -1,0 +1,129 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+
+namespace CinderboxPerformance;
+
+// Each edit requires one uniquely matched, unbranched instruction pattern. A
+// mismatch returns the untouched method; no partial rewrite or broad LINQ hook.
+internal static class CpEvaluationTransforms
+{
+    private static MethodInfo Op(string name) => typeof(CpEvaluationOps).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!;
+    private static bool IsCall(CodeInstruction code, Type owner, string name, int args) =>
+        (code.opcode == OpCodes.Call || code.opcode == OpCodes.Callvirt) &&
+        code.operand is MethodInfo m && m.DeclaringType == owner && m.Name == name && m.GetParameters().Length == args;
+    private static bool IsGenericCall(CodeInstruction code, string name, int args, Type argument) =>
+        IsCall(code, typeof(Enumerable), name, args) && code.operand is MethodInfo m &&
+        m.IsGenericMethod && m.GetGenericArguments().SequenceEqual(new[] { argument });
+    private static bool Clean(List<CodeInstruction> list, int start, int length) =>
+        list.Skip(start).Take(length).All(c => c.labels.Count == 0 && c.blocks.Count == 0);
+    private static void Nop(CodeInstruction code) { code.opcode = OpCodes.Nop; code.operand = null; }
+    private static void Call(CodeInstruction code, MethodInfo method) { code.opcode = OpCodes.Call; code.operand = method; }
+
+    internal static bool Condition(List<CodeInstruction> list, Type condition)
+    {
+        var getter = condition.GetProperty("CurrentValues", BindingFlags.Public | BindingFlags.Instance)?.GetMethod;
+        if (getter == null || !typeof(IReadOnlySet<string>).IsAssignableFrom(getter.ReturnType)) return false;
+        Type predicate = typeof(Func<string, bool>);
+        var matches = new List<int>();
+        for (int i = 0; i + 3 < list.Count; i++)
+        {
+            if (list[i].opcode == OpCodes.Ldarg_0 &&
+                list[i + 1].opcode == OpCodes.Ldftn && list[i + 1].operand is MethodInfo lambda &&
+                lambda.DeclaringType == condition && !lambda.IsStatic && lambda.Name.StartsWith("<UpdateContext>b__", StringComparison.Ordinal) &&
+                lambda.ReturnType == typeof(bool) && lambda.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(string) }) &&
+                list[i + 2].opcode == OpCodes.Newobj && list[i + 2].operand is ConstructorInfo ctor && ctor.DeclaringType == predicate &&
+                IsGenericCall(list[i + 3], "Any", 2, typeof(string)) && Clean(list, i + 1, 3))
+                matches.Add(i);
+        }
+        if (matches.Count != 1) return false;
+        int at = matches[0];
+        // Force the open getter to be constructible before touching any IL.
+        var op = Op(nameof(CpEvaluationOps.AnyCondition)).MakeGenericMethod(condition, getter.ReturnType);
+        _ = getter.CreateDelegate(typeof(Func<,>).MakeGenericType(condition, getter.ReturnType));
+        Nop(list[at + 1]); Nop(list[at + 2]); Call(list[at + 3], op);
+        return true;
+    }
+
+    private static int LocalIndex(CodeInstruction c, bool store)
+    {
+        OpCode[] shortForms = store ? [OpCodes.Stloc_0, OpCodes.Stloc_1, OpCodes.Stloc_2, OpCodes.Stloc_3]
+                                   : [OpCodes.Ldloc_0, OpCodes.Ldloc_1, OpCodes.Ldloc_2, OpCodes.Ldloc_3];
+        int n = Array.IndexOf(shortForms, c.opcode);
+        if (n >= 0) return n;
+        if (store ? c.opcode != OpCodes.Stloc && c.opcode != OpCodes.Stloc_S :
+                    c.opcode != OpCodes.Ldloc && c.opcode != OpCodes.Ldloc_S) return -1;
+        return c.operand switch { LocalVariableInfo v => v.LocalIndex, byte b => b, sbyte b => b, int i => i, short i => i, _ => -1 };
+    }
+
+    private static int OperandLocalIndex(object? operand) => operand switch
+    { LocalVariableInfo v => v.LocalIndex, byte b => b, sbyte b => b, int i => i, short i => i, _ => -1 };
+
+    internal static bool TokenJoin(List<CodeInstruction> list, ILGenerator generator, MethodBase original)
+    {
+        var locals = original.GetMethodBody()?.LocalVariables;
+        if (locals == null) return false;
+        var matches = new List<(int Array, int Store, int Load, int Join)>();
+        for (int i = 0; i + 1 < list.Count; i++)
+        {
+            if (!IsGenericCall(list[i], "ToArray", 1, typeof(string)) || !Clean(list, i, 2)) continue;
+            int index = LocalIndex(list[i + 1], true);
+            if (index < 0 || index >= locals.Count || locals[index].LocalType != typeof(string[])) continue;
+            // Require a single read and single write, with no address taking.
+            if (list.Count(c => LocalIndex(c, true) == index || LocalIndex(c, false) == index) != 2 ||
+                list.Any(c => (c.opcode == OpCodes.Ldloca || c.opcode == OpCodes.Ldloca_S) && OperandLocalIndex(c.operand) == index)) continue;
+            for (int j = i + 2; j + 2 < list.Count && j <= i + 8; j++)
+                if (list[j].opcode == OpCodes.Ldstr && Equals(list[j].operand, ", ") &&
+                    LocalIndex(list[j + 1], false) == index && IsCall(list[j + 2], typeof(string), "Join", 2) &&
+                    ((MethodInfo)list[j + 2].operand).GetParameters()[1].ParameterType == typeof(string[]) &&
+                    Clean(list, i, j + 3 - i))
+                    matches.Add((i, i + 1, j + 1, j + 2));
+        }
+        if (matches.Count != 1) return false;
+        var m = matches[0];
+        // Retype only the two matched accesses, never the original local signature.
+        LocalBuilder sequence = generator.DeclareLocal(typeof(IEnumerable<string>));
+        Nop(list[m.Array]);
+        list[m.Store].opcode = OpCodes.Stloc; list[m.Store].operand = sequence;
+        // The separator is the verified literal; the helper emits that same separator.
+        Nop(list[m.Load - 1]);
+        list[m.Load].opcode = OpCodes.Ldloc; list[m.Load].operand = sequence;
+        Call(list[m.Join], Op(nameof(CpEvaluationOps.JoinValues)));
+        return true;
+    }
+
+    internal static bool Pending(List<CodeInstruction> list, Type patch, MethodBase original)
+    {
+        var matches = Enumerable.Range(0, list.Count).Where(i => IsGenericCall(list[i], "Contains", 2, patch)).ToArray();
+        // CP.UpdateContext has exactly one such call: its local wasPending array.
+        if (matches.Length != 1 || matches[0] < 2 || !Clean(list, matches[0], 1)) return false;
+        int at = matches[0], index = LocalIndex(list[at - 2], false);
+        var locals = original.GetMethodBody()?.LocalVariables;
+        if (locals == null || index < 0 || index >= locals.Count || locals[index].LocalType != patch.MakeArrayType()) return false;
+        int stores = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if ((list[i].opcode == OpCodes.Ldloca || list[i].opcode == OpCodes.Ldloca_S) && OperandLocalIndex(list[i].operand) == index) return false;
+            if (LocalIndex(list[i], true) != index) continue;
+            if (i < 2 || i >= at || !IsGenericCall(list[i - 1], "ToArray", 1, patch) ||
+                list[i - 2].opcode != OpCodes.Ldfld || list[i - 2].operand is not FieldInfo field ||
+                field.Name != "PendingPatches" || field.DeclaringType != original.DeclaringType) return false;
+            stores++;
+        }
+        if (stores != 1 || list.Count(c => LocalIndex(c, false) == index) != 1) return false;
+        Call(list[at], Op(nameof(CpEvaluationOps.PendingContains)).MakeGenericMethod(patch));
+        return true;
+    }
+
+    internal static bool Loaders(List<CodeInstruction> list, Type patch, Type load)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            IsGenericCall(list[i], "Where", 2, patch) &&
+            ((MethodInfo)list[i].operand).GetParameters()[1].ParameterType == typeof(Func<,>).MakeGenericType(patch, typeof(bool)) &&
+            IsGenericCall(list[i + 1], "OfType", 1, load) && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        Nop(list[matches[0]]);
+        Call(list[matches[0] + 1], Op(nameof(CpEvaluationOps.FilterLoaders)).MakeGenericMethod(patch, load));
+        return true;
+    }
+}

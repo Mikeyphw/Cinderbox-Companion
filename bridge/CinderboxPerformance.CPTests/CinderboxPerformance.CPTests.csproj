@@ -8,6 +8,9 @@
   <ItemGroup>
     <Compile Include="../CinderboxPerformance/CpTokenCache.cs" Link="CpTokenCache.cs" />
     <Compile Include="../CinderboxPerformance/CpHotCache.cs" Link="CpHotCache.cs" />
+    <Compile Include="../CinderboxPerformance/CpEvaluationOps.cs" Link="CpEvaluationOps.cs" />
+    <Compile Include="../CinderboxPerformance/CpEvaluationTransforms.cs" Link="CpEvaluationTransforms.cs" />
+    <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
   </ItemGroup>
 </Project>

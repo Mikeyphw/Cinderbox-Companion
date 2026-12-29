@@ -1,0 +1,74 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace CinderboxPerformance;
+
+// No cached token results. Keep provider enumeration, normalization, readiness,
+// condition state, short circuit and equality behavior with the original CP code.
+internal static class CpEvaluationOps
+{
+    private static long conditions, joins, pendingIndexed, fusedQueries;
+    private static class ConditionGetter<T, TSet> where TSet : IReadOnlySet<string>
+    {
+        internal static readonly Func<T, TSet> Get = typeof(T).GetProperty("CurrentValues",
+            BindingFlags.Public | BindingFlags.Instance)!.GetMethod!.CreateDelegate<Func<T, TSet>>();
+    }
+
+    internal static bool AnyCondition<T, TSet>(IEnumerable<string> values, T condition) where TSet : IReadOnlySet<string>
+    {
+        Interlocked.Increment(ref conditions);
+        // Read the live set for each value, just like the original bound predicate.
+        foreach (string value in values)
+            if (ConditionGetter<T, TSet>.Get(condition).Contains(value)) return true;
+        return false;
+    }
+
+    internal static string JoinValues(IEnumerable<string> values)
+    {
+        Interlocked.Increment(ref joins);
+        // Keep CopyTo semantics of unknown custom collections; ordinary arrays and
+        // lists can be joined directly, and lazy token providers are enumerated once.
+        if (values is ICollection<string> && values.GetType() != typeof(string[]) && values.GetType() != typeof(List<string>))
+            return string.Join(", ", values.ToArray());
+        return string.Join(", ", values);
+    }
+
+    private static class PendingIndex<T>
+    {
+        // The immutable per-update array is the weak key. The set cannot outlive
+        // its snapshot's lifetime (including across nested/reentrant updates).
+        internal static readonly ConditionalWeakTable<T[], HashSet<T>> Index = new();
+    }
+
+    internal static bool PendingContains<T>(IEnumerable<T> source, T patch)
+    {
+        // Small snapshots don't justify a hash index. Large arrays are still
+        // bounded; CP's own patch classes use stable default reference equality.
+        if (source is not T[] { Length: >= 32 and <= 131072 } snapshot)
+            return source.Contains(patch);
+        var index = PendingIndex<T>.Index.GetValue(snapshot, static array => new HashSet<T>(array));
+        Interlocked.Increment(ref pendingIndexed);
+        return index.Contains(patch);
+    }
+
+    internal static IEnumerable<TLoad> FilterLoaders<TPatch, TLoad>(IEnumerable<TPatch> source, Func<TPatch, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(predicate);
+        Interlocked.Increment(ref fusedQueries);
+        return EnumerateLoaders<TPatch, TLoad>(source, predicate);
+    }
+
+    private static IEnumerable<TLoad> EnumerateLoaders<TPatch, TLoad>(IEnumerable<TPatch> source, Func<TPatch, bool> predicate)
+    {
+        // Where precedes OfType: the predicate must run even for non-loaders.
+        foreach (TPatch patch in source)
+            if (predicate(patch) && patch is TLoad loader) yield return loader;
+    }
+
+    internal static object Report() => new
+    {
+        conditionScans = Interlocked.Read(ref conditions), tokenJoins = Interlocked.Read(ref joins),
+        indexedPendingLookups = Interlocked.Read(ref pendingIndexed), fusedLoaderQueries = Interlocked.Read(ref fusedQueries)
+    };
+}

@@ -1,4 +1,8 @@
-# CB-PERF CP03 — repeated include session cache
+# CB-PERF CP02 addendum — repeated include session cache
+
+Originally implemented under the CP03 label. The corrected CP03 scope is condition and
+token-expression processing; see CB-PERF-CP03-CP04.md. The session cache is retained as
+a cumulative CP02 enhancement.
 
 ## Scope
 
@@ -6,7 +10,7 @@ Audited ContentPatcher 2.9.1 (Pathoschild/StardewMods b2d750f944dff2c0a540a02dd2
 especially IncludePatch.AttemptLoad and UpdateContext. CP already unloads previous
 patches when a context changes, checks conditions, resolves paths, rejects cycles and
 validates secondary fields. A cached resolved include graph could skip all of these;
-CP03 deliberately does not short-circuit them.
+The hot cache deliberately does not short-circuit them.
 
 Add a session-only LRU of verified raw include token trees as a tier above CP02.
 Only the existing exact scoped JSON hook for an include can use it, and only under
@@ -40,5 +44,5 @@ No source edits, extra threads, polling, new Harmony targets or cross-session RA
   verify unchanged cycle diagnostics and conditional behavior, monitor memory and load time
   on Ridgeside/East Scarp. No performance outcome is asserted without device measurements.
 
-Resolved include graph compilation remains deferred. CP03 optimizes repeated parsing,
+Resolved include graph compilation remains deferred. The hot cache optimizes repeated parsing,
 not patch application or per-frame rendering.
