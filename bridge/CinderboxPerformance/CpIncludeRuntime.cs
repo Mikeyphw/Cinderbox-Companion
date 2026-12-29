@@ -163,13 +163,13 @@ internal sealed class CpIncludeRuntime
 
     internal bool IsActive => lexicalInstalled && validationInstalled && !lexicalGuards.Any(Foreign) && !validationGuards.Any(Foreign);
     internal bool AnyActive => (lexicalInstalled && !lexicalGuards.Any(Foreign)) || (validationInstalled && !validationGuards.Any(Foreign));
-    internal object Report() => new
+    internal object Report(bool inspectOwnership = true) => new
     {
-        active = IsActive, lexical = lexicalInstalled && !lexicalGuards.Any(Foreign), validation = validationInstalled && !validationGuards.Any(Foreign),
+        active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, counters = ops.Report(),
-        ownership = CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner),
-        lexicalForeignOwners = CpHookOwnership.Summary(lexicalGuards, Owner),
-        validationForeignOwners = CpHookOwnership.Summary(validationGuards, Owner)
+        ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
+        lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
+        validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
     };
     private void Unpatch(MethodBase method)
     { try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { } }

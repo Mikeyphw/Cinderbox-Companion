@@ -130,11 +130,11 @@ internal sealed class CpEvaluation
         }
         catch (Exception) { return "evaluation status unavailable"; }
     }
-    internal object Report() => new
+    internal object Report(bool inspectOwnership = true) => new
     {
-        targets = targets.Select(t => new { id = t.Value.Id, state = HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State })
+        targets = targets.Select(t => new { id = t.Value.Id, state = inspectOwnership && HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State })
             .Concat(unsupported.Select(id => new { id, state = "signature mismatch" })).ToArray(),
-        ownership = CpHookOwnership.Describe(targets.Keys, Owner),
+        ownership = inspectOwnership ? CpHookOwnership.Describe(targets.Keys, Owner) : null,
         counters = CpEvaluationOps.Report()
     };
     internal void Stop()

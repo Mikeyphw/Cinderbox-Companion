@@ -26,7 +26,7 @@ class Cp09Hotfix(unittest.TestCase):
     def test_json_guard_profiles_and_native_runtime_evidence(self):
         runtime = (MOD / "CpRuntime.cs").read_text()
         for item in ("ColorConverter", "KeybindConverter", "PointConverter",
-                     "Vector2Converter", "RectangleConverter", "CP-token-v2",
+                     "Vector2Converter", "RectangleConverter", "CP-token-v3",
                      "core-settings-unqualified", "global-default-factory",
                      "admissionReasons", "model-parity", "settings-changed"):
             self.assertIn(item, runtime)

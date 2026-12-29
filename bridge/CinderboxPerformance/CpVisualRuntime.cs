@@ -225,7 +225,7 @@ internal sealed class CpVisualRuntime
         if (active == this) active = null;
         Rollback(0); sheets.Clear();
     }
-    internal object Report() => new { texture = TextureActive, map = MapActive, textureReason, mapReason,
-        textureOwnership = CpHookOwnership.Describe(textureGuards, Owner), mapOwnership = CpHookOwnership.Describe(mapGuards, Owner), opaquePatches, opaquePixels,
+    internal object Report(bool inspectOwnership = true) => new { texture = inspectOwnership ? TextureActive : texture, map = inspectOwnership ? MapActive : map, textureReason, mapReason,
+        textureOwnership = inspectOwnership ? CpHookOwnership.Describe(textureGuards, Owner) : null, mapOwnership = inspectOwnership ? CpHookOwnership.Describe(mapGuards, Owner) : null, opaquePatches, opaquePixels,
         textureFallbacks, mapHits, mapMisses, tilesheetEntries = sheets.Count, validWarps, warpFallbacks, failures };
 }

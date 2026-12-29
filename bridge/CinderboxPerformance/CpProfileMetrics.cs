@@ -30,8 +30,29 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
     private readonly Dictionary<string, Phase> phases = new(StringComparer.Ordinal);
     private readonly Counter overflow = new();
     private readonly object gate = new();
+    private const int SlowIncludeLimit = 64;
+    private sealed record IncludeSample(CpProfileKey Key, long Ticks, long SelfTicks, int Depth, bool Overflow, bool Error);
+    private readonly PriorityQueue<IncludeSample, long> slowIncludes = new();
+    private readonly PriorityQueue<IncludeSample, long> slowSelfIncludes = new();
 
-    internal void Record(CpProfileKey key, long elapsed, bool error)
+    private static void Retain(PriorityQueue<IncludeSample, long> queue, IncludeSample sample, long rank)
+    {
+        if (queue.Count == SlowIncludeLimit)
+        {
+            if (queue.TryPeek(out _, out long minimum) && rank <= minimum) return;
+            queue.Dequeue();
+        }
+        queue.Enqueue(sample, rank);
+    }
+    private void Include(CpProfileKey key, long ticks, long selfTicks, int depth, bool overflowed, bool error)
+    {
+        if (key.Phase != "include") return;
+        var sample = new IncludeSample(key, ticks, Math.Clamp(selfTicks, 0, ticks), depth, overflowed, error);
+        Retain(slowIncludes, sample, ticks);
+        Retain(slowSelfIncludes, sample, sample.SelfTicks);
+    }
+
+    internal void Record(CpProfileKey key, long elapsed, bool error, long? selfTicks = null, int depth = 0)
     {
         lock (gate)
         {
@@ -45,15 +66,20 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
                 {
                     overflow.Add(elapsed, error);
                     phase.Overflow.Add(elapsed, error);
+                    Include(key, elapsed, selfTicks ?? elapsed, depth, true, error);
                     return;
                 }
                 rows.Add(key, row = new());
                 phase.Distinct++;
             }
             row.Add(elapsed, error);
+            Include(key, elapsed, selfTicks ?? elapsed, depth, false, error);
         }
     }
 
+    private static object IncludeReport(IncludeSample p) => new { pack = p.Key.Pack, patch = p.Key.Patch,
+        asset = p.Key.Asset, totalMs = Ms(p.Ticks), selfMs = Ms(p.SelfTicks), depth = p.Depth,
+        overflow = p.Overflow, error = p.Error };
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
     internal object Report() => Capture()();
     internal Func<object> Capture()
@@ -63,15 +89,22 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
             // Copy primitive counters under the lock; sorting and JSON work can run
             // later on the report worker without blocking profiling.
             var detail = rows.Select(p => (p.Key, p.Value.Calls, p.Value.Ticks, p.Value.Maximum, p.Value.Errors)).ToArray();
-            var totals = phases.Select(p => new { phase = p.Key, limit = partitioned ? Budgets[p.Key] : limit,
-                distinct = p.Value.Distinct, calls = p.Value.Total.Calls, totalMs = Ms(p.Value.Total.Ticks),
-                maxMs = Ms(p.Value.Total.Maximum), errors = p.Value.Total.Errors,
-                overflowCalls = p.Value.Overflow.Calls, overflowMs = Ms(p.Value.Overflow.Ticks) }).ToArray();
+            var totals = phases.Select(p => (Phase: p.Key, p.Value.Distinct, p.Value.Total.Calls,
+                p.Value.Total.Ticks, p.Value.Total.Maximum, p.Value.Total.Errors,
+                OverflowCalls: p.Value.Overflow.Calls, OverflowTicks: p.Value.Overflow.Ticks)).ToArray();
+            var includes = slowIncludes.UnorderedItems.Select(p => p.Element).ToArray();
+            var selfIncludes = slowSelfIncludes.UnorderedItems.Select(p => p.Element).ToArray();
             long calls = overflow.Calls, ticks = overflow.Ticks, errors = overflow.Errors, max = overflow.Maximum;
             return () => new
             {
                 limit, partitioned, distinct = detail.Length, overflowCalls = calls, overflowMs = Ms(ticks),
-                overflowErrors = errors, overflowMaxMs = Ms(max), phases = totals,
+                overflowErrors = errors, overflowMaxMs = Ms(max),
+                phases = totals.Select(p => new { phase = p.Phase, limit = partitioned ? Budgets[p.Phase] : limit,
+                    distinct = p.Distinct, calls = p.Calls, totalMs = Ms(p.Ticks), maxMs = Ms(p.Maximum),
+                    errors = p.Errors, overflowCalls = p.OverflowCalls, overflowMs = Ms(p.OverflowTicks) }).ToArray(),
+                slowIncludeLimit = SlowIncludeLimit,
+                slowIncludes = includes.OrderByDescending(p => p.Ticks).Select(IncludeReport).ToArray(),
+                slowSelfIncludes = selfIncludes.OrderByDescending(p => p.SelfTicks).Select(IncludeReport).ToArray(),
                 rows = detail.OrderByDescending(p => p.Ticks).ThenBy(p => p.Key.Phase, StringComparer.Ordinal)
                     .Select(p => new { phase = p.Key.Phase, pack = p.Key.Pack, patch = p.Key.Patch, asset = p.Key.Asset,
                         calls = p.Calls, totalMs = Ms(p.Ticks), maxMs = Ms(p.Maximum), errors = p.Errors }).ToArray()

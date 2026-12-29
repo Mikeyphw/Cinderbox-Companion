@@ -209,7 +209,7 @@ internal sealed class CpAssetRuntime
     }
 
     internal bool IsActive => active == this && !Conflicts();
-    internal object Report() => new { active = IsActive, ownership = CpHookOwnership.Describe(guarded, Owner), hits, misses, writes, bypasses, rejected, failures };
+    internal object Report(bool inspectOwnership = true) => new { active = inspectOwnership ? IsActive : active == this, ownership = inspectOwnership ? CpHookOwnership.Describe(guarded, Owner) : null, hits, misses, writes, bypasses, rejected, failures };
     internal void Stop()
     {
         if (active == this) active = null;

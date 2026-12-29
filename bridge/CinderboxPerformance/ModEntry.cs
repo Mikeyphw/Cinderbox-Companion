@@ -101,7 +101,7 @@ public sealed class ModEntry : Mod
         // Registration is independent of CP admission: settings are available even if CP is absent or refused.
         if (config.DetailedProfilingEnabled)
         {
-            try { detailed = CpDetailedProfiler.Install(Helper, Monitor, QualificationAdapters, out detailedReason); }
+            try { detailed = CpDetailedProfiler.Install(Helper, Monitor, DetailedAdapters, out detailedReason); }
             catch (Exception ex) { detailedReason = "unavailable: " + ex.GetType().Name; }
         }
         if (config.DetailedProfilingEnabled) qualification?.MarkChanged("CP09 instrumentation enabled; use separate CP07 baseline runs");
@@ -201,6 +201,18 @@ public sealed class ModEntry : Mod
             $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10: {includeReason}.\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
+
+    // CP09 is observational: avoid re-inspecting Harmony at every checkpoint.
+    // CP07 and the explicit status command still perform live ownership admission.
+    private object DetailedAdapters() => new
+    {
+        scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
+        ownershipEvidence = "not-resampled; installed states and live counters only",
+        cpReason, evaluationReason, assetCacheReason, visualReason, includeReason,
+        optimizerHints, nativePerformance, detailedReason,
+        cpMetrics = cp?.Report(false), evaluationMetrics = evaluation?.Report(false),
+        assetMetrics = assetCache?.Report(false), visualMetrics = visual?.Report(false), includeMetrics = includes?.Report(false)
+    };
 
     private object QualificationAdapters() => new
     {

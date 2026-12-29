@@ -62,7 +62,7 @@ internal sealed class CpRuntime
     private CpMode mode;
     private long rootLoads, includeLoads, rootMsTicks, includeMsTicks,
         parseCalls, parseTicks, hits, misses, writes, bypasses, failures, admissionTicks,
-        includeParseCalls, includeParseTicks, hotHits, diskHits, hotPromotions;
+        includeParseCalls, includeParseTicks, hotHits, diskHits, hotPromotions, negativeHits, negativeWrites, paritySamples;
     private string reason = "not installed";
 
     private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled)
@@ -72,7 +72,7 @@ internal sealed class CpRuntime
         this.mode = mode;
         this.methods = methods;
         SetHotCache(hotEnabled);
-        identity = string.Join("|", "CP-token-v2", SupportedBuild, cp.ManifestModule.ModuleVersionId,
+        identity = string.Join("|", "CP-token-v3", SupportedBuild, cp.ManifestModule.ModuleVersionId,
             typeof(IModHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonConvert).Assembly.ManifestModule.ModuleVersionId,
             Environment.Version);
     }
@@ -202,9 +202,16 @@ internal sealed class CpRuntime
             { runtime.Bypass("source-null-or-oversize"); return true; }
             string? refusal = runtime.SettingsMatch(settings, out string profile);
             if (refusal != null) { runtime.Bypass(refusal); return true; }
-            string identity = runtime.identity + "|" + profile + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name;
+            string identity = runtime.identity + "|" + profile + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name + "|" + TimeZoneInfo.Local.Id;
             __state.Key = CpTokenCache.Key(identity, value);
             __state.Profile = profile;
+            if (runtime.cache.TryReadRejection(__state.Key, out string rejection))
+            {
+                Interlocked.Increment(ref runtime.negativeHits);
+                runtime.Bypass("known-" + rejection);
+                __state.Key = null;
+                return true;
+            }
             JToken? token = null;
             bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
             if (fromHot || runtime.cache.TryRead(__state.Key, out token))
@@ -257,16 +264,30 @@ internal sealed class CpRuntime
             // Cold misses remain authoritative. Only admit token trees that reproduce the
             // actual SMAPI model's serialized representation with the same settings.
             if (!CpTokenCache.TryParse(value, out JToken? token))
-            { runtime.Bypass("token-parse"); return; }
+            { runtime.Reject(__state.Key, "token-parse"); return; }
             object? replay = Replay(token!, type, settings);
-            if (replay == null || !string.Equals(JsonConvert.SerializeObject(__result, type, settings),
-                    JsonConvert.SerializeObject(replay, type, settings), StringComparison.Ordinal))
-            { runtime.Bypass("model-parity"); return; }
+            string authoritative = JsonConvert.SerializeObject(__result, type, settings);
+            string? candidate = replay == null ? null : JsonConvert.SerializeObject(replay, type, settings);
+            if (!string.Equals(authoritative, candidate, StringComparison.Ordinal))
+            {
+                // Diagnose a bounded sample without recording property names or values.
+                // A mismatch never becomes an admission, even if the trees look similar.
+                if (Interlocked.Increment(ref runtime.paritySamples) <= 64)
+                    runtime.admissionReasons.AddOrUpdate("parity-shape:" + CpJsonAdmission.Difference(authoritative, candidate), 1, (_, n) => n + 1);
+                runtime.Reject(__state.Key, "model-parity");
+                return;
+            }
             if (runtime.cache.TryWrite(__state.Key, token!)) Interlocked.Increment(ref runtime.writes);
             else runtime.Bypass("cache-write");
         }
         catch (Exception) { runtime.CountFailure("cache-admission"); }
         finally { Interlocked.Add(ref runtime.admissionTicks, Stopwatch.GetTimestamp() - now); }
+    }
+
+    private void Reject(string key, string why)
+    {
+        Bypass(why);
+        if (cache.RememberRejection(key, why)) Interlocked.Increment(ref negativeWrites);
     }
 
     private static Exception? JsonFinalizer(Exception? __exception, ParseFrame? __state)
@@ -278,7 +299,7 @@ internal sealed class CpRuntime
 
     private static object? Replay(JToken token, Type type, JsonSerializerSettings settings)
     {
-        using var reader = token.CreateReader();
+        using var reader = new CpJsonAdmission.ReplayReader(token);
         return Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(reader, type);
     }
 
@@ -296,15 +317,15 @@ internal sealed class CpRuntime
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
     internal CpMode CurrentMode => mode;
     internal bool IsActive => mode != CpMode.Off;
-    internal object Report()
+    internal object Report(bool inspectOwnership = true)
     {
         var ram = hot.Snapshot();
         return new
         {
-            mode = mode.ToString(), reason, ownership = CpHookOwnership.Describe(methods, Owner), rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
+            mode = mode.ToString(), reason, ownership = inspectOwnership ? CpHookOwnership.Describe(methods, Owner) : null, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
             parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
             coreSettingsQualified = coreExpected != null, admissionReasons = admissionReasons.ToArray().ToDictionary(p => p.Key, p => p.Value),
-            includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions,
+            includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions, negativeHits, negativeWrites, paritySamples, persistentCache = cache.Report(),
             hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions
         };
     }

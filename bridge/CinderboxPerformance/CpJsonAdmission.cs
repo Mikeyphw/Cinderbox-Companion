@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Serialization;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace CinderboxPerformance;
 
@@ -24,6 +25,68 @@ internal static class CpJsonAdmission
         (actual != null && expected != null &&
         actual.GetType() == expected.GetType() && (actual.GetType().IsPrimitive || actual.GetType().IsEnum || actual is string || actual is decimal) &&
         actual.Equals(expected));
+
+    // JsonTextReader reads an unquoted boolean into a string as its JSON lexical
+    // spelling ("true"/"false"). JTokenReader uses CLR Boolean.ToString instead.
+    // Preserve typed string reads without changing raw Boolean tokens (Entries/Fields).
+    internal sealed class ReplayReader(JToken token) : JTokenReader(token)
+    {
+        public override string? ReadAsString()
+        {
+            string? value = base.ReadAsString();
+            if (CurrentToken is JValue { Type: JTokenType.Boolean, Value: bool flag })
+            {
+                value = flag ? "true" : "false";
+                SetToken(JsonToken.String, value, false);
+            }
+            return value;
+        }
+    }
+
+    // Diagnostic only. Do not substitute structural equality for exact model parity.
+    internal static string Difference(string authoritative, string? candidate)
+    {
+        if (candidate == null) return "null-model";
+        try
+        {
+            static JToken Read(string json)
+            {
+                using var r = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+                return JToken.Load(r);
+            }
+            return Compare(Read(authoritative), Read(candidate)) ?? "serialized-representation";
+        }
+        catch (JsonException) { return "diagnostic-unavailable"; }
+    }
+
+    private static string? Compare(JToken a, JToken b)
+    {
+        if (a.Type != b.Type) return "type-" + a.Type + "-" + b.Type;
+        if (a is JObject ao && b is JObject bo)
+        {
+            if (ao.Count != bo.Count) return "object-count";
+            using var x = ao.Properties().GetEnumerator();
+            using var y = bo.Properties().GetEnumerator();
+            while (x.MoveNext() && y.MoveNext())
+            {
+                if (x.Current.Name != y.Current.Name) return "property-order-or-name";
+                var diff = Compare(x.Current.Value, y.Current.Value);
+                if (diff != null) return diff;
+            }
+            return null;
+        }
+        if (a is JArray aa && b is JArray ba)
+        {
+            if (aa.Count != ba.Count) return "array-count";
+            for (int i = 0; i < aa.Count; i++)
+            {
+                var diff = Compare(aa[i], ba[i]);
+                if (diff != null) return diff;
+            }
+            return null;
+        }
+        return JToken.DeepEquals(a, b) ? null : "value-" + a.Type;
+    }
 
     internal static string? Refusal(JsonSerializerSettings? actual, JsonSerializerSettings expected)
     {

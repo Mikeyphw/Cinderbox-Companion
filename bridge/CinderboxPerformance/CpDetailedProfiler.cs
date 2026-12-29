@@ -39,7 +39,11 @@ internal sealed class CpDetailedProfiler
     private long failures;
     private const int HandlerLimit = 1024;
     private sealed record Target(string Phase, bool Patch, string Pack = "", string Method = "");
-    private readonly record struct Frame(CpDetailedProfiler Runtime, CpProfileKey Key, long Started);
+    [ThreadStatic] private static int includeDepth;
+    [ThreadStatic] private static long childIncludeTicks;
+    private readonly record struct Frame(CpDetailedProfiler Runtime, CpProfileKey Key, long Started,
+        int IncludeDepth = 0, long PreviousChildTicks = 0);
+    private object[]? cachedHooks;
 
     private CpDetailedProfiler(IModHelper helper, IMonitor monitor, Func<object> adapters)
     {
@@ -207,6 +211,7 @@ internal sealed class CpDetailedProfiler
     private void Add(MethodBase method, Target target, bool handler)
     {
         if (!targets.TryAdd(method, target)) return;
+        cachedHooks = null;
         try
         {
             var pre = new HarmonyMethod(typeof(CpDetailedProfiler), handler ? nameof(EventPrefix) : nameof(Prefix)) { priority = Priority.First };
@@ -219,6 +224,7 @@ internal sealed class CpDetailedProfiler
     private void Remove(MethodBase method)
     {
         targets.TryRemove(method, out _);
+        cachedHooks = null;
         try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { }
     }
 
@@ -236,7 +242,13 @@ internal sealed class CpDetailedProfiler
             var asset = t.Patch ? (r.assetProperty!.GetValue(__instance) as IAssetName)?.Name :
                 __args.Length > 0 && __args[0] is AssetRequestedEventArgs request ? request.Name.Name : "";
 
-            __state = new Frame(r, new(t.Phase, identity?.Pack ?? "", identity?.Index ?? "", Bound(asset)), Stopwatch.GetTimestamp());
+            var key = new CpProfileKey(t.Phase, identity?.Pack ?? "", identity?.Index ?? "", Bound(asset));
+            if (t.Phase == "include")
+            {
+                __state = new Frame(r, key, Stopwatch.GetTimestamp(), ++includeDepth, childIncludeTicks);
+                childIncludeTicks = 0;
+            }
+            else __state = new Frame(r, key, Stopwatch.GetTimestamp());
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
@@ -252,7 +264,19 @@ internal sealed class CpDetailedProfiler
     private static Exception? Finalizer(Exception? __exception, Frame? __state)
     {
         if (__state is Frame f)
-            try { f.Runtime.metrics.Record(f.Key, Stopwatch.GetTimestamp() - f.Started, __exception != null); }
+            try
+            {
+                long elapsed = Stopwatch.GetTimestamp() - f.Started;
+                long self = elapsed;
+                if (f.IncludeDepth > 0)
+                {
+                    self = Math.Max(0, elapsed - childIncludeTicks);
+                    childIncludeTicks = f.PreviousChildTicks + elapsed;
+                    includeDepth--;
+                    if (includeDepth == 0) childIncludeTicks = 0;
+                }
+                f.Runtime.metrics.Record(f.Key, elapsed, __exception != null, self, f.IncludeDepth);
+            }
             catch { Interlocked.Increment(ref f.Runtime.failures); }
         return __exception;
     }
@@ -278,14 +302,16 @@ internal sealed class CpDetailedProfiler
         if (stopped) return;
         try
         {
+            long captureStart = Stopwatch.GetTimestamp();
             var timingSnapshot = metrics.Capture();
             var assetSnapshot = trace.Capture();
             var stageSnapshot = stages.ToArray();
             var status = Status();
             var adapterSnapshot = adapters();
-            var hookSnapshot = targets.Select(t => new { phase = t.Value.Phase, pack = t.Value.Pack,
+            var hookSnapshot = cachedHooks ??= targets.Select(t => (object)new { phase = t.Value.Phase, pack = t.Value.Pack,
                 method = t.Key.DeclaringType?.FullName + "." + t.Key.Name }).ToArray();
-            writer.Enqueue(() => new { schema = 1, kind = "cp09-detailed", checkpoint, status,
+            double captureMs = Math.Round(Stopwatch.GetElapsedTime(captureStart).TotalMilliseconds, 3);
+            writer.Enqueue(() => new { schema = 1, kind = "cp09-detailed", checkpoint, status, captureMs,
                 timings = timingSnapshot(), stages = stageSnapshot, assetActivity = assetSnapshot(),
                 adapters = adapterSnapshot, hooks = hookSnapshot });
             monitor.Log("CP09 " + checkpoint + " queued: qualification/" + Path.GetFileName(path), LogLevel.Info);
