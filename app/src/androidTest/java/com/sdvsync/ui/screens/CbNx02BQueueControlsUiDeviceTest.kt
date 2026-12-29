@@ -3,9 +3,8 @@ package com.sdvsync.ui.screens
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sdvsync.mods.ModDownloadRecord
 import org.junit.Assert.assertEquals
@@ -36,8 +35,8 @@ class CbNx02BQueueControlsUiDeviceTest {
         rule.onNodeWithTag("cbnx02b.queue.up").performClick()
         rule.onNodeWithTag("cbfinal09.downloads.job-menu").performClick()
         rule.onNodeWithTag("cbnx02b.queue.down").performClick()
-        rule.onNodeWithTag("cbnx02b.queue.cancel-one").performScrollTo().performClick()
-        rule.onNodeWithTag("cbnx02b.queue.pause").performScrollTo().performClick()
+        rule.onNodeWithTag("cbnx02b.queue.cancel-one").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("cbnx02b.queue.pause").assertIsDisplayed().performClick()
         assertEquals(1, up); assertEquals(1, down)
         assertEquals(1, cancelled); assertEquals(1, paused)
     }
@@ -49,7 +48,7 @@ class CbNx02BQueueControlsUiDeviceTest {
                 onReview = {}, onOpenMod = {}, onCancel = {},
                 onResume = { resumed++ }, onRetryExact = { fresh++ })
         } }
-        rule.onNodeWithTag("cbnx02b.queue.resume").performScrollTo().performClick()
+        rule.onNodeWithTag("cbnx02b.queue.resume").assertIsDisplayed().performClick()
         rule.onNodeWithTag("cbnx02b.queue.retry-exact").assertDoesNotExist()
         assertEquals(1, resumed); assertEquals(0, fresh)
     }
@@ -61,7 +60,7 @@ class CbNx02BQueueControlsUiDeviceTest {
                 onReview = {}, onOpenMod = {}, onCancel = {}, onRetryExact = { fresh++ })
         } }
         rule.onNodeWithTag("cbnx02b.queue.resume").assertDoesNotExist()
-        rule.onNodeWithTag("cbnx02b.queue.retry-exact").performScrollTo().performClick()
+        rule.onNodeWithTag("cbnx02b.queue.retry-exact").assertIsDisplayed().performClick()
         assertEquals(1, fresh)
     }
 }

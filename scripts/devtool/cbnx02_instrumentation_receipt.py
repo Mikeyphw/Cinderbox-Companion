@@ -70,6 +70,40 @@ def validate(raw, code, source, app_sha, installed_sha, test_sha):
             'INSTRUMENTATION_RESULT: shortMsg=')))
 
 
+def failure_summary(raw):
+    """Expose only allowlisted synthetic roster identities and fixed categories."""
+    block = {}
+    started, passed, failed = set(), set(), set()
+    for line in raw.replace('\r', '').splitlines():
+        if line.startswith('INSTRUMENTATION_STATUS: '):
+            key, sep, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
+            if sep and key in ('class', 'test'):
+                block[key] = value.strip()
+        elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+            pair = (block.get('class'), block.get('test'))
+            code = line.partition(': ')[2].strip()
+            if pair in EXPECTED:
+                if code == '1': started.add(pair)
+                elif code == '0': passed.add(pair)
+                elif code in ('-1', '-2'): failed.add(pair)
+            block = {}
+    def names(items):
+        return [c + '#' + t for c, t in sorted(items)]
+    categories = {
+        'assertion': ('AssertionError', 'AssertionFailedError', 'ComparisonFailure'),
+        'compose_timeout': ('ComposeTimeoutException', 'ComposeNotIdleException'),
+        'instrumentation_abort': ('INSTRUMENTATION_FAILED', 'INSTRUMENTATION_RESULT: shortMsg='),
+    }
+    return {
+        'started_tests': names(started),
+        'passed_tests': names(passed - failed),
+        'failed_tests': names(failed),
+        'unconfirmed_tests': names(EXPECTED - (passed - failed) - failed),
+        'error_categories': [label for label, strings in categories.items() if any(x in raw for x in strings)],
+        'raw_logs_retained': False,
+    }
+
+
 def main():
     p = argparse.ArgumentParser()
     for v in ('log', 'exit-code', 'source', 'run', 'app-sha', 'installed-sha', 'test-sha', 'output'):
@@ -88,8 +122,12 @@ def main():
         'emulator_only': True, 'live_nexus_qualified': False,
         'physical_device_qualified': False, 'release_qualified': False,
         'secrets_in_receipt': False}
+    if not ok:
+        receipt['instrumentation_summary'] = failure_summary(raw)
     Path(a.output).write_text(json.dumps(receipt, indent=2, sort_keys=True)+'\n')
-    if not ok: raise SystemExit('CBNX02B_HF02_HOSTED_INSTRUMENTATION_REFUSED')
+    if not ok:
+        print(json.dumps(receipt['instrumentation_summary'], sort_keys=True))
+        raise SystemExit('CBNX02B_HF02_HOSTED_INSTRUMENTATION_REFUSED')
     print('CBNX02B_HF02_INSTRUMENTATION_ROSTER_PASS')
 
 if __name__ == '__main__': main()

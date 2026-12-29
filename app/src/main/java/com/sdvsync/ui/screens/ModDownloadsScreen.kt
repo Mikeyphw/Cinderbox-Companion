@@ -281,11 +281,12 @@ fun ModDownloadsScreen(
             IconButton(onClick = { healthArchive = null; healthTab = 2; healthOpen = true },
                 modifier = Modifier.testTag("cbmod09.downloads-queue")) { Icon(Icons.Outlined.Extension, "Dependency queue") }
             Box {
-                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Download options") }
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("cbfinal09.downloads.options")) { Icon(Icons.Outlined.MoreVert, "Download options") }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text(if (toolsOpen) "Hide browser and batch tools" else "Browser requests and batch tools") },
                         onClick = { menuOpen = false; toolsOpen = !toolsOpen; showUpdates = false; actionScope.launch { listState.scrollToItem(0) } })
-                    DropdownMenuItem(text = { Text("Operation center") }, onClick = { menuOpen = false; onOpenOperations() })
+                    DropdownMenuItem(text = { Text("Operation center") }, onClick = { menuOpen = false; onOpenOperations() },
+                        modifier = Modifier.testTag("cbfinal09.downloads.operations"))
                     DropdownMenuItem(text = { Text("Clear finished history") }, enabled = !historyBusy &&
                         records.any { it.status in setOf("INSTALLED", "COMPLETED", "CANCELLED", "FAILED", "DISCARDED") },
                         onClick = { menuOpen = false; clearHistoryOpen = true })
