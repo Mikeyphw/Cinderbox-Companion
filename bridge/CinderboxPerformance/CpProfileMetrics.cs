@@ -3,10 +3,31 @@ using System.Diagnostics;
 namespace CinderboxPerformance;
 
 internal readonly record struct CpProfileKey(string Phase, string Pack, string Patch, string Asset);
-internal sealed class CpProfileMetrics(int limit = 2048)
+internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = false)
 {
-    private sealed class Counter { internal long Calls, Ticks, Maximum, Errors; }
+    // Fixed phase budgets sum to 2048. Unknown phases share a small reserved bucket.
+    private static readonly Dictionary<string, int> Budgets = new(StringComparer.Ordinal)
+    {
+        ["patch-context"] = 512, ["include"] = 192, ["data-edits"] = 192,
+        ["map-merge"] = 128, ["map-warps"] = 96, ["image-source"] = 96,
+        ["asset-dispatch"] = 128, ["context-update"] = 16, ["condition"] = 16,
+        ["token-text"] = 16, ["SaveLoaded"] = 256, ["DayStarted"] = 256,
+        ["world-initialization"] = 32, ["location-reload"] = 32, ["morning-setup"] = 32,
+        ["other"] = 48
+    };
+    private sealed class Counter
+    {
+        internal long Calls, Ticks, Maximum, Errors;
+        internal void Add(long ticks, bool error)
+        { Calls++; Ticks += ticks; Maximum = Math.Max(Maximum, ticks); if (error) Errors++; }
+    }
+    private sealed class Phase
+    {
+        internal int Distinct;
+        internal readonly Counter Total = new(), Overflow = new();
+    }
     private readonly Dictionary<CpProfileKey, Counter> rows = new();
+    private readonly Dictionary<string, Phase> phases = new(StringComparer.Ordinal);
     private readonly Counter overflow = new();
     private readonly object gate = new();
 
@@ -14,30 +35,47 @@ internal sealed class CpProfileMetrics(int limit = 2048)
     {
         lock (gate)
         {
+            elapsed = Math.Max(0, elapsed);
+            string name = Budgets.ContainsKey(key.Phase) ? key.Phase : "other";
+            if (!phases.TryGetValue(name, out var phase)) phases.Add(name, phase = new());
+            phase.Total.Add(elapsed, error);
             if (!rows.TryGetValue(key, out var row))
             {
-                if (rows.Count >= limit) row = overflow;
-                else rows.Add(key, row = new());
+                if (rows.Count >= limit || (partitioned && phase.Distinct >= Budgets[name]))
+                {
+                    overflow.Add(elapsed, error);
+                    phase.Overflow.Add(elapsed, error);
+                    return;
+                }
+                rows.Add(key, row = new());
+                phase.Distinct++;
             }
-            elapsed = Math.Max(0, elapsed);
-            row.Calls++;
-            row.Ticks += elapsed;
-            row.Maximum = Math.Max(row.Maximum, elapsed);
-            if (error) row.Errors++;
+            row.Add(elapsed, error);
         }
     }
 
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
-    internal object Report()
+    internal object Report() => Capture()();
+    internal Func<object> Capture()
     {
         lock (gate)
-            return new
+        {
+            // Copy primitive counters under the lock; sorting and JSON work can run
+            // later on the report worker without blocking profiling.
+            var detail = rows.Select(p => (p.Key, p.Value.Calls, p.Value.Ticks, p.Value.Maximum, p.Value.Errors)).ToArray();
+            var totals = phases.Select(p => new { phase = p.Key, limit = partitioned ? Budgets[p.Key] : limit,
+                distinct = p.Value.Distinct, calls = p.Value.Total.Calls, totalMs = Ms(p.Value.Total.Ticks),
+                maxMs = Ms(p.Value.Total.Maximum), errors = p.Value.Total.Errors,
+                overflowCalls = p.Value.Overflow.Calls, overflowMs = Ms(p.Value.Overflow.Ticks) }).ToArray();
+            long calls = overflow.Calls, ticks = overflow.Ticks, errors = overflow.Errors, max = overflow.Maximum;
+            return () => new
             {
-                limit, distinct = rows.Count, overflowCalls = overflow.Calls, overflowMs = Ms(overflow.Ticks),
-                overflowErrors = overflow.Errors, overflowMaxMs = Ms(overflow.Maximum),
-                rows = rows.OrderByDescending(p => p.Value.Ticks).ThenBy(p => p.Key.Phase, StringComparer.Ordinal)
+                limit, partitioned, distinct = detail.Length, overflowCalls = calls, overflowMs = Ms(ticks),
+                overflowErrors = errors, overflowMaxMs = Ms(max), phases = totals,
+                rows = detail.OrderByDescending(p => p.Ticks).ThenBy(p => p.Key.Phase, StringComparer.Ordinal)
                     .Select(p => new { phase = p.Key.Phase, pack = p.Key.Pack, patch = p.Key.Patch, asset = p.Key.Asset,
-                        calls = p.Value.Calls, totalMs = Ms(p.Value.Ticks), maxMs = Ms(p.Value.Maximum), errors = p.Value.Errors }).ToArray()
+                        calls = p.Calls, totalMs = Ms(p.Ticks), maxMs = Ms(p.Maximum), errors = p.Errors }).ToArray()
             };
+        }
     }
 }

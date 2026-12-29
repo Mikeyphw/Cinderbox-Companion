@@ -12,6 +12,8 @@ public sealed class ModEntry : Mod
     private CpEvaluation? evaluation;
     private CpAssetRuntime? assetCache;
     private CpVisualRuntime? visual;
+    private CpIncludeRuntime? includes;
+    private string includeReason = "disabled";
     private string visualReason = "not initialized";
     private string assetCacheReason = "not initialized";
     private string evaluationReason = "not initialized";
@@ -24,6 +26,7 @@ public sealed class ModEntry : Mod
     private CpDetailedProfiler? detailed;
     private string detailedReason = "disabled";
     private string[] optimizerHints = [];
+    private object? nativePerformance;
 
     public override void Entry(IModHelper helper)
     {
@@ -40,6 +43,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_eval", "Configure CP03/CP04: expressions|patches on|off; restart required.", OnCpEvaluation);
         helper.ConsoleCommands.Add("cb_cp_assets", "Enable eligible persistent patched-asset cache: on|off; restart required.", OnCpAssets);
         helper.ConsoleCommands.Add("cb_cp_visual", "Configure CP06: texture|map on|off; restart required.", OnCpVisual);
+        helper.ConsoleCommands.Add("cb_cp_include", "Configure recursive include optimization: on|off; restart required.", OnCpInclude);
         helper.ConsoleCommands.Add("cb_cp_profile", "Write CP09 detailed profile snapshot.", OnDetailedProfile);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
@@ -48,6 +52,8 @@ public sealed class ModEntry : Mod
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
     {
         launchConfig = config.Copy();
+        try { nativePerformance = NativePerformanceInventory.Capture(); }
+        catch { nativePerformance = null; }
         try
         {
             var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -78,6 +84,7 @@ public sealed class ModEntry : Mod
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
+            includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, out includeReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -86,6 +93,7 @@ public sealed class ModEntry : Mod
             evaluation?.Stop(); evaluation = null;
             assetCache?.Stop(); assetCache = null;
             visual?.Stop(); visual = null;
+            includes?.Stop(); includes = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
@@ -117,13 +125,13 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true ? "diagnostic" : "cp-supported",
-            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true ? 1 : 0,
+            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true && includes?.AnyActive != true ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true ? 1 : 0,
             contentPatcher = cp?.Report(),
             contentPatcherReason = cpReason,
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
-            optimizerHints, detailedReason, detailed = detailed?.Status(),
+            optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -179,7 +187,7 @@ public sealed class ModEntry : Mod
                 Monitor.Log(menuSaveStatus, LogLevel.Warn);
             }
         }
-        Monitor.Log(menuSaveStatus + " CP03–CP06 hook changes require restart.", LogLevel.Info);
+        Monitor.Log(menuSaveStatus + " CP03–CP10 hook changes require restart.", LogLevel.Info);
     }
 
     private string MenuStatus()
@@ -190,7 +198,7 @@ public sealed class ModEntry : Mod
             (cp == null && ParseMode(config.ContentPatcherMode) != ParseMode(launchConfig.ContentPatcherMode));
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
-            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\n" +
+            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10: {includeReason}.\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
@@ -199,16 +207,31 @@ public sealed class ModEntry : Mod
         scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
         expressions = evaluation?.GroupActive("condition-predicate", "token-join") == true,
         patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
+        includeOptimization = includes?.IsActive == true, includeAnyActive = includes?.AnyActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
-        optimizerHints, detailedReason,
+        optimizerHints, nativePerformance, detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
 
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, detailedReason, detailed = detailed?.Status(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+    }
+
+    private void OnCpInclude(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_include on|off", LogLevel.Info); return; }
+        bool enabled = args[0].Equals("on", StringComparison.OrdinalIgnoreCase);
+        var next = config.Copy();
+        next.ContentPatcherIncludeOptimization = enabled;
+        try { Helper.WriteConfig(next); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP10 preference: " + ex.GetType().Name, LogLevel.Warn); return; }
+        if (config.ContentPatcherIncludeOptimization != enabled) qualification?.MarkChanged("CP10 preference changed during capture");
+        config = next;
+        Monitor.Log("Recursive include optimization preference saved; restart Cinderbox to apply.", LogLevel.Info);
     }
 
     private void OnDetailedProfile(string command, string[] args)
@@ -293,7 +316,7 @@ public sealed class ModEntry : Mod
             configMenu = null;
             detailed?.Stop(); detailed = null;
             qualification?.Stop(); qualification = null;
-            cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop();
+            cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop(); includes?.Stop();
         }
     }
 }

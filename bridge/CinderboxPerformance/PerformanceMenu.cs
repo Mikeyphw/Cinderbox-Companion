@@ -38,7 +38,7 @@ internal static class PerformanceMenu
         void Toggle(string id, string label, string tooltip, Func<PerformanceConfig, bool> getter, Action<PerformanceConfig, bool> setter) =>
             api.AddBoolOption(manifest, () => getter(Read()), value => setter(Edit(), value), () => label, () => tooltip, fieldId: id);
 
-        api.AddParagraph(manifest, () => "Save here from the title screen or in-game. Restart Cinderbox to activate CP03–CP06 changes and to apply initial-load settings. All optimizations remain subject to compatibility checks.");
+        api.AddParagraph(manifest, () => "Save here from the title screen or in-game. Restart Cinderbox to activate CP03–CP10 changes and to apply initial-load settings. All optimizations remain subject to compatibility checks.");
         Section("Content Patcher: profiling and JSON cache");
         api.AddTextOption(manifest,
             () => PerformanceConfig.ParseMode(Read().ContentPatcherMode).ToString(),
@@ -68,6 +68,11 @@ internal static class PerformanceMenu
         Toggle(nameof(PerformanceConfig.ContentPatcherMapPatches), "Map optimization",
             "CP06: cache tilesheet path normalization and optimize valid warp checks.",
             c => c.ContentPatcherMapPatches, (c, v) => c.ContentPatcherMapPatches = v);
+
+        Section("CP10 recursive includes (restart required)");
+        Toggle(nameof(PerformanceConfig.ContentPatcherIncludeOptimization), "Optimize recursive include processing",
+            "Reuse successful lexical splits and reflection metadata without caching resolved tokens or skipping validation.",
+            c => c.ContentPatcherIncludeOptimization, (c, v) => c.ContentPatcherIncludeOptimization = v);
 
         Section("CP09 detailed profiling (restart required)");
         Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",

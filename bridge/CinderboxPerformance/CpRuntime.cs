@@ -22,6 +22,40 @@ internal sealed class CpRuntime
     private bool hotConfigured;
     private readonly Type model;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
+    private readonly JsonSerializerSettings? coreExpected = CreateCoreSettings();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> admissionReasons = new();
+
+    // SCore.RunInteractively appends these five stateless converters to the shared
+    // Toolkit JsonHelper before constructing content packs. Match exact types/order.
+    private static JsonSerializerSettings? CreateCoreSettings()
+    {
+        try
+        {
+            var smapi = typeof(IModHelper).Assembly;
+            var pin = typeof(CpRuntime).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .SingleOrDefault(a => a.Key == "CinderboxSmapiMvid")?.Value;
+            if (!Guid.TryParse(pin, out var expectedMvid) || smapi.ManifestModule.ModuleVersionId != expectedMvid) return null;
+            var result = JsonHelper.CreateDefaultSettings();
+            foreach (string name in new[] { "ColorConverter", "KeybindConverter", "PointConverter", "Vector2Converter", "RectangleConverter" })
+            {
+                var type = smapi.GetType("StardewModdingAPI.Framework.Serialization." + name, true)!;
+                if (Activator.CreateInstance(type, nonPublic: true) is not JsonConverter converter) return null;
+                result.Converters.Add(converter);
+            }
+            return result;
+        }
+        catch { return null; }
+    }
+    private void Bypass(string why)
+    {
+        Interlocked.Increment(ref bypasses);
+        admissionReasons.AddOrUpdate(why, 1, (_, count) => count + 1);
+    }
+    private void CountFailure(string why)
+    {
+        Interlocked.Increment(ref failures);
+        admissionReasons.AddOrUpdate(why, 1, (_, count) => count + 1);
+    }
     private readonly string identity;
     private readonly MethodBase[] methods;
     private readonly Harmony harmony = new(Owner);
@@ -38,8 +72,8 @@ internal sealed class CpRuntime
         this.mode = mode;
         this.methods = methods;
         SetHotCache(hotEnabled);
-        identity = string.Join("|", "CP-token-v1", SupportedBuild, cp.ManifestModule.ModuleVersionId,
-            typeof(JsonHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonConvert).Assembly.ManifestModule.ModuleVersionId,
+        identity = string.Join("|", "CP-token-v2", SupportedBuild, cp.ManifestModule.ModuleVersionId,
+            typeof(IModHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonConvert).Assembly.ManifestModule.ModuleVersionId,
             Environment.Version);
     }
 
@@ -149,6 +183,7 @@ internal sealed class CpRuntime
         internal readonly bool Include = include;
         internal readonly long Start = Stopwatch.GetTimestamp();
         internal string? Key;
+        internal string? Profile;
         internal bool Replayed;
     }
 
@@ -163,10 +198,13 @@ internal sealed class CpRuntime
         {
             if (runtime.methods.Any(HasForeignOwner))
             { runtime.SetMode(CpMode.Profile); runtime.reason = "profile only: conflicting owner detected"; return true; }
-            if (value == null || value.Length > CpTokenCache.MaxSourceChars || !runtime.SettingsMatch(settings))
-            { Interlocked.Increment(ref runtime.bypasses); return true; }
-            string identity = runtime.identity + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name;
+            if (value == null || value.Length > CpTokenCache.MaxSourceChars)
+            { runtime.Bypass("source-null-or-oversize"); return true; }
+            string? refusal = runtime.SettingsMatch(settings, out string profile);
+            if (refusal != null) { runtime.Bypass(refusal); return true; }
+            string identity = runtime.identity + "|" + profile + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name;
             __state.Key = CpTokenCache.Key(identity, value);
+            __state.Profile = profile;
             JToken? token = null;
             bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
             if (fromHot || runtime.cache.TryRead(__state.Key, out token))
@@ -193,7 +231,7 @@ internal sealed class CpRuntime
             // Never fail CP or retain an uncertain cache admission.
             if (__state.Key != null) runtime.hot.Forget(__state.Key);
             __state.Key = null;
-            Interlocked.Increment(ref runtime.failures);
+            runtime.CountFailure("cache-lookup");
         }
         return true;
     }
@@ -214,25 +252,27 @@ internal sealed class CpRuntime
         long now = Stopwatch.GetTimestamp();
         try
         {
+            if (runtime.SettingsMatch(settings, out string profile) is not null || profile != __state.Profile)
+            { runtime.Bypass("settings-changed"); return; }
             // Cold misses remain authoritative. Only admit token trees that reproduce the
             // actual SMAPI model's serialized representation with the same settings.
             if (!CpTokenCache.TryParse(value, out JToken? token))
-            { Interlocked.Increment(ref runtime.bypasses); return; }
+            { runtime.Bypass("token-parse"); return; }
             object? replay = Replay(token!, type, settings);
             if (replay == null || !string.Equals(JsonConvert.SerializeObject(__result, type, settings),
                     JsonConvert.SerializeObject(replay, type, settings), StringComparison.Ordinal))
-            { Interlocked.Increment(ref runtime.bypasses); return; }
+            { runtime.Bypass("model-parity"); return; }
             if (runtime.cache.TryWrite(__state.Key, token!)) Interlocked.Increment(ref runtime.writes);
-            else Interlocked.Increment(ref runtime.bypasses);
+            else runtime.Bypass("cache-write");
         }
-        catch (Exception) { Interlocked.Increment(ref runtime.failures); }
+        catch (Exception) { runtime.CountFailure("cache-admission"); }
         finally { Interlocked.Add(ref runtime.admissionTicks, Stopwatch.GetTimestamp() - now); }
     }
 
     private static Exception? JsonFinalizer(Exception? __exception, ParseFrame? __state)
     {
         // Preserve normal SMAPI bad-JSON errors and curly-quote fallback.
-        if (__exception != null && __state != null) Interlocked.Increment(ref __state.Runtime.failures);
+        if (__exception != null && __state != null) __state.Runtime.CountFailure("authoritative-parse-error");
         return __exception;
     }
 
@@ -242,23 +282,15 @@ internal sealed class CpRuntime
         return Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(reader, type);
     }
 
-    private bool SettingsMatch(JsonSerializerSettings? settings)
+    private string? SettingsMatch(JsonSerializerSettings? settings, out string profile)
     {
-        if (settings == null || JsonConvert.DefaultSettings != null) return false;
-        foreach (var prop in typeof(JsonSerializerSettings).GetProperties(BindingFlags.Instance | BindingFlags.Public))
-        {
-            if (!prop.CanRead || prop.GetIndexParameters().Length != 0 || prop.Name == nameof(JsonSerializerSettings.Converters)) continue;
-            if (!Equals(prop.GetValue(settings), prop.GetValue(expected))) return false;
-        }
-        if (settings.Converters.Count != expected.Converters.Count) return false;
-        for (int i = 0; i < settings.Converters.Count; i++)
-        {
-            object a = settings.Converters[i], b = expected.Converters[i];
-            if (a.GetType() != b.GetType()) return false;
-            foreach (var prop in a.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
-                if (prop.CanRead && prop.GetIndexParameters().Length == 0 && !Equals(prop.GetValue(a), prop.GetValue(b))) return false;
-        }
-        return true;
+        profile = "toolkit-default";
+        if (JsonConvert.DefaultSettings != null) return "global-default-factory";
+        if (settings == null) return "settings-null";
+        if (settings.Converters.Count == expected.Converters.Count)
+            return CpJsonAdmission.Refusal(settings, expected);
+        profile = "smapi-core";
+        return coreExpected == null ? "core-settings-unqualified" : CpJsonAdmission.Refusal(settings, coreExpected);
     }
 
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
@@ -271,6 +303,7 @@ internal sealed class CpRuntime
         {
             mode = mode.ToString(), reason, ownership = CpHookOwnership.Describe(methods, Owner), rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
             parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
+            coreSettingsQualified = coreExpected != null, admissionReasons = admissionReasons.ToArray().ToDictionary(p => p.Key, p => p.Value),
             includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions,
             hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions
         };

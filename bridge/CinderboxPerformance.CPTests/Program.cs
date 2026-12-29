@@ -99,6 +99,7 @@ try
     VisualTests.Run();
     MenuTests.Run();
     Cp08Cp09Tests.Run();
+    Cp10Tests.Run();
     QualificationTests.Run(dir);
     PackReplayQualification.Run(dir);
 }

@@ -16,6 +16,7 @@ SCENARIOS = {
     "cp05": ("Off", False, False, True, False, False),
     "cp06": ("Off", False, False, False, True, True),
     "combined": ("Replay", True, True, True, True, True),
+    "cp10": ("Off", False, False, False, False, False),
 }
 FIELDS = ("mode", "expressions", "patchEvaluation", "assetCache", "texture", "map")
 METRICS = {
@@ -64,8 +65,13 @@ def admit(report):
         actual = report.get(key) or {}
         if tuple(actual.get(f) for f in FIELDS) != expected:
             return "adapter admission mismatch: " + key
+        cp10 = report["scenario"] == "cp10"
+        if actual.get("includeOptimization", False) is not cp10 or actual.get("includeAnyActive", False) is not cp10:
+            return "CP10 adapter admission mismatch: " + key
         if actual.get("scenario") != report["scenario"]:
             return "scenario changed"
+    if requested.get("ContentPatcherIncludeOptimization", False) is not (report["scenario"] == "cp10"):
+        return "CP10 requested state mismatch"
     if report["scenario"] in ("cp01-02", "combined") and requested.get("ContentPatcherHotCache") is not True:
         return "hot cache must be enabled"
     if report["scenario"] == "cp01-02-disk" and requested.get("ContentPatcherHotCache") is not False:
@@ -84,7 +90,9 @@ def context(report):
     return (report["workload"], report["modIdentity"],
             json.dumps(report["targetPacks"], sort_keys=True),
             json.dumps(report["platform"], sort_keys=True),
-            r["QualificationCacheState"], r["QualificationRoute"], report["warps"])
+            r["QualificationCacheState"], r["QualificationRoute"], report["warps"],
+            (report.get("memory") or {}).get("measurement", "legacy-live-heap"),
+            json.dumps((report.get("launchAdapters") or {}).get("nativePerformance"), sort_keys=True))
 
 
 def comparable_durations(rows):
@@ -123,9 +131,10 @@ def compare(reports, min_repeats=3):
         groups[context(report)][report["scenario"]].append(report)
     comparisons, pending = [], []
     for ctx, scenarios in groups.items():
-        workload, mods, packs, platform, condition, route, warps = ctx
+        workload, mods, packs, platform, condition, route, warps, memory_measurement, native = ctx
         scope = {"workload": workload, "mod_identity": mods, "target_packs": json.loads(packs),
-                 "platform": json.loads(platform), "cache_state": condition, "route": route, "warps": warps}
+                 "platform": json.loads(platform), "cache_state": condition, "route": route, "warps": warps,
+                 "memory_measurement": memory_measurement, "native_performance": json.loads(native)}
         baseline = scenarios.get("baseline", [])
         for name in SCENARIOS:
             if name == "baseline":

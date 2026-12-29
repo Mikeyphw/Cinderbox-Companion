@@ -39,6 +39,31 @@ internal static class Cp08Cp09Tests
               root.GetProperty("overflowErrors").GetInt64() == 1, "bounded aggregation and overflow");
         Check(root.GetProperty("rows")[0].GetProperty("calls").GetInt64() == 1000, "concurrent counts exact");
         Check(root.GetProperty("rows")[1].GetProperty("errors").GetInt64() == 1, "exceptions recorded");
+        var partitioned = new CpProfileMetrics(partitioned: true);
+        for (int i = 0; i < 10000; i++)
+            partitioned.Record(new("patch-context", "pack", i.ToString(), "asset"), 10, false);
+        partitioned.Record(new("SaveLoaded", "mod", "handler", ""), 100, true);
+        partitioned.Record(new("world-initialization", "", "", ""), 200, false);
+        using var split = JsonDocument.Parse(JsonSerializer.Serialize(partitioned.Report()));
+        var phases = split.RootElement.GetProperty("phases").EnumerateArray().ToDictionary(p => p.GetProperty("phase").GetString()!);
+        Check(phases["patch-context"].GetProperty("distinct").GetInt32() == 512 &&
+            phases["patch-context"].GetProperty("calls").GetInt64() == 10000 &&
+            phases["patch-context"].GetProperty("overflowCalls").GetInt64() == 9488, "patch budget preserves aggregate");
+        Check(phases["SaveLoaded"].GetProperty("distinct").GetInt32() == 1 &&
+            phases["world-initialization"].GetProperty("distinct").GetInt32() == 1, "lifecycle and world budgets independent");
+        var expected = new Newtonsoft.Json.JsonSerializerSettings();
+        expected.Converters.Add(new Newtonsoft.Json.Converters.StringEnumConverter());
+        var actual = new Newtonsoft.Json.JsonSerializerSettings();
+        actual.Converters.Add(new Newtonsoft.Json.Converters.StringEnumConverter());
+        Check(CpJsonAdmission.Refusal(actual, expected) == null, "equivalent settings admitted");
+        actual.Converters.Add(new Newtonsoft.Json.Converters.VersionConverter());
+        Check(CpJsonAdmission.Refusal(actual, expected) == "converter-count", "unknown extra converter refused");
+        actual.Converters.RemoveAt(1);
+        ((Newtonsoft.Json.Converters.StringEnumConverter)actual.Converters[0]).AllowIntegerValues = false;
+        Check(CpJsonAdmission.Refusal(actual, expected)?.StartsWith("converter-property:") == true, "converter behavior change refused");
+        ((Newtonsoft.Json.Converters.StringEnumConverter)actual.Converters[0]).AllowIntegerValues = true;
+        actual.MaxDepth = 17;
+        Check(CpJsonAdmission.Refusal(actual, expected) == "settings-property:MaxDepth", "changed settings refused");
         Check(!new PerformanceConfig().DetailedProfilingEnabled, "profiling opt-in");
         Console.WriteLine("CP08–CP09 ownership and bounded timing contracts passed.");
     }

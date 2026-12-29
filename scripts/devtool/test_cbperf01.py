@@ -29,7 +29,7 @@ class PerformanceFoundation(unittest.TestCase):
                          "PeacefulEnd.CustomCompanions", "ultrasmooth", "purebinarysave"):
             self.assertIn(expected, registry)
         for expected in ("GameLaunched += OnLaunched", "cb_perf_status",
-                         "activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true ? 1 : 0", "schema = 1", "CBPERF_STATUS"):
+                         "activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true ? 1 : 0", "schema = 1", "CBPERF_STATUS"):
             self.assertIn(expected, source)
         for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start(", "UpdateTicked +="):
             self.assertNotIn(prohibited, source + registry)

@@ -21,12 +21,18 @@ internal sealed class CpDetailedProfiler
     private readonly IMonitor monitor;
     private readonly Func<object> adapters;
     private readonly Harmony harmony = new(Owner);
-    private readonly CpProfileMetrics metrics = new();
+    private readonly CpProfileMetrics metrics = new(partitioned: true);
+    private readonly QualificationWriter writer;
     private readonly ConcurrentDictionary<MethodBase, Target> targets = new();
     private readonly List<string> coverage = [];
     private readonly QualificationTrace trace = new();
     private readonly string path;
     private PropertyInfo? packProperty, assetProperty, indexProperty;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, PatchIdentity> patchIdentities = new();
+    private sealed record PatchIdentity(string Pack, string Index);
+    private PatchIdentity Identify(object patch) => new(
+        Bound((packProperty!.GetValue(patch) as IContentPack)?.Manifest.UniqueID),
+        indexProperty!.GetValue(patch) is int[] index ? Bound(string.Join(".", index.Take(16))) : "");
     private bool pending, stopped;
     private readonly List<object> stages = [];
     private readonly long started = Stopwatch.GetTimestamp();
@@ -40,6 +46,7 @@ internal sealed class CpDetailedProfiler
         this.helper = helper; this.monitor = monitor; this.adapters = adapters;
         path = Path.Combine(helper.DirectoryPath, "qualification", "cp09-" +
             DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8] + ".json");
+        writer = new QualificationWriter(path, ex => { Interlocked.Increment(ref failures); monitor.Log("CP09 report unavailable: " + ex.GetType().Name, LogLevel.Warn); });
     }
 
     internal static CpDetailedProfiler? Install(IModHelper helper, IMonitor monitor, Func<object> adapters, out string reason)
@@ -225,12 +232,11 @@ internal sealed class CpDetailedProfiler
         if (r == null || !r.targets.TryGetValue(__originalMethod, out var t)) return;
         try
         {
-            var pack = t.Patch ? (r.packProperty!.GetValue(__instance) as IContentPack)?.Manifest.UniqueID : "";
+            var identity = t.Patch ? r.patchIdentities.GetValue(__instance, r.Identify) : null;
             var asset = t.Patch ? (r.assetProperty!.GetValue(__instance) as IAssetName)?.Name :
                 __args.Length > 0 && __args[0] is AssetRequestedEventArgs request ? request.Name.Name : "";
-            var patch = t.Patch && r.indexProperty!.GetValue(__instance) is int[] index
-                ? string.Join(".", index.Take(16)) : "";
-            __state = new Frame(r, new(t.Phase, Bound(pack), Bound(patch), Bound(asset)), Stopwatch.GetTimestamp());
+
+            __state = new Frame(r, new(t.Phase, identity?.Pack ?? "", identity?.Index ?? "", Bound(asset)), Stopwatch.GetTimestamp());
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
@@ -272,14 +278,17 @@ internal sealed class CpDetailedProfiler
         if (stopped) return;
         try
         {
-            QualificationFiles.Write(path, new { schema = 1, kind = "cp09-detailed", checkpoint, status = Status(),
-                timings = metrics.Report(), stages = stages.ToArray(), assetActivity = trace.Report(), adapters = adapters(),
-                hooks = targets.Select(t => new { phase = t.Value.Phase, pack = t.Value.Pack,
-                    method = t.Key.DeclaringType?.FullName + "." + t.Key.Name }).ToArray() });
-            foreach (var old in new DirectoryInfo(Path.GetDirectoryName(path)!).GetFiles("cp09-*.json")
-                .Where(f => f.FullName != path).OrderByDescending(f => f.LastWriteTimeUtc).Skip(23))
-                old.Delete();
-            monitor.Log("CP09 " + checkpoint + ": qualification/" + Path.GetFileName(path), LogLevel.Info);
+            var timingSnapshot = metrics.Capture();
+            var assetSnapshot = trace.Capture();
+            var stageSnapshot = stages.ToArray();
+            var status = Status();
+            var adapterSnapshot = adapters();
+            var hookSnapshot = targets.Select(t => new { phase = t.Value.Phase, pack = t.Value.Pack,
+                method = t.Key.DeclaringType?.FullName + "." + t.Key.Name }).ToArray();
+            writer.Enqueue(() => new { schema = 1, kind = "cp09-detailed", checkpoint, status,
+                timings = timingSnapshot(), stages = stageSnapshot, assetActivity = assetSnapshot(),
+                adapters = adapterSnapshot, hooks = hookSnapshot });
+            monitor.Log("CP09 " + checkpoint + " queued: qualification/" + Path.GetFileName(path), LogLevel.Info);
         }
         catch (Exception ex) { Interlocked.Increment(ref failures); monitor.Log("CP09 report unavailable: " + ex.GetType().Name, LogLevel.Warn); }
     }

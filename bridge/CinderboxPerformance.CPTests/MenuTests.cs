@@ -46,7 +46,7 @@ internal static class MenuTests
             current = next;
         }, () => "live status");
         Check(!api.TitleOnly && api.Reset != null && api.Save != null, "in-game config registered");
-        Check(api.Bools.Count == 8 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
+        Check(api.Bools.Count == 9 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
         Check(api.Mode.Values.SequenceEqual(new[] { "Off", "Profile", "Replay" }) && api.Mode.Get() == "Profile", "restricted dropdown");
         Check(api.Bools[nameof(PerformanceConfig.ContentPatcherHotCache)].Get(), "existing default hot tier");
         var initial = current.Copy();
@@ -56,7 +56,7 @@ internal static class MenuTests
         api.Save!();
         Check(writes == 1 && current.ContentPatcherMode == "Replay" &&
             current.ContentPatcherExpressions && current.ContentPatcherPatchEvaluation &&
-            current.ContentPatcherAssetCache && current.ContentPatcherTexturePatches && current.ContentPatcherMapPatches && current.DetailedProfilingEnabled,
+            current.ContentPatcherAssetCache && current.ContentPatcherTexturePatches && current.ContentPatcherMapPatches && current.ContentPatcherIncludeOptimization && current.DetailedProfilingEnabled,
             "save maps every option to real config");
         Check(!initial.SameRestartOptions(current), "restart detection");
         Check(api.Paragraphs.Any(p => p() == "live status"), "session status wired");
