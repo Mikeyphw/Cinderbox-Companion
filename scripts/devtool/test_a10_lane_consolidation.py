@@ -18,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[2]
 DISPATCH='.github/workflows/devtool-android-build.yml'
 LEGACY='.github/workflows/build.yml'
 M3='scripts/devtool/m3_build_evidence.py'
-LEGACY_SHA256='18e6f06f43b0490767cedafac051ab05c5c360f90c1f0b30157f616ae8cfe521'
+LEGACY_SHA256='525e19c3ede05aa675dbaaa7d0d239a67b0ff0cd55ad94e6ee530cafa3c0bd3f'
 A10_START='      # A10: keep the original Devtool legacy artifact contract only when'
 A10_END='      - name: M23 synthetic Android test source contract\n'
 
@@ -34,8 +34,8 @@ def files():
 def check_contract(root:Path=ROOT)->None:
     src=(root/DISPATCH).read_text('utf8')
     legacy=(root/LEGACY).read_text('utf8')
-    # The only modification to the established source/Gradle/Android-test
-    # fallback is to grant workflow_call access. Its original contents are frozen.
+    # Freeze the reviewed full workflow (including PERF01 and FINAL12 packaging),
+    # excluding only the reusable trigger and separately checked fallback stage.
     if legacy.count('  workflow_call:\n')!=1:
         raise ValueError('Legacy reusable trigger is missing or ambiguous')
     frozen=legacy.replace('  workflow_call:\n','',1)
@@ -133,6 +133,17 @@ class ConsolidationTests(unittest.TestCase):
         s=s.replace('  workflow_call:\n','',1)
         s=s[:s.index(A10_START)]+s[s.index(A10_END):]
         self.assertEqual(hashlib.sha256(s.encode()).hexdigest(),LEGACY_SHA256)
+    def test_packaging_steps_remain_source_bound(self):
+        from ci_workflow_contract import validated_legacy_and_dispatch
+        for step in ('scripts/bridge/package_performance.py', 'scripts/bridge/package_console_bridge.py'):
+            with self.subTest(step=step):
+                shutil.copyfile(ROOT/LEGACY, self.root/LEGACY)
+                self.write(LEGACY, step, 'scripts/bridge/unapproved.py')
+                with self.assertRaisesRegex(ValueError, 'A10_CANONICAL_LEGACY_CI_DRIFT'):
+                    validated_legacy_and_dispatch(self.root)
+                with self.assertRaisesRegex(ValueError, 'drifted'):
+                    check_contract(self.root)
+
     def test_missing_reusable_trigger_refused(self):
         self.write(LEGACY,'  workflow_call:\n','')
         with self.assertRaisesRegex(ValueError,'trigger'):

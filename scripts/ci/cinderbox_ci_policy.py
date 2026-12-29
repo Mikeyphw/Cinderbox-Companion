@@ -43,8 +43,9 @@ GROUP_TESTS = {
     'mods': ['test_m25_profile_gate.py', 'test_cbwork02_lifecycle.py', 'test_cbwork03_adapters.py', 'test_cbwork04_local_workspace.py', 'test_cbwork05_discover.py', 'test_cbwork06_steam_saves.py', 'test_m9_kotlin_preview_scope.py', 'test_cbfinal05_archive_backend.py', 'test_cbfinal05_privileged_transport.py', 'test_cbfinal05_removal.py', 'test_cbfinal067_profiles_recovery.py', 'test_cbfinal08_profile_workspace.py', 'test_cbfinal08_r1.py'],
     'storage': ['test_r43c_gate.py', 'test_cbwork06_steam_saves.py', 'test_m24_shared_depot_gate.py', 'test_cbfinal07_game_deployment.py'],
 }
+CI_CONTRACT_TESTS = ('test_a10_lane_consolidation.py', 'test_m3g_devtool_ci.py')
 SENSITIVE_PATHS = ('.github/workflows/', 'scripts/ci/', 'scripts/devtool/ci_workflow_contract.py',
-                   'scripts/devtool/test_a10_lane_consolidation.py')
+                   'scripts/devtool/test_a10_lane_consolidation.py', 'scripts/devtool/test_m3g_devtool_ci.py')
 IMMEDIATE_RISK = ('docs/security/M3_RELEASE_POLICY.json', 'app/src/main/AndroidManifest.xml',
                   'gradle/wrapper/', 'app/build.gradle.kts', 'app/src/main/java/com/sdvsync/local/StoragePreflight.kt')
 
@@ -107,7 +108,11 @@ def classify(paths: list[str]) -> dict:
     if sensitive or (android and not groups):
         groups.update(GROUP_SCRIPTS)
     scripts = sorted({file for group in groups for file in GROUP_SCRIPTS[group]})
-    tests = sorted({file for group in groups for file in GROUP_TESTS[group]})
+    tests = {file for group in groups for file in GROUP_TESTS[group]}
+    # The periodic full APK build must not be the first test of canonical CI drift.
+    if sensitive:
+        tests.update(CI_CONTRACT_TESTS)
+    tests = sorted(tests)
     return {'groups': sorted(groups) or ['baseline'], 'source_gates': scripts,
             'source_tests': tests, 'needs_android': android, 'ci_sensitive': sensitive,
             'changed_files': len(paths)}
@@ -118,7 +123,7 @@ def classify(paths: list[str]) -> dict:
 # discovered and prove a nonzero test count (unittest exit code 5 is failure).
 # No automatic fallback from a failed unittest run to direct execution.
 STANDALONE_SOURCE_TESTS = frozenset({'test_cbnx01_nxm_ingress.py'})
-ALLOWED_SOURCE_TESTS = frozenset(name for tests in GROUP_TESTS.values() for name in tests)
+ALLOWED_SOURCE_TESTS = frozenset(name for tests in GROUP_TESTS.values() for name in tests) | frozenset(CI_CONTRACT_TESTS)
 
 
 def run_source_test(file: str, root: Path) -> None:
