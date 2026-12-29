@@ -31,7 +31,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
-        if (busy) return
+        if (busy || state.isApplyingBulkSelection) return
         busy = true; error = null
         scope.launch {
             try { action() }
@@ -41,17 +41,17 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
         }
     }
     androidx.activity.compose.BackHandler(enabled = busy) { /* Keep the reviewed transaction attached until completion. */ }
-    LaunchedEffect(busy, review) { onBusyChanged(busy || review != null) }
-    LaunchedEffect(request, busy, review) {
-        if (request != null && !busy && review == null) {
+    LaunchedEffect(busy, review, state.isApplyingBulkSelection) { onBusyChanged(busy || review != null || state.isApplyingBulkSelection) }
+    LaunchedEffect(request, busy, review, state.isApplyingBulkSelection) {
+        if (request != null && !busy && review == null && !state.isApplyingBulkSelection) {
             onRequestConsumed()
-            act { review = model.previewWorkspaceMembership(request.ids, request.enable) }
+            model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
     }
     Column(Modifier.fillMaxWidth()) {
         if (showSelector) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                TextButton(onClick = { menu = true }, enabled = !busy && !state.profileRecoveryPending,
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.isApplyingBulkSelection && !state.profileRecoveryPending,
                     modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
                     Icon(Icons.Outlined.Layers, "Active profile")
                     Spacer(Modifier.width(8.dp))
@@ -66,11 +66,12 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
                     DropdownMenuItem(text = { Text("Manage profiles") }, onClick = { menu = false; manage = true })
                 }
             }
-            IconButton(onClick = { manage = true }, enabled = !busy, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
+            IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy || state.isApplyingBulkSelection) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.profileRecoveryPending) Text("Interrupted profile selection. Refresh after recovering storage.", color = MaterialTheme.colorScheme.error)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!showSelector) state.profileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
     if (manage && edit == null && deleting == null) AlertDialog(onDismissRequest = { if (!busy) manage = false },
         title = { Text("Manage profiles") },
@@ -82,24 +83,24 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
                             style = MaterialTheme.typography.titleSmall)
                         Text("${profile.enabledModIds.size} enabled mods", style = MaterialTheme.typography.bodySmall)
                         Row {
-                            IconButton(enabled = !busy, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Icon(Icons.Outlined.ContentCopy, "Copy ${profile.name}") }
-                            IconButton(enabled = !busy && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Icon(Icons.Outlined.Edit, "Rename ${profile.name}") }
-                            IconButton(enabled = !busy && !profile.isProtected && profile.id != state.activeProfileId,
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Icon(Icons.Outlined.ContentCopy, "Copy ${profile.name}") }
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Icon(Icons.Outlined.Edit, "Rename ${profile.name}") }
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && !profile.isProtected && profile.id != state.activeProfileId,
                                 onClick = { deleting = profile }) { Icon(Icons.Outlined.DeleteOutline, "Delete ${profile.name}") }
                         }
                     }
                 }
                 Row {
-                    TextButton(enabled = !busy, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
-                    TextButton(enabled = !busy, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
+                    TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
+                    TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(state.autoEnableNewMods, { value -> act { model.setAutoEnableNewMods(value) } }, enabled = !busy)
+                    Checkbox(state.autoEnableNewMods, { value -> act { model.setAutoEnableNewMods(value) } }, enabled = !busy && !state.isApplyingBulkSelection)
                     Text("Automatically enable newly installed mods")
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        }, confirmButton = { TextButton(onClick = { manage = false }, enabled = !busy) { Text("Done") } })
+        }, confirmButton = { TextButton(onClick = { manage = false }, enabled = !busy && !state.isApplyingBulkSelection) { Text("Done") } })
     edit?.let { action ->
         var name by remember(action) { mutableStateOf(action.initial) }
         AlertDialog(onDismissRequest = { edit = null }, title = { Text(action.title) },

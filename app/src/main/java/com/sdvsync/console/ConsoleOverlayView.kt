@@ -22,6 +22,7 @@ import com.sdvsync.ui.screens.logLevel
 import kotlin.math.abs
 
 /** Native overlay uses the IME only during explicit command entry. */
+@SuppressLint("AppCompatCustomView") // Standalone WindowManager overlay uses platform widgets.
 internal class ConsoleOverlayView(
     context: Context, initialOpacity: Int,
     private val onOpacity: (Int) -> Unit,
@@ -57,7 +58,6 @@ internal class ConsoleOverlayView(
     private val commandRow = horizontal()
     // This standalone WindowManager overlay intentionally uses platform widgets;
     // its context is not an AppCompat-themed Activity.
-    @SuppressLint("AppCompatCustomView")
     private val commandInput = object : AutoCompleteTextView(context) {
         override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -368,4 +368,3 @@ private class ConsoleIcon(private val kind: String, color: Int) : Drawable() {
     override fun setColorFilter(filter: ColorFilter?) { pen.colorFilter = filter; invalidateSelf() }
     @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
-

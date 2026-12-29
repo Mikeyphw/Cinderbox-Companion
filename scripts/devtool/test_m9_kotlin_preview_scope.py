@@ -39,7 +39,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertNotIn('\n        loadInstalledMods()', init)
         confirmed = vm.split('fun confirmPendingReview(', 1)[1].split('fun discardPendingReview(', 1)[0]
         self.assertIn('publishInventoryChange(installed.takeIf', commit)
-        self.assertIn('applyInstalledResults(change.installed)', vm)
+        self.assertIn('applyInstalledResults(change.installed, change.complete)', vm)
         self.assertNotIn('loadInstalledMods()', confirmed)
 
     def test_health_is_a_separate_read_only_observation(self):
@@ -84,3 +84,4 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertIn('next == expected', vm)
 
 if __name__ == '__main__': unittest.main()
+

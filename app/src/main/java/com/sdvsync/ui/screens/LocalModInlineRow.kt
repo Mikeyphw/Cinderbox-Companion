@@ -54,7 +54,8 @@ internal fun LocalModInlineRow(
     onCheckUpdates: () -> Unit,
     onBackup: () -> Unit,
     onRemove: () -> Unit,
-    onAdvanced: () -> Unit
+    onAdvanced: () -> Unit,
+    contentPackHostName: String? = null
 ) {
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     val requirements = remember(mod.manifest) { ModDependencyPolicy.requirements(mod.manifest) }
@@ -81,6 +82,12 @@ internal fun LocalModInlineRow(
                 Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
                     maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                Text(mod.manifest.uniqueID, color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                mod.manifest.contentPackFor?.let { host ->
+                    Text("Content pack for: " + (contentPackHostName ?: host.uniqueID), color = Dark.Muted,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (blocking || issues.isNotEmpty()) InlineStateIcon(
                         if (blocking) Icons.Outlined.Warning else Icons.Outlined.Info,

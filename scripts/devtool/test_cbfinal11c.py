@@ -17,8 +17,11 @@ class Final11C(unittest.TestCase):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         self.assertIn("getAndSet(visible)", vm)
         reentry = vm.split("fun setLocalInventoryVisible", 1)[1].split("private fun reconcileInventoryChange", 1)[0]
-        self.assertIn("inventoryEpoch++", reentry)
-        self.assertIn("inventoryRevision = -1L", reentry)
+        self.assertIn("cachedDisplayInventory()", reentry)
+        self.assertNotIn("inventoryEpoch++", reentry)
+        self.assertNotIn("directModsState()", reentry)
+        self.assertNotIn("inventoryRevision = -1L", reentry)
+        self.assertIn("inventoryEpoch++", vm)
         self.assertIn("if (epoch == inventoryEpoch) observedRevision else -1L", vm)
 
     def test_upload_only_full_bounded_log_and_fixed_endpoint(self):
@@ -37,3 +40,4 @@ class Final11C(unittest.TestCase):
         self.assertIn("engine.uploadCurrentLog()", screen)
 
 if __name__ == "__main__": unittest.main()
+

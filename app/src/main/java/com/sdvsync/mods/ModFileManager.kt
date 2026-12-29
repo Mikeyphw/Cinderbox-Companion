@@ -111,12 +111,35 @@ class ModFileManager(
     }.getOrDefault(false)
 
     /** Display-cache notification only. Never used as an installation approval. */
-    data class InventoryChange(val revision: Long, val installed: List<InstalledMod>? = null)
+    data class InventoryChange(val revision: Long, val installed: List<InstalledMod>? = null, val complete: Boolean = false)
     private val _inventoryChanges = MutableStateFlow(InventoryChange(0))
     val inventoryChanges = _inventoryChanges.asStateFlow()
 
-    private fun publishInventoryChange(installed: List<InstalledMod>? = null) {
-        _inventoryChanges.update { InventoryChange(it.revision + 1, installed) }
+    data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>)
+    @Volatile private var displaySnapshot: DisplaySnapshot? = null
+
+    /** Shared display state survives navigation/ViewModel recreation. Never a write witness. */
+    fun cachedDisplayInventory(): DisplaySnapshot? = displaySnapshot?.takeIf {
+        it.revision == _inventoryChanges.value.revision
+    }
+
+    @Synchronized fun invalidateDisplayInventory() = publishInventoryChange()
+
+    private fun publishInventoryChange(installed: List<InstalledMod>? = null, complete: Boolean = false) {
+        val previous = _inventoryChanges.value
+        val revision = previous.revision + 1
+        val cached = displaySnapshot?.takeIf { it.revision == previous.revision }
+        displaySnapshot = when {
+            installed == null -> null
+            complete -> DisplaySnapshot(revision, installed.toList())
+            cached != null -> {
+                val folders = installed.map { it.folderName }.toSet()
+                DisplaySnapshot(revision, (cached.mods.filterNot { it.folderName in folders } + installed)
+                    .sortedBy { it.manifest.name.lowercase(Locale.ROOT) })
+            }
+            else -> null
+        }
+        _inventoryChanges.value = InventoryChange(revision, installed, complete)
     }
 
     fun directModsState(): LocalFolderState = LocalFolderReadPolicy.state(modsDir)
@@ -387,8 +410,8 @@ class ModFileManager(
         profileFolderEngine(provider).first.recoverOrganization()
     }.getOrDefault(false)
 
-    private fun profileInventoryReview(provider: String): ReviewInventory {
-        val observed = scanInventoryForReview(emptySet(), archiveBackend(provider) as? PrivilegedArchiveBackend)
+    private fun profileInventoryReview(provider: String, selectedIds: Set<String> = emptySet()): ReviewInventory {
+        val observed = scanInventoryForReview(selectedIds, archiveBackend(provider) as? PrivilegedArchiveBackend)
         // Profile membership is by ID, including all valid copies. Invalid
         // manifests/IDs stay untouched and are reported as advisory findings.
         require(ModTreePaths.disjoint(observed.mods.map { it.folderName })) { "Unsafe or overlapping mod inventory" }
@@ -434,8 +457,23 @@ class ModFileManager(
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
     }
 
+    /** Build a fresh internal plan for a direct membership action; never use display rows as authorization. */
+    @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean): Pair<LoadoutPlan, List<InstalledMod>> {
+        recoverBeforeOrganization()
+        val provider = archiveBackend().id
+        val observed = profileInventoryReview(provider, ids)
+        val current = observed.mods
+        val byId = current.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet()
+        require(ids.isNotEmpty() && ids.all { it in byId }) { "Selected mod is missing or has an invalid ID" }
+        val target = ProfileWorkspacePolicy.membership(source, current, ids, enabled)
+        // Invalid unrelated manifests stay untouched; selected invalid identities were rejected above.
+        val plan = AdvancedLoadoutPolicy.plan(target, current, false, false)
+        val physical = physicalProfileReview(plan, provider, false)
+        return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness)) to current
+    }
+
     private fun commitLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,
-                              undo: ProfileSwitchReceipt?): Int {
+                              undo: ProfileSwitchReceipt?): Pair<Int, List<InstalledMod>> {
         check(ModOrganization.permitsReviewedWrite(stopped, observation)) { "Stop the game and explicitly acknowledge before switching" }
         recoverBeforeOrganization()
         val provider = requireNotNull(plan.provider) { "Review the provider and exact folder bytes first" }
@@ -447,24 +485,44 @@ class ModFileManager(
             AdvancedLoadoutPolicy.ids(plan.target) == undo.oldIds) { "Previous switch changed" }
         val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
         check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
-        if (fresh.preview.steps.isEmpty()) return 0
+        if (fresh.preview.steps.isEmpty()) return 0 to current
         val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null))
         check(physicalWitness(physical) == plan.filesystemWitness) { "Reviewed folder contents changed" }
         val receipt = undo ?: profileSwitches.prepare(current, fresh)
-        val count = profileFolderEngine(provider).first.applyOrganization(physical, fresh.preview.fingerprint)
-        publishInventoryChange()
-        check(receipt.status(profileInventory(provider)) == if (undo == null) "UNDO_AVAILABLE" else "ORIGINAL_LOADOUT") {
-            "Switch postimage changed; inspect Mods"
+        val count = try {
+            profileFolderEngine(provider).first.applyOrganization(physical, fresh.preview.fingerprint)
+        } catch (failure: Exception) {
+            publishInventoryChange()
+            throw failure
         }
-        return count
+        // The physical transaction committed. Publish the verified postimage, not a second UI scan.
+        val postimage = try {
+            profileInventory(provider).also {
+                check(receipt.status(it) == if (undo == null) "UNDO_AVAILABLE" else "ORIGINAL_LOADOUT") {
+                    "Switch postimage changed; inspect Mods"
+                }
+            }
+        } catch (failure: Exception) {
+            publishInventoryChange()
+            throw failure
+        }
+        // Profile inventory excludes invalid IDs; retain those display-only rows from the
+        // previous full snapshot, if known, rather than losing them from the library.
+        val extra = displaySnapshot?.mods?.filterNot { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }.orEmpty()
+        if (displaySnapshot != null) publishInventoryChange((postimage + extra).sortedBy { it.manifest.name.lowercase(Locale.ROOT) }, complete = true)
+        else publishInventoryChange()
+        return count to postimage
     }
 
     @Synchronized fun switchReviewedLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Int =
+        commitLoadout(plan, stopped, observation, null).first
+
+    @Synchronized fun switchReviewedLoadoutWithInventory(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation): Pair<Int, List<InstalledMod>> =
         commitLoadout(plan, stopped, observation, null)
 
     @Synchronized fun undoReviewedLoadout(receipt: ProfileSwitchReceipt, plan: LoadoutPlan,
                                           stopped: Boolean, observation: GameSessionObservation): Int =
-        commitLoadout(plan, stopped, observation, receipt)
+        commitLoadout(plan, stopped, observation, receipt).first
 
     @Synchronized fun profileConfigBackups(): List<ProfileConfigBackup> = profileConfigs.list()
 
@@ -837,6 +895,19 @@ class ModFileManager(
 
     /** Display-only privileged inventory; never feed it into direct-only bulk/profile transactions. */
     @Synchronized fun listInstalledModsForDisplay(): List<InstalledMod> {
+        val previous = cachedDisplayInventory()
+        return try {
+            readInstalledModsForDisplay().also {
+                if (previous?.mods != it) publishInventoryChange(it, complete = true)
+                else displaySnapshot = DisplaySnapshot(_inventoryChanges.value.revision, it.toList())
+            }
+        } catch (failure: Exception) {
+            publishInventoryChange()
+            throw failure
+        }
+    }
+
+    private fun readInstalledModsForDisplay(): List<InstalledMod> {
         check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
         val backend = runCatching { archiveBackend() }.getOrElse { failure ->
             // Reading a known accessible folder does not require write authority.
