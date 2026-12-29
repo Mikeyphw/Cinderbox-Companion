@@ -1,8 +1,8 @@
 {
   "Name": "Cinderbox Performance",
   "Author": "Mikeyphw",
-  "Version": "0.2.0",
-  "Description": "Content Patcher profiling and opt-in verified JSON cache; framework compatibility diagnostics.",
+  "Version": "0.3.0",
+  "Description": "Content Patcher profiling and opt-in disk and include memory cache; framework compatibility diagnostics.",
   "UniqueID": "Mikeyphw.CinderboxPerformance",
   "EntryDll": "CinderboxPerformance.dll",
   "MinimumApiVersion": "4.5.2",

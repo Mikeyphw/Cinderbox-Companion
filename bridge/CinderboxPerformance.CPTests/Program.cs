@@ -54,6 +54,46 @@ try
     var original = JsonConvert.DeserializeObject<SampleConfig>(json, settings);
     Check(JsonConvert.SerializeObject(original) == JsonConvert.SerializeObject(replayModel), "typed replay equivalence");
     Console.WriteLine("CP01–CP02 token cache contracts passed.");
+    var hot = new CpHotCache(budget: 32 * 1024, limit: 2);
+    Check(!hot.TryPromote(key, token!), "disabled hot tier must not retain tokens");
+    hot.SetEnabled(true);
+    Check(cache.TryWrite(key, token!), "seed persistent include");
+    Check(cache.TryRead(key, out JToken? disk), "verified disk include");
+    Check(hot.TryPromote(key, disk!), "promote verified include");
+    ((JObject)disk!)["Format"] = "changed by caller";
+    Check(hot.TryGet(key, out JToken? first), "first warm include hit");
+    Check(JToken.DeepEquals(token, first), "promotion takes private snapshot");
+    ((JObject)first!)["Format"] = "mutated by converter";
+    Check(hot.TryGet(key, out JToken? second), "second warm include hit");
+    Check(JToken.DeepEquals(token, second), "hot read must be isolated");
+    using (var hotReader = second!.CreateReader())
+        Check(JsonConvert.SerializeObject(serializer.Deserialize<SampleConfig>(hotReader)) == JsonConvert.SerializeObject(original),
+            "hot typed model equivalence");
+    string changedKey = CpTokenCache.Key("v1", json + " ");
+    Check(!hot.TryGet(changedKey, out _), "edited include must miss");
+    Check(!hot.TryGet(CpTokenCache.Key("v2", json), out _), "changed runtime identity must miss");
+    Check(hot.TryPromote(changedKey, new JObject { ["x"] = "changed" }), "second entry");
+    Check(hot.TryGet(key, out _), "refresh LRU");
+    Check(hot.TryPromote("third", new JObject { ["x"] = "third" }), "third entry evicts LRU");
+    Check(!hot.TryGet(changedKey, out _), "LRU evicts older include");
+    Check(hot.TryGet(key, out _), "LRU retains recently used include");
+    Check(hot.Snapshot().Count == 2 && hot.Snapshot().Evictions == 1, "count budget");
+    Check(!hot.TryPromote("oversize", new JObject { ["x"] = new string('x', 32 * 1024) }), "byte budget");
+    Check(!hot.TryPromote("unsupported", new JObject { ["x"] = DateTime.UtcNow }), "unsupported scalar cannot promote");
+    Check(hot.Snapshot().Count == 2 && hot.Snapshot().EstimatedBytes <= 32 * 1024, "rejected entries do not evict");
+    hot.Forget(key);
+    Check(!hot.TryGet(key, out _), "failed replay can invalidate hot tier");
+    hot.SetEnabled(false);
+    Check(hot.Snapshot().Count == 0 && hot.Snapshot().EstimatedBytes == 0 && !hot.Snapshot().Enabled,
+        "disable releases memory");
+    hot.SetEnabled(true);
+    Check(!hot.TryGet("third", out _), "reenable starts empty");
+    var byteLimited = new CpHotCache(budget: 2000, limit: 64);
+    byteLimited.SetEnabled(true);
+    Check(byteLimited.TryPromote("one", new JObject { ["x"] = "a" }), "byte-limited cache admits small tree");
+    Check(byteLimited.TryPromote("two", new JObject { ["x"] = "b" }), "byte-limited cache can evict");
+    Check(byteLimited.Snapshot().Count == 1 && !byteLimited.TryGet("one", out _), "byte pressure evicts independently of count");
+    Console.WriteLine("CP03 session include cache contracts passed.");
 }
 finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
 

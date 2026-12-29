@@ -14,6 +14,7 @@ internal enum CpMode { Off, Profile, Replay }
 public sealed class PerformanceConfig
 {
     public string ContentPatcherMode { get; set; } = "Profile";
+    public bool ContentPatcherHotCache { get; set; } = true;
 }
 
 // One narrow non-generic Newtonsoft entry point, scoped by the verified CP call sites.
@@ -25,6 +26,8 @@ internal sealed class CpRuntime
     private static CpRuntime? active;
     [ThreadStatic] private static int scope; // 1=root, 2=include; 0=unrelated.
     private readonly CpTokenCache cache;
+    private readonly CpHotCache hot = new();
+    private bool hotConfigured;
     private readonly Type model;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
     private readonly string identity;
@@ -33,22 +36,24 @@ internal sealed class CpRuntime
     private readonly Harmony harmony = new(Owner);
     private CpMode mode;
     private long rootLoads, includeLoads, rootMsTicks, includeMsTicks,
-        parseCalls, parseTicks, hits, misses, writes, bypasses, failures, admissionTicks;
+        parseCalls, parseTicks, hits, misses, writes, bypasses, failures, admissionTicks,
+        includeParseCalls, includeParseTicks, hotHits, diskHits, hotPromotions;
     private string reason = "not installed";
 
-    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, bool overlap, CpMode mode, MethodBase[] methods)
+    private CpRuntime(Type model, Assembly cp, CpTokenCache cache, bool overlap, CpMode mode, MethodBase[] methods, bool hotEnabled)
     {
         this.model = model;
         this.cache = cache;
         this.overlap = overlap;
         this.mode = mode;
         this.methods = methods;
+        SetHotCache(hotEnabled);
         identity = string.Join("|", "CP-token-v1", SupportedBuild, cp.ManifestModule.ModuleVersionId,
             typeof(JsonHelper).Assembly.ManifestModule.ModuleVersionId, typeof(JsonConvert).Assembly.ManifestModule.ModuleVersionId,
             Environment.Version);
     }
 
-    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool overlap, out string reason)
+    internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool overlap, bool hotEnabled, out string reason)
     {
         reason = "disabled";
         if (mode == CpMode.Off) return null;
@@ -73,7 +78,7 @@ internal sealed class CpRuntime
             MethodBase[] targets = [root, include, json];
             if (targets.Any(HasForeignOwner)) { reason = "existing Harmony owner on CP/JSON target"; return null; }
             if (overlap && mode == CpMode.Replay) mode = CpMode.Profile;
-            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), overlap, mode, targets);
+            instance = new CpRuntime(type, cp, new CpTokenCache(Path.Combine(helper.DirectoryPath, "cache", "cp-v1")), overlap, mode, targets, hotEnabled);
             active = instance;
             instance.Patch(root, nameof(RootPrefix), null, nameof(ScopeFinalizer));
             instance.Patch(include, nameof(IncludePrefix), null, nameof(ScopeFinalizer));
@@ -102,6 +107,7 @@ internal sealed class CpRuntime
     internal void Stop()
     {
         mode = CpMode.Off;
+        hot.SetEnabled(false);
         if (active == this) active = null;
         foreach (var method in methods)
             try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch { /* fail closed: active is null */ }
@@ -111,7 +117,14 @@ internal sealed class CpRuntime
     {
         if (requested == CpMode.Replay && (overlap || methods.Any(HasForeignOwner))) return false;
         mode = requested;
+        hot.SetEnabled(hotConfigured && mode == CpMode.Replay);
         return true;
+    }
+
+    internal void SetHotCache(bool enabled)
+    {
+        hotConfigured = enabled;
+        hot.SetEnabled(enabled && mode == CpMode.Replay);
     }
 
     private sealed record ScopeFrame(int Previous, int Kind, long Start, CpRuntime Runtime);
@@ -141,9 +154,10 @@ internal sealed class CpRuntime
         return __exception;
     }
 
-    private sealed class ParseFrame(CpRuntime runtime)
+    private sealed class ParseFrame(CpRuntime runtime, bool include)
     {
         internal readonly CpRuntime Runtime = runtime;
+        internal readonly bool Include = include;
         internal readonly long Start = Stopwatch.GetTimestamp();
         internal string? Key;
         internal bool Replayed;
@@ -154,32 +168,41 @@ internal sealed class CpRuntime
         __state = null;
         var runtime = active;
         if (runtime == null || scope == 0 || type != runtime.model || runtime.mode == CpMode.Off) return true;
-        __state = new ParseFrame(runtime);
+        __state = new ParseFrame(runtime, scope == 2);
         if (runtime.mode != CpMode.Replay) return true;
         try
         {
             if (runtime.overlap || runtime.methods.Any(HasForeignOwner))
-            { runtime.mode = CpMode.Profile; runtime.reason = "profile only: conflicting owner detected"; return true; }
+            { runtime.SetMode(CpMode.Profile); runtime.reason = "profile only: conflicting owner detected"; return true; }
             if (value == null || value.Length > CpTokenCache.MaxSourceChars || !runtime.SettingsMatch(settings))
             { Interlocked.Increment(ref runtime.bypasses); return true; }
             string identity = runtime.identity + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name;
             __state.Key = CpTokenCache.Key(identity, value);
-            if (runtime.cache.TryRead(__state.Key, out JToken? token))
+            JToken? token = null;
+            bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
+            if (fromHot || runtime.cache.TryRead(__state.Key, out token))
             {
+                // Promote only disk-verified trees; isolate before deserializing.
+                if (!fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!))
+                    Interlocked.Increment(ref runtime.hotPromotions);
                 object? result = Replay(token!, type, settings!);
                 if (result != null)
                 {
                     __result = result;
                     __state.Replayed = true;
                     Interlocked.Increment(ref runtime.hits);
+                    if (fromHot) Interlocked.Increment(ref runtime.hotHits);
+                    else Interlocked.Increment(ref runtime.diskHits);
                     return false;
                 }
+                runtime.hot.Forget(__state.Key);
             }
             Interlocked.Increment(ref runtime.misses);
         }
         catch (Exception)
         {
             // Never fail CP or retain an uncertain cache admission.
+            if (__state.Key != null) runtime.hot.Forget(__state.Key);
             __state.Key = null;
             Interlocked.Increment(ref runtime.failures);
         }
@@ -191,8 +214,14 @@ internal sealed class CpRuntime
         if (__state == null) return;
         var runtime = __state.Runtime;
         Interlocked.Increment(ref runtime.parseCalls);
-        Interlocked.Add(ref runtime.parseTicks, Stopwatch.GetTimestamp() - __state.Start);
-        if (__state.Replayed || __state.Key == null || __result == null || settings == null) return;
+        long elapsed = Stopwatch.GetTimestamp() - __state.Start;
+        Interlocked.Add(ref runtime.parseTicks, elapsed);
+        if (__state.Include)
+        {
+            Interlocked.Increment(ref runtime.includeParseCalls);
+            Interlocked.Add(ref runtime.includeParseTicks, elapsed);
+        }
+        if (runtime.mode != CpMode.Replay || __state.Replayed || __state.Key == null || __result == null || settings == null) return;
         long now = Stopwatch.GetTimestamp();
         try
         {
@@ -245,9 +274,15 @@ internal sealed class CpRuntime
 
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
     internal bool IsActive => mode != CpMode.Off;
-    internal object Report() => new
+    internal object Report()
     {
-        mode = mode.ToString(), reason, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
-        parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures
-    };
+        var ram = hot.Snapshot();
+        return new
+        {
+            mode = mode.ToString(), reason, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
+            parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
+            includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions,
+            hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions
+        };
+    }
 }

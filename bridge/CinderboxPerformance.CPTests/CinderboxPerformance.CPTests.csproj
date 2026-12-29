@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../CinderboxPerformance/CpTokenCache.cs" Link="CpTokenCache.cs" />
+    <Compile Include="../CinderboxPerformance/CpHotCache.cs" Link="CpHotCache.cs" />
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
   </ItemGroup>
 </Project>

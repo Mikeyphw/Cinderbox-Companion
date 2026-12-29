@@ -18,6 +18,7 @@ public sealed class ModEntry : Mod
         helper.Events.GameLoop.GameLaunched += OnLaunched;
         helper.ConsoleCommands.Add("cb_cp_status", "Report scoped Content Patcher timings and cache counters.", OnCpStatus);
         helper.ConsoleCommands.Add("cb_cp_mode", "Set Content Patcher mode: off, profile, replay. Replay is experimental and requires restart to affect initial load.", OnCpMode);
+        helper.ConsoleCommands.Add("cb_cp_hot", "Enable or disable the session include cache: on|off.", OnCpHot);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
@@ -45,7 +46,7 @@ public sealed class ModEntry : Mod
             status = Compatibility.Inspect(versions, hints);
             ready = true;
             CpMode selected = ParseMode(config.ContentPatcherMode);
-            cp = CpRuntime.Install(Helper, Monitor, selected, hints.Contains("ultrasmooth") || hints.Contains("purebinarysave"), out cpReason);
+            cp = CpRuntime.Install(Helper, Monitor, selected, hints.Contains("ultrasmooth") || hints.Contains("purebinarysave"), config.ContentPatcherHotCache, out cpReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -105,6 +106,18 @@ public sealed class ModEntry : Mod
         try { Helper.WriteConfig(config); }
         catch (Exception ex) { Monitor.Log("Could not persist CP mode: " + ex.GetType().Name, LogLevel.Warn); }
         Monitor.Log("CP mode requested: " + requested + "; restart to apply before initial pack load. Cache replay requires qualified hooks and settings.", LogLevel.Info);
+    }
+
+    private void OnCpHot(string command, string[] args)
+    {
+        if (args.Length != 1 || args[0].ToLowerInvariant() is not ("on" or "off"))
+        { Monitor.Log("Usage: cb_cp_hot on|off", LogLevel.Info); return; }
+        bool enabled = args[0].Equals("on", StringComparison.OrdinalIgnoreCase);
+        config.ContentPatcherHotCache = enabled;
+        cp?.SetHotCache(enabled);
+        try { Helper.WriteConfig(config); }
+        catch (Exception ex) { Monitor.Log("Could not persist CP hot cache preference: " + ex.GetType().Name, LogLevel.Warn); }
+        Monitor.Log("CP include memory cache requested: " + (enabled ? "on (replay only)" : "off (disk replay only)"), LogLevel.Info);
     }
 
     protected override void Dispose(bool disposing)
