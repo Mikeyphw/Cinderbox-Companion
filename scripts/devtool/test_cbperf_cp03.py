@@ -16,7 +16,7 @@ class Cp03(unittest.TestCase):
                        "runtime.SetMode(CpMode.Profile)"):
             self.assertIn(marker, runtime)
         self.assertLess(runtime.index("runtime.cache.TryRead(__state.Key"), runtime.index("runtime.hot.TryPromote"))
-        self.assertIn('ContentPatcherMode { get; set; } = "Profile"', runtime)
+        self.assertIn('ContentPatcherMode { get; set; } = "Profile"', (MOD / "PerformanceConfig.cs").read_text())
 
     def test_bounded_snapshot_and_operator(self):
         hot = (MOD / "CpHotCache.cs").read_text()

@@ -7,7 +7,7 @@ MOD = ROOT / "bridge/CinderboxPerformance"
 class CpEvaluation(unittest.TestCase):
     def test_independent_exact_build_admission(self):
         adapter = (MOD / "CpEvaluation.cs").read_text()
-        config = (MOD / "CpRuntime.cs").read_text()
+        config = (MOD / "PerformanceConfig.cs").read_text()
         for marker in ("2.9.1+b2d750f944dff2c0a540a02dd2af653b09e378c4",
                        "SupportedMvid", "HasForeignOwner", "IL pattern mismatch", "HarmonyPatchType.All, Owner",
                        "condition-predicate", "token-join", "pending-index", "loader-filter"):

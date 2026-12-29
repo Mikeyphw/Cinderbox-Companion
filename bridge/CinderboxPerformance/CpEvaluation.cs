@@ -118,6 +118,17 @@ internal sealed class CpEvaluation
     }
 
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
+    internal string MenuStatus()
+    {
+        // Status is read-only; a failed Harmony inspection must not break the menu.
+        try
+        {
+            return string.Join("; ", targets.Select(t => t.Value.Id + ": " +
+                (HasForeignOwner(t.Key) ? "foreign owner" : t.Value.State))
+                .Concat(unsupported.Select(id => id + ": signature mismatch")));
+        }
+        catch (Exception) { return "evaluation status unavailable"; }
+    }
     internal object Report() => new
     {
         targets = targets.Select(t => new { id = t.Value.Id, state = HasForeignOwner(t.Key) ? "foreign Harmony owner" : t.Value.State })

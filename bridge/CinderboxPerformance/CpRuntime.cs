@@ -9,19 +9,6 @@ using StardewModdingAPI.Toolkit.Serialization;
 
 namespace CinderboxPerformance;
 
-internal enum CpMode { Off, Profile, Replay }
-
-public sealed class PerformanceConfig
-{
-    public string ContentPatcherMode { get; set; } = "Profile";
-    public bool ContentPatcherHotCache { get; set; } = true;
-    public bool ContentPatcherExpressions { get; set; }
-    public bool ContentPatcherPatchEvaluation { get; set; }
-    public bool ContentPatcherAssetCache { get; set; }
-    public bool ContentPatcherTexturePatches { get; set; }
-    public bool ContentPatcherMapPatches { get; set; }
-}
-
 // One narrow non-generic Newtonsoft entry point, scoped by the verified CP call sites.
 // Never patch a closed generic method (Mono generic sharing can affect unrelated mods).
 internal sealed class CpRuntime
@@ -278,6 +265,7 @@ internal sealed class CpRuntime
     }
 
     private static double Ms(long ticks) => Math.Round(ticks * 1000d / Stopwatch.Frequency, 3);
+    internal CpMode CurrentMode => mode;
     internal bool IsActive => mode != CpMode.Off;
     internal object Report()
     {

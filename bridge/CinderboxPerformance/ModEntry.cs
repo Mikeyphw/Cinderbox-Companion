@@ -17,6 +17,9 @@ public sealed class ModEntry : Mod
     private string evaluationReason = "not initialized";
     private PerformanceConfig config = new();
     private string cpReason = "not initialized";
+    private PerformanceConfig launchConfig = new();
+    private string menuSaveStatus = "";
+    private IGenericModConfigMenuApi? configMenu;
 
     public override void Entry(IModHelper helper)
     {
@@ -34,6 +37,7 @@ public sealed class ModEntry : Mod
 
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
     {
+        launchConfig = config.Copy();
         try
         {
             var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -72,6 +76,8 @@ public sealed class ModEntry : Mod
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
         }
+        // Registration is independent of CP admission: settings are available even if CP is absent or refused.
+        RegisterConfigMenu();
     }
 
     private void OnStatus(string command, string[] args)
@@ -100,12 +106,68 @@ public sealed class ModEntry : Mod
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
     }
-    private static CpMode ParseMode(string? value) => value?.ToLowerInvariant() switch
+    private static CpMode ParseMode(string? value) => PerformanceConfig.ParseMode(value);
+
+    private void RegisterConfigMenu()
     {
-        "off" => CpMode.Off,
-        "replay" => CpMode.Replay,
-        _ => CpMode.Profile
-    };
+        if (configMenu != null) return;
+        IGenericModConfigMenuApi? api = null;
+        try
+        {
+            api = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu");
+            if (api == null) return;
+            PerformanceMenu.Register(api, ModManifest, () => config, SaveMenuConfig, MenuStatus);
+            configMenu = api;
+        }
+        catch (Exception ex)
+        {
+            // Optional integration must not disable or change the performance adapters.
+            try { api?.Unregister(ModManifest); } catch { }
+            Monitor.Log("Generic Mod Config Menu integration unavailable: " + ex.GetType().Name, LogLevel.Warn);
+        }
+    }
+
+    private void SaveMenuConfig(PerformanceConfig requested)
+    {
+        try { Helper.WriteConfig(requested); }
+        catch (Exception ex)
+        {
+            menuSaveStatus = "Could not save settings: " + ex.GetType().Name;
+            Monitor.Log(menuSaveStatus, LogLevel.Warn);
+            return;
+        }
+        config = requested.Copy();
+        menuSaveStatus = "Settings saved.";
+        // Only CP01/02 has an existing, guarded live switch. Never install/unpatch other adapters here.
+        if (cp != null)
+        {
+            try
+            {
+                if (!cp.SetMode(ParseMode(config.ContentPatcherMode)))
+                {
+                    cp.SetMode(CpMode.Profile);
+                    menuSaveStatus = "Settings saved; replay refused for this session (optimizer conflict).";
+                }
+                cp.SetHotCache(config.ContentPatcherHotCache);
+            }
+            catch (Exception ex)
+            {
+                menuSaveStatus = "Settings saved; live change failed: " + ex.GetType().Name + ". Restart required.";
+                Monitor.Log(menuSaveStatus, LogLevel.Warn);
+            }
+        }
+        Monitor.Log(menuSaveStatus + " CP03–CP06 hook changes require restart.", LogLevel.Info);
+    }
+
+    private string MenuStatus()
+    {
+        bool restart = !launchConfig.SameRestartOptions(config) ||
+            (cp == null && ParseMode(config.ContentPatcherMode) != ParseMode(launchConfig.ContentPatcherMode));
+        string json = cp?.CurrentMode.ToString() ?? "inactive";
+        return $"Current session: JSON mode {json} ({cpReason}).\n" +
+            $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\n" +
+            (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus;
+    }
 
     private void OnCpStatus(string command, string[] args)
     {
@@ -177,6 +239,11 @@ public sealed class ModEntry : Mod
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop(); }
+        if (disposing)
+        {
+            try { configMenu?.Unregister(ModManifest); } catch { }
+            configMenu = null;
+            cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop();
+        }
     }
 }

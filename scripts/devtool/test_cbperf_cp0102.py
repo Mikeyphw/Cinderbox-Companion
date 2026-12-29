@@ -15,7 +15,7 @@ class CpFoundation(unittest.TestCase):
             self.assertIn(marker, runtime)
         self.assertNotIn("MakeGenericMethod(", runtime)
         self.assertNotIn("PatchAll(", runtime)
-        self.assertIn('ContentPatcherMode { get; set; } = "Profile"', runtime)
+        self.assertIn('ContentPatcherMode { get; set; } = "Profile"', (MOD / "PerformanceConfig.cs").read_text())
 
     def test_cache_admission_and_replay(self):
         runtime = (MOD / "CpRuntime.cs").read_text()
@@ -37,7 +37,7 @@ class CpFoundation(unittest.TestCase):
         self.assertIn("cb_cp_status", source)
         self.assertIn("cb_cp_mode", source)
         manifest = json.loads((MOD / "manifest.json").read_text())
-        self.assertEqual(manifest["Version"], "0.6.0")
+        self.assertEqual(manifest["Version"], "0.6.1")
         packager = (ROOT / "scripts/bridge/package_performance.py").read_text()
         self.assertIn("CinderboxPerformance.CPTests", packager)
         self.assertIn("for path in (PROJECT / 'manifest.json', dll)", packager)

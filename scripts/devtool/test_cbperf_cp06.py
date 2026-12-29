@@ -19,8 +19,8 @@ class VisualPerformance(unittest.TestCase):
         source = (MOD / "ModEntry.cs").read_text()
         self.assertIn("cb_cp_visual", source)
         self.assertIn("visual?.Stop()", source)
-        self.assertIn("ContentPatcherTexturePatches { get; set; }", (MOD / "CpRuntime.cs").read_text())
-        self.assertIn("ContentPatcherMapPatches { get; set; }", (MOD / "CpRuntime.cs").read_text())
+        self.assertIn("ContentPatcherTexturePatches { get; set; }", (MOD / "PerformanceConfig.cs").read_text())
+        self.assertIn("ContentPatcherMapPatches { get; set; }", (MOD / "PerformanceConfig.cs").read_text())
 
     def test_mvid_bad_reference(self):
         spec = importlib.util.spec_from_file_location("pack", ROOT / "scripts/bridge/package_performance.py")

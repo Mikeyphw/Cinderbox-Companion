@@ -97,6 +97,7 @@ try
     EvaluationTests.Run();
     AssetCacheTests.Run(dir);
     VisualTests.Run();
+    MenuTests.Run();
 }
 finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
 

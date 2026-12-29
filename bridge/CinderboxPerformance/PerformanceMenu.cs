@@ -1,0 +1,75 @@
+using StardewModdingAPI;
+
+namespace CinderboxPerformance;
+
+// Optional SMAPI API proxy: deliberately contains only the basic GMCM methods we use.
+// No GenericModConfigMenu.dll or game graphics assemblies are linked or distributed.
+public interface IGenericModConfigMenuApi
+{
+    void Register(IManifest mod, Action reset, Action save, bool titleScreenOnly = false);
+    void Unregister(IManifest mod);
+    void AddSectionTitle(IManifest mod, Func<string> text, Func<string>? tooltip = null);
+    void AddParagraph(IManifest mod, Func<string> text);
+    void AddBoolOption(IManifest mod, Func<bool> getValue, Action<bool> setValue, Func<string> name,
+        Func<string>? tooltip = null, string? fieldId = null);
+    void AddTextOption(IManifest mod, Func<string> getValue, Action<string> setValue, Func<string> name,
+        Func<string>? tooltip = null, string[]? allowedValues = null,
+        Func<string, string>? formatAllowedValue = null, string? fieldId = null);
+}
+
+internal static class PerformanceMenu
+{
+    internal static void Register(IGenericModConfigMenuApi api, IManifest manifest,
+        Func<PerformanceConfig> get, Action<PerformanceConfig> save, Func<string> status)
+    {
+        // GMCM's ordinary option setters run in BeforeSave, not while editing widgets.
+        // Stage a separate snapshot so reset and failed writes cannot mutate live settings.
+        PerformanceConfig? draft = null;
+        PerformanceConfig Read() => draft ?? get();
+        PerformanceConfig Edit() => draft ??= get().Copy();
+        api.Register(manifest, reset: () => draft = new PerformanceConfig(), save: () =>
+        {
+            var next = Read().Copy();
+            try { save(next); }
+            finally { draft = null; }
+        }, titleScreenOnly: false);
+
+        void Section(string title) => api.AddSectionTitle(manifest, () => title);
+        void Toggle(string id, string label, string tooltip, Func<PerformanceConfig, bool> getter, Action<PerformanceConfig, bool> setter) =>
+            api.AddBoolOption(manifest, () => getter(Read()), value => setter(Edit(), value), () => label, () => tooltip, fieldId: id);
+
+        api.AddParagraph(manifest, () => "Save here from the title screen or in-game. Restart Cinderbox to activate CP03–CP06 changes and to apply initial-load settings. All optimizations remain subject to compatibility checks.");
+        Section("Content Patcher: profiling and JSON cache");
+        api.AddTextOption(manifest,
+            () => PerformanceConfig.ParseMode(Read().ContentPatcherMode).ToString(),
+            value => Edit().ContentPatcherMode = PerformanceConfig.ParseMode(value).ToString(),
+            () => "JSON mode",
+            () => "Off = no JSON adapter; Profile = timings only; Replay = experimental persistent JSON cache. Applies on save if the adapter is already installed; restart for startup loads.",
+            allowedValues: ["Off", "Profile", "Replay"], fieldId: nameof(PerformanceConfig.ContentPatcherMode));
+        Toggle(nameof(PerformanceConfig.ContentPatcherHotCache), "Include memory cache",
+            "Keep recently used include JSON in bounded memory. Active only in Replay mode; changes apply on save if the adapter is installed.",
+            c => c.ContentPatcherHotCache, (c, v) => c.ContentPatcherHotCache = v);
+
+        Section("Content Patcher: evaluation (restart required)");
+        Toggle(nameof(PerformanceConfig.ContentPatcherExpressions), "Condition and token expressions",
+            "CP03: optimize condition predicates and token joins.",
+            c => c.ContentPatcherExpressions, (c, v) => c.ContentPatcherExpressions = v);
+        Toggle(nameof(PerformanceConfig.ContentPatcherPatchEvaluation), "Patch evaluation",
+            "CP04: optimize pending patch indexing and loader filtering.",
+            c => c.ContentPatcherPatchEvaluation, (c, v) => c.ContentPatcherPatchEvaluation = v);
+
+        Section("Content Patcher: assets (restart required)");
+        Toggle(nameof(PerformanceConfig.ContentPatcherAssetCache), "Persistent patched-asset cache",
+            "CP05: cache eligible static string dictionary edits; other assets use original behavior.",
+            c => c.ContentPatcherAssetCache, (c, v) => c.ContentPatcherAssetCache = v);
+        Toggle(nameof(PerformanceConfig.ContentPatcherTexturePatches), "Texture optimization",
+            "CP06: avoid GPU readback for eligible fully opaque overlays.",
+            c => c.ContentPatcherTexturePatches, (c, v) => c.ContentPatcherTexturePatches = v);
+        Toggle(nameof(PerformanceConfig.ContentPatcherMapPatches), "Map optimization",
+            "CP06: cache tilesheet path normalization and optimize valid warp checks.",
+            c => c.ContentPatcherMapPatches, (c, v) => c.ContentPatcherMapPatches = v);
+
+        Section("Current session status");
+        api.AddParagraph(manifest, status);
+    }
+}

@@ -19,7 +19,7 @@ class PerformanceFoundation(unittest.TestCase):
         self.assertEqual(project.findtext(".//TargetFramework"), "net10.0")
         refs = {item.get("Include"): item.get("Private") for item in project.findall(".//Reference")}
         self.assertEqual(refs, {"StardewModdingAPI": "false", "SMAPI.Toolkit.CoreInterfaces": "false", "SMAPI.Toolkit": "false", "Newtonsoft.Json": "false", "0Harmony": "false", "Stardew Valley": "false", "StardewValley.GameData": "false", "MonoGame.Framework": "false"})
-        self.assertNotIn("Dependencies", manifest)
+        self.assertEqual(manifest["Dependencies"], [{"UniqueID": "spacechase0.GenericModConfigMenu", "IsRequired": False}])
 
     def test_adapter_inventory_and_scoped_cp_contract(self):
         source = (PROJECT / "ModEntry.cs").read_text()

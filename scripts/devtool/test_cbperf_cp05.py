@@ -13,7 +13,7 @@ class Cp05(unittest.TestCase):
             self.assertIn(marker, runtime)
         self.assertNotIn("PatchAll(", runtime)
         self.assertIn("cb_cp_assets", (MOD / "ModEntry.cs").read_text())
-        self.assertIn("public bool ContentPatcherAssetCache { get; set; }", (MOD / "CpRuntime.cs").read_text())
+        self.assertIn("public bool ContentPatcherAssetCache { get; set; }", (MOD / "PerformanceConfig.cs").read_text())
 
     def test_validate_before_replay(self):
         plan = (MOD / "CpAssetPlan.cs").read_text()
