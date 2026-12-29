@@ -216,6 +216,8 @@ internal sealed class CpVisualRuntime
         return true;
     }
 
+    internal bool TextureActive => texture && !Conflicts(textureGuards);
+    internal bool MapActive => map && !Conflicts(mapGuards);
     internal bool IsActive => texture || map;
     internal void Stop()
     {

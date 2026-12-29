@@ -118,6 +118,8 @@ internal sealed class CpEvaluation
     }
 
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
+    internal bool GroupActive(params string[] ids) =>
+        ids.All(id => targets.Any(t => t.Value.Id == id && t.Value.State == "installed" && !HasForeignOwner(t.Key)));
     internal string MenuStatus()
     {
         // Status is read-only; a failed Harmony inspection must not break the menu.

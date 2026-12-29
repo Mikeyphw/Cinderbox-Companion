@@ -1,0 +1,320 @@
+{
+  "schema": 1,
+  "kind": "cp07-static-inventory",
+  "packs": [
+    {
+      "name": "Ridgeside Village",
+      "manifests": [
+        {
+          "id": "Rafseazz.RidgesideVillage",
+          "version": "2.5.17",
+          "for": ""
+        },
+        {
+          "id": "Rafseazz.RSVCC",
+          "version": "2.5.17",
+          "for": "PeacefulEnd.CustomCompanions"
+        },
+        {
+          "id": "Rafseazz.RSVCP",
+          "version": "2.5.17",
+          "for": "Pathoschild.ContentPatcher"
+        },
+        {
+          "id": "Rafseazz.RSVFTM",
+          "version": "2.5.17",
+          "for": "Esca.FarmTypeManager"
+        }
+      ],
+      "manifest_errors": 0,
+      "cp_components": [
+        {
+          "id": "Rafseazz.RSVCP",
+          "version": "2.5.17",
+          "format": "2.0.0",
+          "sha256_tree": "3aa0a369d5906c13cd65a049db01faccc0b477a78a2ff9b8bb556e70ec3165ea",
+          "file_types": {
+            ".ima4": 38,
+            ".json": 244,
+            ".ogg": 38,
+            ".png": 1929,
+            ".tmx": 159,
+            ".txt": 1
+          },
+          "actions": {
+            "EditData": 1213,
+            "EditImage": 43,
+            "EditMap": 225,
+            "Include": 43,
+            "Load": 141
+          },
+          "metrics": {
+            "bytes": 220117030,
+            "change_documents": 237,
+            "conditional_patches": 859,
+            "cp05_static_shape_candidates": 173,
+            "image_overlay_declared": 21,
+            "include_unresolved_static": 1,
+            "json_duplicate_files": 2,
+            "json_duplicate_keys": 2,
+            "json_errors": 1,
+            "json_parsed": 243,
+            "map_cells": 398192,
+            "map_layers": 1130,
+            "map_patch_with_warps": 62,
+            "map_tilesheets": 1142,
+            "map_warp_properties": 20,
+            "max_map_cells": 25500,
+            "max_png_height": 1664,
+            "max_png_pixels": 3069360,
+            "max_png_width": 2160,
+            "max_static_include_depth": 2,
+            "other_change_documents": 1,
+            "patches": 1665,
+            "png_alpha_capable": 1890,
+            "png_decoded": 1929,
+            "png_fully_opaque": 47,
+            "png_mixed_or_partial_alpha": 1882,
+            "png_no_alpha_channel": 39,
+            "png_pixels": 67517626,
+            "static_reachable_documents": 236,
+            "static_reachable_patches": 1665,
+            "tmx_parsed": 159,
+            "token_markers": 19561,
+            "tokenized_patches": 1016
+          }
+        }
+      ],
+      "metrics": {
+        "bytes": 220117030,
+        "change_documents": 237,
+        "conditional_patches": 859,
+        "cp05_static_shape_candidates": 173,
+        "image_overlay_declared": 21,
+        "include_unresolved_static": 1,
+        "json_duplicate_files": 2,
+        "json_duplicate_keys": 2,
+        "json_errors": 1,
+        "json_parsed": 243,
+        "map_cells": 398192,
+        "map_layers": 1130,
+        "map_patch_with_warps": 62,
+        "map_tilesheets": 1142,
+        "map_warp_properties": 20,
+        "max_map_cells": 25500,
+        "max_png_height": 1664,
+        "max_png_pixels": 3069360,
+        "max_png_width": 2160,
+        "max_static_include_depth": 2,
+        "other_change_documents": 1,
+        "patches": 1665,
+        "png_alpha_capable": 1890,
+        "png_decoded": 1929,
+        "png_fully_opaque": 47,
+        "png_mixed_or_partial_alpha": 1882,
+        "png_no_alpha_channel": 39,
+        "png_pixels": 67517626,
+        "static_reachable_documents": 236,
+        "static_reachable_patches": 1665,
+        "tmx_parsed": 159,
+        "token_markers": 19561,
+        "tokenized_patches": 1016
+      },
+      "actions": {
+        "EditData": 1213,
+        "EditImage": 43,
+        "EditMap": 225,
+        "Include": 43,
+        "Load": 141
+      }
+    },
+    {
+      "name": "East Scarp REMASTERED",
+      "manifests": [
+        {
+          "id": "ES.BarberShop",
+          "version": "3.0.9",
+          "for": ""
+        },
+        {
+          "id": "atravita.EastScarp",
+          "version": "3.0.9",
+          "for": ""
+        },
+        {
+          "id": "Lemurkat.EastScarp",
+          "version": "3.0.9",
+          "for": "Pathoschild.ContentPatcher"
+        },
+        {
+          "id": "Lemurkat.EastScarpe.FTM",
+          "version": "3.0.9",
+          "for": "Esca.FarmTypeManager"
+        },
+        {
+          "id": "Lemurkat.EastScarpNPCs",
+          "version": "3.0.9",
+          "for": "Pathoschild.ContentPatcher"
+        }
+      ],
+      "manifest_errors": 0,
+      "cp_components": [
+        {
+          "id": "Lemurkat.EastScarp",
+          "version": "3.0.9",
+          "format": "2.0",
+          "sha256_tree": "c63567627f71d08b6e393dcaaf9cd7c7de90186ac991cc959e8aef899329a94e",
+          "file_types": {
+            ".ima4": 1,
+            ".ini": 1,
+            ".json": 30,
+            ".ogg": 9,
+            ".png": 107,
+            ".tmx": 124
+          },
+          "actions": {
+            "EditData": 91,
+            "EditImage": 25,
+            "EditMap": 119,
+            "Include": 20,
+            "Load": 98
+          },
+          "metrics": {
+            "bytes": 37421405,
+            "change_documents": 22,
+            "conditional_patches": 169,
+            "cp05_static_shape_candidates": 8,
+            "image_overlay_declared": 0,
+            "include_unresolved_static": 1,
+            "json_duplicate_keys": 0,
+            "json_parsed": 30,
+            "map_cells": 149579,
+            "map_layers": 758,
+            "map_patch_with_warps": 0,
+            "map_tilesheets": 627,
+            "map_warp_properties": 87,
+            "max_map_cells": 15000,
+            "max_png_height": 2304,
+            "max_png_pixels": 1179648,
+            "max_png_width": 4096,
+            "max_static_include_depth": 1,
+            "other_change_documents": 2,
+            "patches": 353,
+            "png_alpha_capable": 102,
+            "png_decoded": 107,
+            "png_fully_opaque": 16,
+            "png_mixed_or_partial_alpha": 91,
+            "png_no_alpha_channel": 5,
+            "png_pixels": 16277640,
+            "static_reachable_documents": 20,
+            "static_reachable_patches": 334,
+            "tmx_parsed": 124,
+            "token_markers": 1003,
+            "tokenized_patches": 74
+          }
+        },
+        {
+          "id": "Lemurkat.EastScarpNPCs",
+          "version": "3.0.9",
+          "format": "2.0",
+          "sha256_tree": "19bcfdb58d15414474dd022c722cc538dff0fa29be63e60f2c7b026897fe565f",
+          "file_types": {
+            ".aseprite": 3,
+            ".ini": 1,
+            ".json": 136,
+            ".png": 569,
+            ".tmx": 82
+          },
+          "actions": {
+            "EditData": 1087,
+            "EditImage": 61,
+            "EditMap": 66,
+            "Include": 96,
+            "Load": 226
+          },
+          "metrics": {
+            "bytes": 19196920,
+            "change_documents": 104,
+            "conditional_patches": 638,
+            "cp05_static_shape_candidates": 182,
+            "image_overlay_declared": 4,
+            "include_unresolved_static": 1,
+            "json_duplicate_keys": 0,
+            "json_parsed": 136,
+            "map_cells": 111834,
+            "map_layers": 485,
+            "map_patch_with_warps": 0,
+            "map_tilesheets": 466,
+            "map_warp_properties": 50,
+            "max_map_cells": 15000,
+            "max_png_height": 2240,
+            "max_png_pixels": 3046400,
+            "max_png_width": 2240,
+            "max_static_include_depth": 2,
+            "other_change_documents": 3,
+            "patches": 1536,
+            "png_alpha_capable": 568,
+            "png_decoded": 569,
+            "png_fully_opaque": 10,
+            "png_fully_transparent": 1,
+            "png_mixed_or_partial_alpha": 558,
+            "png_no_alpha_channel": 1,
+            "png_pixels": 19871362,
+            "static_reachable_documents": 101,
+            "static_reachable_patches": 1513,
+            "tmx_parsed": 82,
+            "token_markers": 11552,
+            "tokenized_patches": 755
+          }
+        }
+      ],
+      "metrics": {
+        "bytes": 56618325,
+        "change_documents": 126,
+        "conditional_patches": 807,
+        "cp05_static_shape_candidates": 190,
+        "image_overlay_declared": 4,
+        "include_unresolved_static": 2,
+        "json_duplicate_keys": 0,
+        "json_parsed": 166,
+        "map_cells": 261413,
+        "map_layers": 1243,
+        "map_patch_with_warps": 0,
+        "map_tilesheets": 1093,
+        "map_warp_properties": 137,
+        "max_map_cells": 15000,
+        "max_png_height": 2304,
+        "max_png_pixels": 3046400,
+        "max_png_width": 4096,
+        "max_static_include_depth": 2,
+        "other_change_documents": 5,
+        "patches": 1889,
+        "png_alpha_capable": 670,
+        "png_decoded": 676,
+        "png_fully_opaque": 26,
+        "png_fully_transparent": 1,
+        "png_mixed_or_partial_alpha": 649,
+        "png_no_alpha_channel": 6,
+        "png_pixels": 36149002,
+        "static_reachable_documents": 121,
+        "static_reachable_patches": 1847,
+        "tmx_parsed": 206,
+        "token_markers": 12555,
+        "tokenized_patches": 829
+      },
+      "actions": {
+        "EditData": 1178,
+        "EditImage": 86,
+        "EditMap": 185,
+        "Include": 116,
+        "Load": 324
+      }
+    }
+  ],
+  "limitations": [
+    "Physical patch definitions counted once; dynamic include instances/conditions not evaluated.",
+    "CP05 shape counts are upper-bound candidates, not runtime eligibility or cache hits.",
+    "PNG opacity refers to whole files; patch slices need runtime validation. Decode requires Pillow.",
+    "Map metrics are TMX XML metadata, not reconstructed map output."
+  ]
+}

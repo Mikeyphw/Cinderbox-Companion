@@ -12,6 +12,34 @@ public sealed class PerformanceConfig
     public bool ContentPatcherTexturePatches { get; set; }
     public bool ContentPatcherMapPatches { get; set; }
 
+    public bool QualificationEnabled { get; set; }
+    public string QualificationCacheState { get; set; } = "Unspecified";
+    public string QualificationRoute { get; set; } = "standard";
+
+    internal static string CacheState(string? value) => value?.ToLowerInvariant() switch
+    { "cold" => "Cold", "warm" => "Warm", _ => "Unspecified" };
+
+    internal static string Route(string? value) => string.IsNullOrWhiteSpace(value) ? "standard" : value.Trim()[..Math.Min(value.Trim().Length, 64)];
+
+    internal string Scenario()
+    {
+        var mode = ParseMode(ContentPatcherMode);
+        bool e = ContentPatcherExpressions, p = ContentPatcherPatchEvaluation, a = ContentPatcherAssetCache;
+        bool t = ContentPatcherTexturePatches, m = ContentPatcherMapPatches;
+        if (!e && !p && !a && !t && !m)
+            return mode switch { CpMode.Off => "baseline", CpMode.Profile => "profile", _ => ContentPatcherHotCache ? "cp01-02" : "cp01-02-disk" };
+        if (mode == CpMode.Off && e && p && !a && !t && !m) return "cp03-04";
+        if (mode == CpMode.Off && !e && !p && a && !t && !m) return "cp05";
+        if (mode == CpMode.Off && !e && !p && !a && t && m) return "cp06";
+        if (mode == CpMode.Replay && ContentPatcherHotCache && e && p && a && t && m) return "combined";
+        return "custom";
+    }
+    internal bool SameQualificationSettings(PerformanceConfig other) =>
+        SameRestartOptions(other) && ParseMode(ContentPatcherMode) == ParseMode(other.ContentPatcherMode) &&
+        ContentPatcherHotCache == other.ContentPatcherHotCache && QualificationEnabled == other.QualificationEnabled &&
+        CacheState(QualificationCacheState) == CacheState(other.QualificationCacheState) &&
+        Route(QualificationRoute) == Route(other.QualificationRoute);
+
     internal PerformanceConfig Copy() => (PerformanceConfig)MemberwiseClone();
 
     internal static CpMode ParseMode(string? value) => value?.ToLowerInvariant() switch

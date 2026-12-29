@@ -98,6 +98,8 @@ try
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();
+    QualificationTests.Run(dir);
+    PackReplayQualification.Run(dir);
 }
 finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
 

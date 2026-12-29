@@ -15,6 +15,7 @@ internal static class MenuTests
         internal bool TitleOnly;
         internal readonly Dictionary<string, (Func<bool> Get, Action<bool> Set)> Bools = new();
         internal (Func<string> Get, Action<string> Set, string[] Values, string Id) Mode;
+        internal readonly Dictionary<string, (Func<string> Get, Action<string> Set)> Text = new();
         internal readonly List<Func<string>> Paragraphs = [];
         internal readonly List<string> Sections = [];
         public void Register(IManifest mod, Action reset, Action save, bool titleScreenOnly = false)
@@ -26,7 +27,10 @@ internal static class MenuTests
             Func<string>? tooltip = null, string? fieldId = null) => Bools.Add(fieldId!, (getValue, setValue));
         public void AddTextOption(IManifest mod, Func<string> getValue, Action<string> setValue, Func<string> name,
             Func<string>? tooltip = null, string[]? allowedValues = null, Func<string, string>? formatAllowedValue = null,
-            string? fieldId = null) => Mode = (getValue, setValue, allowedValues!, fieldId!);
+            string? fieldId = null) {
+            Text.Add(fieldId!, (getValue, setValue));
+            if (fieldId == nameof(PerformanceConfig.ContentPatcherMode)) Mode = (getValue, setValue, allowedValues!, fieldId!);
+        }
     }
     private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
     internal static void Run()
@@ -42,7 +46,7 @@ internal static class MenuTests
             current = next;
         }, () => "live status");
         Check(!api.TitleOnly && api.Reset != null && api.Save != null, "in-game config registered");
-        Check(api.Bools.Count == 6 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all seven settings");
+        Check(api.Bools.Count == 7 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all seven optimization settings and three qualification settings");
         Check(api.Mode.Values.SequenceEqual(new[] { "Off", "Profile", "Replay" }) && api.Mode.Get() == "Profile", "restricted dropdown");
         Check(api.Bools[nameof(PerformanceConfig.ContentPatcherHotCache)].Get(), "existing default hot tier");
         var initial = current.Copy();

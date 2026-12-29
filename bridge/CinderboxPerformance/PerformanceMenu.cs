@@ -69,6 +69,19 @@ internal static class PerformanceMenu
             "CP06: cache tilesheet path normalization and optimize valid warp checks.",
             c => c.ContentPatcherMapPatches, (c, v) => c.ContentPatcherMapPatches = v);
 
+        Section("CP07 benchmark capture (restart required)");
+        Toggle(nameof(PerformanceConfig.QualificationEnabled), "Record qualification run",
+            "After restarting, load a save, follow a repeatable route, then return to title. A JSON report is saved in this mod's qualification folder.",
+            c => c.QualificationEnabled, (c, v) => c.QualificationEnabled = v);
+        api.AddTextOption(manifest, () => PerformanceConfig.CacheState(Read().QualificationCacheState),
+            v => Edit().QualificationCacheState = PerformanceConfig.CacheState(v), () => "Cache condition",
+            () => "Label only: Cold after manually clearing this mod's caches, Warm after a priming run. Does not delete files.",
+            allowedValues: ["Unspecified", "Cold", "Warm"], fieldId: nameof(PerformanceConfig.QualificationCacheState));
+        api.AddTextOption(manifest, () => PerformanceConfig.Route(Read().QualificationRoute),
+            v => Edit().QualificationRoute = PerformanceConfig.Route(v), () => "Route identifier",
+            () => "Use the same identifier for comparable runs (same save, route, duration and settings).",
+            fieldId: nameof(PerformanceConfig.QualificationRoute));
+
         Section("Current session status");
         api.AddParagraph(manifest, status);
     }

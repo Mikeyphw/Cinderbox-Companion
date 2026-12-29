@@ -8,6 +8,8 @@ on:
       - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
       - 'scripts/devtool/test_cbperf*.py'
+      - 'scripts/qualification/**'
+      - 'docs/roadmap/CP07-pack-inventory.json'
       - '.github/workflows/cb-perf01.yml'
   pull_request:
     paths:
@@ -16,6 +18,8 @@ on:
       - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
       - 'scripts/devtool/test_cbperf*.py'
+      - 'scripts/qualification/**'
+      - 'docs/roadmap/CP07-pack-inventory.json'
       - '.github/workflows/cb-perf01.yml'
   workflow_dispatch:
     inputs:
