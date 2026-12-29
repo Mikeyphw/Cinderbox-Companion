@@ -1,0 +1,10 @@
+{
+  "Name": "Cinderbox Performance",
+  "Author": "Mikeyphw",
+  "Version": "0.1.0",
+  "Description": "Opt-in performance framework and framework compatibility diagnostics.",
+  "UniqueID": "Mikeyphw.CinderboxPerformance",
+  "EntryDll": "CinderboxPerformance.dll",
+  "MinimumApiVersion": "4.5.2",
+  "UpdateKeys": []
+}
