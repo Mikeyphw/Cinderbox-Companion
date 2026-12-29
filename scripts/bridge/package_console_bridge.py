@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Build-only tool: use a specific upstream SMAPI release as a compile reference; ship only our mod."""
+import argparse
+import pathlib
+import subprocess
+import tempfile
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+PROJECT = ROOT / 'bridge/CinderboxConsoleBridge'
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    refs_arg = parser.add_mutually_exclusive_group(required=True)
+    refs_arg.add_argument('--reference-zip', type=pathlib.Path)
+    refs_arg.add_argument('--reference-dir', type=pathlib.Path)
+    parser.add_argument('--output', type=pathlib.Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as work:
+        work = pathlib.Path(work)
+        refs = work / 'refs'
+        refs.mkdir()
+        archives = [args.reference_zip] if args.reference_zip else sorted(args.reference_dir.glob('*.zip'))
+        candidates = []
+        for archive in archives:
+            with zipfile.ZipFile(archive) as source:
+                for name in source.namelist():
+                    if pathlib.PurePosixPath(name).name == 'StardewModdingAPI.dll':
+                        candidates.append(source.read(name))
+        if len(candidates) != 1:
+            raise SystemExit('Expected exactly one Cinderbox SMAPI assembly in the pinned release')
+        (refs / 'StardewModdingAPI.dll').write_bytes(candidates[0])
+        out = work / 'build'
+        subprocess.run(['dotnet', 'build', str(PROJECT / 'CinderboxConsoleBridge.csproj'), '-c', 'Release', '-o', str(out), f'-p:SmapiReferenceDir={refs}'], check=True)
+        dll = out / 'CinderboxConsoleBridge.dll'
+        if not dll.is_file() or dll.read_bytes()[:2] != b'MZ':
+            raise SystemExit('Bridge build did not produce a managed assembly')
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(args.output, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for path in (PROJECT / 'manifest.json', dll):
+                info = zipfile.ZipInfo('CinderboxConsoleBridge/' + path.name, date_time=(2020, 1, 1, 0, 0, 0))
+                archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+
+
+if __name__ == '__main__':
+    main()

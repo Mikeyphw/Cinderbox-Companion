@@ -30,3 +30,9 @@ kls_database.db
 **/__pycache__/
 *.py[cod]
 /.devtool/artifacts/
+
+
+# Generated FINAL12 bridge artifact (compiled from source in CI).
+/app/src/main/assets/console-bridge.zip
+/bridge/**/obj/
+/bridge/**/bin/

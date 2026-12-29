@@ -139,6 +139,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <provider android:name=".console.ConsoleCommandProvider"
+            android:authorities="${applicationId}.consolecommands" android:exported="true"
+            android:grantUriPermissions="false" tools:ignore="ExportedContentProvider" />
+
         <!-- Shizuku provider -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
@@ -152,3 +156,4 @@
     </application>
 
 </manifest>
+

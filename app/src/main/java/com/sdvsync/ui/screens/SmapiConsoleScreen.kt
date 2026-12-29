@@ -36,6 +36,11 @@ import com.sdvsync.BuildConfig
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.sdvsync.mods.ModReviewQueue
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import android.content.ClipboardManager
 import android.content.ClipData
@@ -43,12 +48,19 @@ import org.koin.compose.koinInject
 import java.text.DateFormat
 import java.util.Date
 
-/** Shared read-only console. Navigation never creates an independent tailer. */
+/** Shared log and command console. Navigation never creates an independent tailer. */
 @Composable
 fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
     val engine: LiveConsoleEngine = koinInject()
-    val state by engine.state.collectAsState()
     val context = LocalContext.current
+    val state by engine.state.collectAsState()
+    val commandState by consoleCommands.state.collectAsState()
+    var commandText by remember { mutableStateOf("") }
+    var commandMenu by remember { mutableStateOf(false) }
+    var bridgeInstallMessage by remember { mutableStateOf<String?>(null) }
+    var stagingBridge by remember { mutableStateOf(false) }
+    val hasBridgeAsset = remember { runCatching { context.assets.open("console-bridge.zip").use { true } }.getOrDefault(false) }
+    LaunchedEffect(Unit) { while (true) { consoleCommands.expire(); delay(500) } }
     val overlayStatus by ConsoleOverlayService.status.collectAsState()
     var overlayMessage by remember { mutableStateOf<String?>(null) }
     val overlayPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -194,7 +206,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
         val status = when {
             historical -> "Saved session · ${archive?.ended ?: "Closed"}"
             state.status == ConsoleStatus.PAUSED -> "Paused"
-            state.status == ConsoleStatus.WATCHING -> "Watching · ${state.provider} · read only"
+            state.status == ConsoleStatus.WATCHING -> "Watching · ${state.provider}"
             state.status == ConsoleStatus.NO_LOG -> "No readable SMAPI log found"
             else -> "Discovering SMAPI logs…"
         }
@@ -272,7 +284,56 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             if (historical) TextButton(onClick = { historicalId = null }) { Text("Go live") }
             else Switch(checked = follow, onCheckedChange = { follow = it })
         }
-        Text("Read only · Commands require a Cinderbox-compatible bridge", color = Dark.Muted,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+        if (!historical && !BuildConfig.CBNX_LAB) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (commandState.ready) "Command bridge ready" else if (commandState.connected) "Game not ready" else "Command bridge", modifier = Modifier.weight(1f))
+                Switch(checked = commandState.enabled, onCheckedChange = { consoleCommands.enable(it) })
+            }
+            if (commandState.enabled) {
+                Text(commandState.feedback, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                if (!commandState.connected) {
+                    Text("Install Cinderbox Console Bridge in Mods and restart Cinderbox.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (hasBridgeAsset) TextButton(enabled = !stagingBridge, onClick = {
+                        stagingBridge = true
+                        uploadScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val queue = ModReviewQueue(context.filesDir)
+                                    check(!queue.hasPending()) { "Finish the existing mod review first" }
+                                    val temp = File.createTempFile("console-bridge-", ".zip", context.cacheDir)
+                                    try {
+                                        context.assets.open("console-bridge.zip").use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                                        queue.enqueue(temp, "Cinderbox Console Bridge", "local", "")
+                                    } finally { temp.delete() }
+                                }
+                                bridgeInstallMessage = "Bridge staged. Open Mods to review and install, then restart the game."
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (error: Exception) { bridgeInstallMessage = error.message ?: "Unable to stage bridge" }
+                            finally { stagingBridge = false }
+                        }
+                    }) { Text("Review bridge installation") }
+                    bridgeInstallMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextField(value = commandText, onValueChange = { commandText = it.take(1024) }, singleLine = true,
+                        placeholder = { Text("SMAPI command") }, modifier = Modifier.weight(1f).testTag("cbfinal12.command.input"),
+                        enabled = commandState.ready && !commandState.busy)
+                    Box {
+                        IconButton(onClick = { commandMenu = true }, enabled = commandState.ready) { Icon(Icons.Outlined.History, "Command history and suggestions") }
+                        DropdownMenu(expanded = commandMenu, onDismissRequest = { commandMenu = false }) {
+                            val prefix = commandText.substringBefore(' ').trim()
+                            val matches = commandState.suggestions.filter { it.name.startsWith(prefix, ignoreCase = true) }.take(20)
+                            commandState.history.take(10).forEach { old -> DropdownMenuItem(text = { Text(old) }, onClick = { commandText = old; commandMenu = false }) }
+                            matches.forEach { item -> DropdownMenuItem(text = { Column { Text(item.name); if (item.description.isNotBlank()) Text(item.description, style = MaterialTheme.typography.bodySmall, maxLines = 2) } },
+                                onClick = { commandText = item.name + " "; commandMenu = false }) }
+                            if (commandState.history.isEmpty() && matches.isEmpty()) DropdownMenuItem(text = { Text("No suggestions") }, onClick = { commandMenu = false })
+                        }
+                    }
+                    TextButton(onClick = { if (consoleCommands.submit(commandText)) commandText = "" },
+                        enabled = commandState.ready && !commandState.busy && commandText.isNotBlank(), modifier = Modifier.testTag("cbfinal12.command.send")) { Text("Send") }
+                }
+            }
+        }
     }
 }
+
