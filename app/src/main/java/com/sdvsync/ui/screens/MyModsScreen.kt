@@ -182,6 +182,10 @@ fun ApprovedModsScreen(
             .eachCount().filterValues { it > 1 }.keys
     }
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
+    val hostNames = remember(state.installedMods) {
+        state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+            .mapValues { (_, mods) -> mods.singleOrNull()?.manifest?.name }
+    }
     val issuesById = remember(state.compatibilityIssues) {
         state.compatibilityIssues.groupBy { it.uniqueId?.let(ModSelectionPolicy::normalized) }
     }
@@ -227,13 +231,13 @@ fun ApprovedModsScreen(
                                     enabled = !inventoryBusy, modifier = Modifier.testTag("cbwork04.library.organize"))
                                 DropdownMenuItem(text = { Text("Refresh mods") }, onClick = { actionMenu = false; viewModel.loadInstalledMods() }, enabled = !inventoryBusy)
                                 DropdownMenuItem(text = { Text("Enable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),
-                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), true) })
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), true) })
                                 DropdownMenuItem(text = { Text("Disable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),
-                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), false) })
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), false) })
                                 DropdownMenuItem(text = { Text("Enable all installed mods") }, enabled = !inventoryBusy && state.installedMods.isNotEmpty(),
-                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), true) })
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), true) })
                                 DropdownMenuItem(text = { Text("Disable all installed mods") }, enabled = !inventoryBusy && state.installedMods.isNotEmpty(),
-                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet(), false) })
+                                    onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), false) })
                                 DropdownMenuItem(text = { Text(if (state.selectionMode) "Exit selection" else "Select mods") },
                                     onClick = { actionMenu = false; viewModel.setSelectionMode(!state.selectionMode) }, enabled = !inventoryBusy,
                                     modifier = Modifier.testTag("cbwork04.library.selection"))
@@ -241,6 +245,17 @@ fun ApprovedModsScreen(
                                     modifier = Modifier.testTag("cinderbox.mods.advanced"))
                             }
                         }
+                    }
+                    Text("Close Stardew Valley before changing enabled mods.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(enabled = !inventoryBusy, onClick = { viewModel.setSelectionMode(!state.selectionMode) },
+                            modifier = Modifier.testTag("localmods.selection")) { Text(if (state.selectionMode) "Done selecting" else "Select mods") }
+                        TextButton(enabled = !inventoryBusy && state.installedMods.any { !it.enabled },
+                            onClick = { membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), true) },
+                            modifier = Modifier.testTag("localmods.enableAll")) { Text("Enable all") }
+                        TextButton(enabled = !inventoryBusy && state.installedMods.any { it.enabled },
+                            onClick = { membershipRequest = ProfileMembershipRequest(state.installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), false) },
+                            modifier = Modifier.testTag("localmods.disableAll")) { Text("Disable all") }
                     }
                     if (state.isImportingArchive) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -258,7 +273,7 @@ fun ApprovedModsScreen(
                             TextButton(onClick = viewModel::clearProfileMessage) { Text("Dismiss") }
                         }
                     }
-                    if (state.projectionPending || state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.isLoading && state.installedMods.isEmpty() || state.isApplyingBulkSelection) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (state.selectionMode) {
@@ -327,7 +342,8 @@ fun ApprovedModsScreen(
                                 onCheckUpdates = viewModel::checkForUpdates,
                                 onBackup = { viewModel.reviewLocalModAction(mod, true) },
                                 onRemove = { viewModel.reviewLocalModAction(mod, false) },
-                                onAdvanced = { onOpenInstalledMod(mod.manifest.uniqueID) })
+                                onAdvanced = { onOpenInstalledMod(mod.manifest.uniqueID) },
+                                contentPackHostName = mod.manifest.contentPackFor?.uniqueID?.let { hostNames[ModSelectionPolicy.normalized(it)] })
 
                         }
                     }

@@ -73,12 +73,16 @@ fun ModManagerScreen(
     var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var membershipBusy by remember { mutableStateOf(false) }
-    val membershipBlocked = state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
+    val membershipBlocked = state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { com.sdvsync.mods.ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
+    val hostNames = remember(state.installedMods) {
+        state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+            .mapValues { (_, mods) -> mods.singleOrNull()?.manifest?.name }
+    }
     val issuesById = remember(state.compatibilityIssues) {
         state.compatibilityIssues.groupBy { it.uniqueId?.let(ModSelectionPolicy::normalized) }
     }
@@ -377,16 +381,16 @@ fun ModManagerScreen(
                                     TextButton(onClick = { viewModel.clearModSelection() }) {
                                         Text("Clear selection")
                                     }
-                                    TextButton(onClick = { viewModel.previewSelectedMods(true) },
-                                        enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
+                                    TextButton(onClick = { viewModel.changeWorkspaceMembership(state.selectedModIds, true) },
+                                        enabled = state.selectedModIds.isNotEmpty() && !membershipBlocked) {
                                         Text("Enable selected")
                                     }
                                     TextButton(onClick = { organizationSelection = state.selectedModIds; showOrganization = true },
-                                        enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
+                                        enabled = state.selectedModIds.isNotEmpty() && !membershipBlocked) {
                                         Text("Move selected")
                                     }
-                                    TextButton(onClick = { viewModel.previewSelectedMods(false) },
-                                        enabled = state.selectedModIds.isNotEmpty() && !state.isPreparingBulkPreview) {
+                                    TextButton(onClick = { viewModel.changeWorkspaceMembership(state.selectedModIds, false) },
+                                        enabled = state.selectedModIds.isNotEmpty() && !membershipBlocked) {
                                         Text("Disable selected")
                                     }
                                 }
@@ -561,7 +565,8 @@ fun ModManagerScreen(
                                     onCheckUpdates = viewModel::checkForUpdates,
                                     onBackup = { viewModel.reviewLocalModAction(mod, true) },
                                     onRemove = { viewModel.reviewLocalModAction(mod, false) },
-                                    onAdvanced = { onModClick(mod.manifest.uniqueID) })
+                                    onAdvanced = { onModClick(mod.manifest.uniqueID) },
+                                    contentPackHostName = mod.manifest.contentPackFor?.uniqueID?.let { hostNames[ModSelectionPolicy.normalized(it)] })
 
                             }
                         }

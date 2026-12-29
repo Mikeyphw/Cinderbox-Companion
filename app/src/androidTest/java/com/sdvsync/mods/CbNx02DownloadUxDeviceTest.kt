@@ -185,14 +185,25 @@ class CbNx02DownloadUxDeviceTest {
             val result = manager.installFromZip(valid, preview.approvalKey)
             assertTrue(result is com.sdvsync.mods.models.InstallResult.Success)
             await { it.installedMods.any { mod -> mod.manifest.uniqueID == "Test.ReviewHotfix" } }
-            // Add a real external edit while the library is hidden. Re-entry
-            // must observe fresh manifest boundaries even with an unrelated broken manifest.
+            // Navigation is deliberately cache-only, including after an install
+            // while hidden. An external edit becomes visible on explicit Refresh.
+            val cached = requireNotNull(manager.cachedDisplayInventory())
             val external = File(root, "Mods/External/manifest.json")
             external.parentFile!!.mkdirs()
             external.writeText("""{"Name":"External","Author":"Test","Version":"1.0.0","UniqueID":"Test.External"}""")
-            instrumentation.runOnMainSync { vm.setLocalInventoryVisible(true) }
+            instrumentation.runOnMainSync {
+                vm.setLocalInventoryVisible(true)
+                val reopened = vm.state.value
+                assertFalse("Re-entry must not start a full inventory load", reopened.isLoading)
+                assertTrue(reopened.installedMods.any { it.manifest.uniqueID == "Test.ReviewHotfix" })
+                assertFalse(reopened.installedMods.any { it.manifest.uniqueID == "Test.External" })
+                assertSame("Re-entry must reuse the shared snapshot", cached, manager.cachedDisplayInventory())
+            }
+            instrumentation.runOnMainSync { vm.loadInstalledMods() }
             val refreshed = await { !it.isLoading && it.error == null &&
                 it.installedMods.any { mod -> mod.manifest.uniqueID == "Test.External" } }
+            assertTrue("Explicit Refresh must publish a new inventory revision",
+                requireNotNull(manager.cachedDisplayInventory()).revision > cached.revision)
             assertTrue(refreshed.installedMods.any { it.manifest.uniqueID == "Test.ReviewHotfix" })
             assertFalse(refreshed.installedMods.any { it.manifest.uniqueID == "Test.Unrelated" })
             assertTrue(malformed.isFile) // display must not modify invalid manifests

@@ -24,7 +24,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         self.assertIn('Icons.Outlined.MoreVert', ui)
         self.assertNotIn('Text(pane.label, maxLines', ui)
 
-    def test_details_use_the_same_review_instead_of_direct_folder_toggle(self):
+    def test_details_use_shared_direct_profile_membership(self):
         for screen in ("MyModsScreen.kt", "InstalledModDetailScreen.kt", "ModManagerScreen.kt"):
             ui = read("ui/screens/" + screen)
             self.assertIn("LocalProfileControls(", ui)
@@ -44,7 +44,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
             self.assertNotIn("fileManager.enableMod(", implementation)
             self.assertNotIn("fileManager.disableMod(", implementation)
         controls = read("ui/screens/LocalProfileControls.kt")
-        self.assertIn("model.previewWorkspaceMembership", controls)
+        self.assertIn("model.changeWorkspaceMembership", controls)
         self.assertIn("model.applyWorkspaceProfile", controls)
         self.assertIn("busy || review != null", controls)
         self.assertIn("manage && edit == null && deleting == null", controls)
@@ -67,3 +67,4 @@ class CorrectiveLibraryContracts(unittest.TestCase):
             self.assertIn("old.projectionPending", body)
 
 if __name__ == "__main__": unittest.main()
+

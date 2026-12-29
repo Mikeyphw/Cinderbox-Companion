@@ -31,8 +31,9 @@ kls_database.db
 *.py[cod]
 /.devtool/artifacts/
 
-# Generated Cinderbox Performance archive and managed build output.
+# Generated standalone mods and managed build output.
 /app/src/main/assets/cinderbox-performance.zip
+/app/src/main/assets/console-bridge.zip
 /bridge/**/obj/
 /bridge/**/bin/
 /.private-game-references/
