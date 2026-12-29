@@ -16,7 +16,9 @@ from pathlib import Path
 
 LEGACY = '.github/workflows/build.yml'
 DISPATCH = '.github/workflows/devtool-android-build.yml'
-FROZEN_STANDARD_CI_SHA256 = '18e6f06f43b0490767cedafac051ab05c5c360f90c1f0b30157f616ae8cfe521'
+# Re-pinned after reviewing the CP01–CP07 / FINAL12 packaging additions.
+# All original M3–M24 steps remain included, and unexpected changes fail closed.
+FROZEN_STANDARD_CI_SHA256 = '525e19c3ede05aa675dbaaa7d0d239a67b0ff0cd55ad94e6ee530cafa3c0bd3f'
 A10_INSERT_START = '      # A10: keep the original Devtool legacy artifact contract only when'
 A10_INSERT_END = '      - name: M23 synthetic Android test source contract\n'
 
