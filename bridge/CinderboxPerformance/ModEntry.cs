@@ -39,8 +39,12 @@ public sealed class ModEntry : Mod
         {
             helper.Events.GameLoop.UpdateTicked += OnScoStartupTick;
             helper.Events.GameLoop.SaveLoaded += (_, _) => sco?.Snapshot("save-loaded");
-            helper.Events.GameLoop.DayStarted += (_, _) => sco?.Snapshot("day-started");
-            helper.Events.GameLoop.ReturnedToTitle += (_, _) => sco?.Snapshot("returned-to-title");
+            helper.Events.GameLoop.DayStarted += (_, _) => { sco?.BeginAnalysis(); sco?.Snapshot("day-started"); };
+            helper.Events.Specialized.LoadStageChanged += (_, e) =>
+            {
+                if (e.NewStage.ToString() != "Ready") sco?.PauseAnalysis();
+            };
+            helper.Events.GameLoop.ReturnedToTitle += (_, _) => { sco?.PauseAnalysis(); sco?.Snapshot("returned-to-title"); };
             helper.ConsoleCommands.Add("cb_sco_status", "Write a Smart Content Optimizer analysis report.",
                 (_, _) => sco?.Snapshot("manual"));
         }
@@ -68,7 +72,6 @@ public sealed class ModEntry : Mod
     {
         if (++scoTicks < 2) return;
         Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
-        sco?.BeginAnalysis();
         sco?.Snapshot("post-initialization");
     }
 
@@ -110,7 +113,8 @@ public sealed class ModEntry : Mod
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
-            includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, out includeReason);
+            sco?.InstallDependencies(Helper);
+            includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, config.SmartContentOptimizer && config.SmartContentOptimizerReplay, out includeReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)

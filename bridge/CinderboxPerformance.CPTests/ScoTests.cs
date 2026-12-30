@@ -212,6 +212,51 @@ internal static class ScoTests
         Check(restoredTemplate.TryReplay(minifiedKey, minifiedModel.GetType(), settings, out var restored) &&
             Newtonsoft.Json.Linq.JToken.DeepEquals(minifiedModel, (Newtonsoft.Json.Linq.JToken)restored!) &&
             !ReferenceEquals(restored, minifiedModel), "persistent parsed template replay");
+        // HF05/HF06/HF07: no analysis during load or recent reads, duplicate
+        // successful observations are suppressed, edited sources are not.
+        long frequency = System.Diagnostics.Stopwatch.Frequency;
+        Check(!ScoAnalysisQueue.CanAnalyze(false, 0, 10 * frequency) &&
+            !ScoAnalysisQueue.CanAnalyze(true, 1, 10 * frequency) &&
+            !ScoAnalysisQueue.CanAnalyze(true, 0, frequency) &&
+            ScoAnalysisQueue.CanAnalyze(true, 0, 2 * frequency), "load-aware worker gate");
+        Check(!ScoAnalysisQueue.LatestDue(5 * frequency, frequency, true) &&
+            ScoAnalysisQueue.LatestDue(11 * frequency, frequency, true) &&
+            !ScoAnalysisQueue.LatestDue(11 * frequency, frequency, false), "throttle latest reports");
+        var completed = new ScoAnalysisQueue();
+        Check(completed.Offer("p|file", "r", "old", false, 0) && completed.TryTake(out var done) &&
+            completed.Complete(done!, true), "completion recorded");
+        Check(completed.Offer("p|file", "r", "old", false, 0) && !completed.TryTake(out _),
+            "completed source observation skips redundant work");
+        Check(completed.Offer("p|file", "r", "edited", false, 0) && completed.TryTake(out var changed) &&
+            changed!.Source == "edited", "changed source invalidates completed observation");
+
+        // CP-qualified disk baseline must persist the admitted template as well.
+        string sharedDir = Path.Combine(directory, "sco-shared-template");
+        var shared = new ScoCompiledReplay(sharedDir);
+        string sharedKey = ScoCompiledReplay.SharedKey("fixture-minified");
+        shared.Qualify(sharedKey, minified, minifiedModel.GetType(), settings, minifiedModel, 10 * frequency);
+        shared.Qualify(sharedKey, minified, minifiedModel.GetType(), settings, minifiedModel, 10 * frequency);
+        Check(Directory.EnumerateFiles(sharedDir, "*.cpt").Count() == 1, "CP baseline template persisted");
+        var sharedRestart = new ScoCompiledReplay(sharedDir);
+        Check(sharedRestart.TryReplay(sharedKey, minifiedModel.GetType(), settings, out var sharedModel) &&
+            Newtonsoft.Json.Linq.JToken.DeepEquals(minifiedModel, (Newtonsoft.Json.Linq.JToken)sharedModel!),
+            "CP baseline template reopens with original shared key");
+
+        var dependency = new ScoDependencyCache();
+        object contextA = new(), contextB = new();
+        IReadOnlySet<string> rawNames = new HashSet<string> { "Alias", "Season" };
+        IReadOnlySet<string> resolvedNames = new HashSet<string> { "Choice", "Season" };
+        Check(!dependency.TryGet(contextA, rawNames, out _, out var request) && request != null, "cold scope");
+        dependency.Put(request!, resolvedNames);
+        Check(dependency.TryGet(contextA, rawNames, out var resolved, out _) && ReferenceEquals(resolved, resolvedNames), "same scope dependency union");
+        Check(!dependency.TryGet(contextB, rawNames, out _, out _), "no cross-context dependency union");
+        Check(!dependency.TryGet(contextA, new HashSet<string> { "Season", "Alias" }, out _, out _), "ordered dependency key");
+        var mutation = dependency.BeginMutation(contextA);
+        var nested = dependency.BeginMutation(contextA);
+        Check(!dependency.TryGet(contextA, rawNames, out _, out var during) && during == null, "no cache during nested mutation");
+        dependency.EndMutation(nested); dependency.EndMutation(mutation);
+        dependency.Put(request!, resolvedNames);
+        Check(!dependency.TryGet(contextA, rawNames, out _, out _), "stale request cannot republish after mutation");
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }

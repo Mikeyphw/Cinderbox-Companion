@@ -48,6 +48,14 @@ internal static class EvaluationTests
         Check(predicates == 0, "filter remains lazy");
         Check(filtered.SequenceEqual(new[] { "first", "second" }) && predicates == patches.Length, "filter order and predicate runs on nonloaders");
 
+        int[] parent = [7, 4], child = [25];
+        int[] appended = CpEvaluationOps.AppendPatchIndex(parent, child);
+        Check(appended.SequenceEqual(parent.Concat(child)) && !ReferenceEquals(appended, parent), "fresh index path");
+        appended[0] = 99;
+        Check(parent[0] == 7 && CpEvaluationOps.AppendPatchIndex(parent, new[] { 1, 2 }).SequenceEqual(new[] { 7, 4, 1, 2 }), "index isolation and fallback");
+        var indexMethod = typeof(EvaluationTests).GetMethod(nameof(IndexFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var indexIl = FixtureInstructions.Read(indexMethod);
+        Check(CpEvaluationTransforms.PatchIndex(indexIl) && !CpEvaluationTransforms.PatchIndex(indexIl), "qualified index allocation IL");
         // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
         // This qualifies IL matching without relying on desktop detours or game DLLs.
         var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
@@ -105,6 +113,8 @@ internal static class EvaluationTests
         Check(pendingRun(snapshot, snapshot[0]) && !pendingRun(snapshot, new object()), "executed substituted pending call");
         Console.WriteLine("CP03–CP04 expression and patch evaluation contracts passed.");
     }
+
+    private static int[] IndexFixture(int[] path, int index) => path.Concat(new[] { index }).ToArray();
 
     private delegate bool JoinDelegate(IEnumerable<string> source, out string text);
 

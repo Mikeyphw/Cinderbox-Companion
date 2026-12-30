@@ -23,7 +23,7 @@ internal sealed class CpIncludeRuntime
     private bool lexicalInstalled, validationInstalled, structureInstalled;
     private CpIncludeStructure? structure;
     private MethodInfo? parseBits;
-    private string structureReason = "disabled";
+    private string structureReason = "disabled", constructionReason = "disabled";
     private string lexicalReason = "not installed", validationReason = "not installed";
     private long scopes, refusedScopes, failures;
 
@@ -40,7 +40,7 @@ internal sealed class CpIncludeRuntime
         if (properties.Length != 5 || properties.Any(p => p.GetMethod == null || p.GetIndexParameters().Length != 0))
             throw new InvalidOperationException("ContentConfig property shape changed");
     }
-    internal static CpIncludeRuntime? Install(IModHelper helper, IMonitor monitor, bool enabled, bool structural, out string reason)
+    internal static CpIncludeRuntime? Install(IModHelper helper, IMonitor monitor, bool enabled, bool structural, bool optimizeConstruction, out string reason)
     {
         reason = "disabled";
         if (!enabled) return null;
@@ -83,6 +83,11 @@ internal sealed class CpIncludeRuntime
             active = adapter;
             adapter.InstallTargets();
             if (structural) adapter.InstallStructure(lexer, Need);
+            if (optimizeConstruction && adapter.lexicalInstalled)
+            {
+                try { adapter.harmony.Patch(load, transpiler: Hook(nameof(ConstructionTranspiler))); }
+                catch (Exception ex) { adapter.constructionReason = "refused: " + ex.GetType().Name; }
+            }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
         }
@@ -93,6 +98,22 @@ internal sealed class CpIncludeRuntime
             monitor.Log(reason, LogLevel.Warn);
             return null;
         }
+    }
+
+    private static IEnumerable<CodeInstruction> ConstructionTranspiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r == null) return original;
+        try
+        {
+            var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+            if (Foreign(r.load) || !CpEvaluationTransforms.PatchIndex(candidate))
+            { r.constructionReason = "IL or ownership mismatch"; return original; }
+            r.constructionReason = "installed: fresh index paths";
+            return candidate;
+        }
+        catch { r.constructionReason = "refused"; return original; }
     }
 
     private static bool Foreign(MethodBase method) => CpHookOwnership.HasForeign(method, Owner);
@@ -236,7 +257,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason,
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null

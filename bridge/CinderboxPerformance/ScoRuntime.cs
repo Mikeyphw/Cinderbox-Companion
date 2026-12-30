@@ -41,6 +41,8 @@ internal sealed class ScoRuntime
     private string sourceAdapter = "unavailable";
     private readonly ScoPlanCache cache;
     private readonly ScoCompiledReplay? compiled;
+    private ScoDependencyRuntime? dependencies;
+    private string dependencyReason = "disabled";
     private readonly string identity;
     private readonly ConditionalWeakTable<IContentPack, VirtualPack> wrappers = new();
     private readonly object gate = new();
@@ -53,6 +55,8 @@ internal sealed class ScoRuntime
     private readonly AutoResetEvent wake = new(false);
     private Thread? worker;
     private volatile bool analyze, stopping;
+    private int activeNativeReads;
+    private long lastLatest, loadPauses;
     private object latestReport = new { schema = 4, pending = true };
     private object? lastCompiledReport;
     private long analyzed, reportWrites, reportFailures, workerTicks, lastNativeRead, superseded;
@@ -251,8 +255,15 @@ internal sealed class ScoRuntime
         frame = current;
         long nativeStart = Stopwatch.GetTimestamp();
         T result;
+        Interlocked.Increment(ref activeNativeReads);
+        Interlocked.Exchange(ref lastNativeRead, nativeStart);
         try { result = original(); }
-        finally { frame = previous; }
+        finally
+        {
+            frame = previous;
+            Interlocked.Exchange(ref lastNativeRead, Stopwatch.GetTimestamp());
+            Interlocked.Decrement(ref activeNativeReads);
+        }
         // Capture immutable source only; never parse, hash, serialize, inspect a
         // native model or touch the filesystem on the CP read path.
         if (result is null) return result;
@@ -302,8 +313,15 @@ internal sealed class ScoRuntime
         worker.Start();
     }
 
+    internal void PauseAnalysis()
+    {
+        analyze = false;
+        Interlocked.Increment(ref loadPauses);
+    }
+
     internal void BeginAnalysis()
     {
+        Interlocked.Exchange(ref lastNativeRead, Stopwatch.GetTimestamp());
         analyze = true;
         if (!stopping) wake.Set();
     }
@@ -319,13 +337,13 @@ internal sealed class ScoRuntime
                 if (stopping) break;
                 if (reports.TryRemove(phase, out var requestedAt)) { WriteSnapshot(phase, requestedAt); dirty = true; }
             }
-            if (analyze && work.TryTake(out var job) && job != null)
+            if (ScoAnalysisQueue.CanAnalyze(analyze, Volatile.Read(ref activeNativeReads), Stopwatch.GetTimestamp() - Interlocked.Read(ref lastNativeRead)) && work.TryTake(out var job) && job != null)
             {
                 long start = Stopwatch.GetTimestamp();
                 try
                 {
                     var plan = cache.Get(job.Identity, job.Source, job.Root);
-                    if (!work.Complete(job))
+                    if (!work.Complete(job, plan != null))
                     { ForgetGraph(job.Key); superseded++; }
                     else if (plan != null)
                     {
@@ -357,7 +375,9 @@ internal sealed class ScoRuntime
                     Stopwatch.GetTimestamp() - Interlocked.Read(ref lastNativeRead)));
                 continue;
             }
-            if (dirty) { WriteSnapshot("latest", DateTimeOffset.UtcNow); dirty = false; }
+            long now = Stopwatch.GetTimestamp();
+            if (ScoAnalysisQueue.LatestDue(now, lastLatest, dirty))
+            { WriteSnapshot("latest", DateTimeOffset.UtcNow); lastLatest = now; dirty = false; }
             wake.WaitOne(250);
         }
     }
@@ -392,6 +412,12 @@ internal sealed class ScoRuntime
             original.GetPatchHelper(data, relativePath);
     }
 
+    internal void InstallDependencies(IModHelper helper)
+    {
+        if (enabled && compiled != null)
+            dependencies = ScoDependencyRuntime.Install(helper, out dependencyReason);
+    }
+
     internal bool IsActive => enabled;
     internal static bool NativeTraceRequested => active?.enabled == true;
     internal object Report() => Volatile.Read(ref latestReport);
@@ -409,7 +435,7 @@ internal sealed class ScoRuntime
         schema = 4, phase, requestedAt, publishedAt = DateTimeOffset.UtcNow, enabled, sourceAdapter, runtimeIdentity = identity, mode = compiled == null ? "analysis-only" : "qualified-compaction",
         compiled = lastCompiledReport, reads = Interlocked.Read(ref reads), sourceObservations = Interlocked.Read(ref sourceObservations),
         sourceUnavailable = Interlocked.Read(ref sourceUnavailable), bypasses = Interlocked.Read(ref bypasses), failures = Interlocked.Read(ref failures),
-        analyzed, superseded, scheduling = work.Report(), workerMs = workerTicks * 1000d / Stopwatch.Frequency, reportWrites, reportFailures,
+        analyzed, superseded, loadPauses = Interlocked.Read(ref loadPauses), analysisAllowed = analyze, scheduling = work.Report(), workerMs = workerTicks * 1000d / Stopwatch.Frequency, reportWrites, reportFailures,
         budgetDeferrals = Interlocked.Read(ref budgetDeferrals), graphBytes, documents = documents.Count, patches = documents.Values.Sum(p => p.Patches),
         includes = documents.Values.Sum(p => p.Includes), dynamicIncludes = documents.Values.Sum(p => p.DynamicIncludes),
         conditions = documents.Values.Sum(p => p.Conditions), scopes = documents.Values.Sum(p => p.LocalScopes),
@@ -434,7 +460,7 @@ internal sealed class ScoRuntime
         externalTokenReferences = documents.Values.Sum(p => p.Tokens.External),
         randomTokenReferences = documents.Values.Sum(p => p.Tokens.Random),
         orderedDynamicEdges = documents.Values.Sum(p => p.Tokens.OrderedDefinitionEdges),
-        semanticTransformsApplied = 0, cache = cache.Report()
+        semanticTransformsApplied = 0, runtimeDependencies = dependencies?.Report(), dependencyReason, cache = cache.Report()
         };
     }
 
@@ -465,6 +491,7 @@ internal sealed class ScoRuntime
     internal void Stop()
     {
         enabled = false;
+        dependencies?.Stop();
         stopping = true;
         work.Close();
         wake.Set();

@@ -20,6 +20,18 @@ internal static class CpEvaluationTransforms
     private static void Nop(CodeInstruction code) { code.opcode = OpCodes.Nop; code.operand = null; }
     private static void Call(CodeInstruction code, MethodInfo method) { code.opcode = OpCodes.Call; code.operand = method; }
 
+    internal static bool PatchIndex(List<CodeInstruction> list)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            IsGenericCall(list[i], "Concat", 2, typeof(int)) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, typeof(int)) && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        int at = matches[0];
+        Call(list[at], Op(nameof(CpEvaluationOps.AppendPatchIndex)));
+        Nop(list[at + 1]);
+        return true;
+    }
+
     internal static bool Condition(List<CodeInstruction> list, Type condition)
     {
         var getter = condition.GetProperty("CurrentValues", BindingFlags.Public | BindingFlags.Instance)?.GetMethod;

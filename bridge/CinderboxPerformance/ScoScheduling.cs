@@ -17,7 +17,9 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         int priority = b.Priority.CompareTo(a.Priority);
         return priority != 0 ? priority : a.Sequence.CompareTo(b.Sequence);
     }));
-    private long bytes, sequence, accepted, replaced, dropped, highWater, taken;
+    private long bytes, sequence, accepted, replaced, dropped, highWater, taken, completedHits;
+    // Bounded exact-source history; not a hash-only shortcut. Never retains native models.
+    private readonly ScoRecent<Job> completed = new(2048, 32L * 1024 * 1024);
     private bool closed;
     private Job? inFlight;
     private bool inFlightSuperseded;
@@ -31,6 +33,12 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         {
             if (closed) return false;
             var job = new Job(key, identity, source, root, priority, ++sequence);
+            if (completed.TryGet(key, out var done))
+            {
+                if (done!.Identity == identity && done.Root == root && done.Source == source && !pending.ContainsKey(key) && inFlight?.Key != key)
+                { completedHits++; return true; }
+                completed.Remove(key);
+            }
             if (inFlight is { } current && current.Key == key && current.Source == source && current.Identity == identity &&
                 current.Root == root && !pending.ContainsKey(key)) { replaced++; return true; }
             if (inFlight?.Key == key) inFlightSuperseded = true;
@@ -78,13 +86,17 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         }
     }
 
-    internal bool Complete(Job job)
+    internal bool Complete(Job job, bool remember = false)
     {
         lock (gate)
         {
             bool current = ReferenceEquals(inFlight, job) && !inFlightSuperseded;
             if (ReferenceEquals(inFlight, job)) { inFlight = null; inFlightSuperseded = false; }
-            return current && !closed && !pending.ContainsKey(job.Key);
+            bool valid = current && !closed && !pending.ContainsKey(job.Key);
+            // Small roots still get their second observation for persistent admission.
+            if (valid && remember && (!job.Root || job.Source.Length >= 16384))
+                completed.Put(job.Key, job, job.Bytes);
+            return valid;
         }
     }
 
@@ -96,12 +108,19 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         return Math.Clamp(busy ? cost * 2 + 2 : cost / 4 + 1, 1, 100);
     }
 
+    // No compiler job while save loading or a native read is active. Quiet period
+    // starts again after each native read; use monotonic time exclusively.
+    internal static bool CanAnalyze(bool gameplay, int nativeReads, long sinceNativeTicks) =>
+        gameplay && nativeReads == 0 && sinceNativeTicks >= 2 * Stopwatch.Frequency;
+    internal static bool LatestDue(long now, long last, bool dirty) =>
+        dirty && (last == 0 || now - last >= 10 * Stopwatch.Frequency);
+
     internal void Close()
     {
         lock (gate) { closed = true; pending.Clear(); order.Clear(); inFlight = null; bytes = 0; }
     }
     internal object Report()
     {
-        lock (gate) return new { pending = pending.Count, bytes, accepted, replaced, dropped, taken, highWater, capacity, byteLimit };
+        lock (gate) return new { pending = pending.Count, bytes, accepted, replaced, dropped, taken, highWater, capacity, byteLimit, completedHits, completed = completed.Report() };
     }
 }

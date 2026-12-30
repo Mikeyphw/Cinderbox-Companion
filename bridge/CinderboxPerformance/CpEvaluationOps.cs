@@ -7,7 +7,7 @@ namespace CinderboxPerformance;
 // condition state, short circuit and equality behavior with the original CP code.
 internal static class CpEvaluationOps
 {
-    private static long conditions, joins, pendingIndexed, fusedQueries;
+    private static long conditions, joins, pendingIndexed, fusedQueries, patchIndexCopies;
     private static class ConditionGetter<T, TSet> where TSet : IReadOnlySet<string>
     {
         internal static readonly Func<T, TSet> Get = typeof(T).GetProperty("CurrentValues",
@@ -68,9 +68,22 @@ internal static class CpEvaluationOps
             if (predicate(patch) && patch is TLoad loader) yield return loader;
     }
 
+    // CP LoadPatches constructs a fresh index path per patch. Preserve ordering
+    // and array ownership while avoiding the Concat iterator and its bookkeeping.
+    internal static int[] AppendPatchIndex(IEnumerable<int> source, IEnumerable<int> suffix)
+    {
+        if (source is not int[] parent || suffix is not int[] { Length: 1 } child)
+            return source.Concat(suffix).ToArray();
+        var result = new int[checked(parent.Length + 1)];
+        Array.Copy(parent, result, parent.Length);
+        result[parent.Length] = child[0];
+        Interlocked.Increment(ref patchIndexCopies);
+        return result;
+    }
+
     internal static object Report() => new
     {
         conditionScans = Interlocked.Read(ref conditions), tokenJoins = Interlocked.Read(ref joins),
-        indexedPendingLookups = Interlocked.Read(ref pendingIndexed), fusedLoaderQueries = Interlocked.Read(ref fusedQueries)
+        indexedPendingLookups = Interlocked.Read(ref pendingIndexed), fusedLoaderQueries = Interlocked.Read(ref fusedQueries), patchIndexCopies = Interlocked.Read(ref patchIndexCopies)
     };
 }

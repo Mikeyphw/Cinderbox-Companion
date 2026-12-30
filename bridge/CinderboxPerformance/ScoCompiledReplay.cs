@@ -18,6 +18,8 @@ internal sealed class ScoCompiledReplay(string directory)
     private readonly ScoRecent<string> uneconomic = new(4096, 4096);
     private readonly ScoRecent<string> templateAttempts = new(4096, 4096);
     private readonly ScoRecent<string> refused = new(8192, 8192);
+    private readonly ScoRecent<string> absent = new(4096, 4096);
+    private long absentHits;
     private long hits, misses, stores, parityRefusals, failures, deferred, qualificationTicks, replayTicks, charsSaved;
     internal const int MinChars = 2048;
     internal const int FirstUseChars = 128 * 1024;
@@ -78,16 +80,26 @@ internal sealed class ScoCompiledReplay(string directory)
             bool warm = hot.TryGet(key, out string? json);
             if (!warm)
             {
-                if (!disk.TryRead(key, out var artifact)) { misses++; return false; }
+                if (absent.TryGet(key, out _)) { absentHits++; misses++; return false; }
+                if (!disk.TryRead(key, out var artifact)) { absent.Put(key, key, 1); misses++; return false; }
                 if (artifact?["template"] is JObject tree)
                 {
-                    var stored = CpReplayTape.Create(tree, 1024 * 1024);
-                    if (stored == null) { Reject(key); return false; }
-                    using var storedReader = stored.OpenReader();
-                    value = Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(storedReader, type);
-                    if (value == null) { Reject(key); return false; }
-                    templates.Put(key, stored, stored.EstimatedBytes);
-                    templateDiskHits++; templateHits++; hits++; return true;
+                    try
+                    {
+                        var stored = CpReplayTape.Create(tree, 1024 * 1024);
+                        if (stored != null)
+                        {
+                            using var storedReader = stored.OpenReader();
+                            value = Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(storedReader, type);
+                            if (value != null)
+                            {
+                                templates.Put(key, stored, stored.EstimatedBytes);
+                                templateDiskHits++; templateHits++; hits++; return true;
+                            }
+                        }
+                    }
+                    catch { templateRefused++; }
+                    value = null;
                 }
                 if (artifact?["json"]?.Type != JTokenType.String) { misses++; return false; }
                 json = (string)artifact["json"]!;
@@ -95,7 +107,8 @@ internal sealed class ScoCompiledReplay(string directory)
             }
             value = Deserialize(json!, type, settings);
             if (value == null) { Reject(key); return false; }
-            if (warm) TryPromoteTemplate(key, json!, type, settings, value, 0, out _);
+            if (warm && TryPromoteTemplate(key, json!, type, settings, value, 0, out var promoted))
+                PublishTemplate(key, promoted!, json);
             hits++;
             return true;
         }
@@ -124,11 +137,7 @@ internal sealed class ScoCompiledReplay(string directory)
                 // parsed template when CP has no matching qualified disk tree.
                 if (TryPromoteTemplate(key, source, type, settings, baseline, referenceTicks, out var parsed))
                 {
-                    if (referenceTicks == 0 && parsed != null)
-                    {
-                        if (disk.TryWrite(key, new JObject { ["template"] = parsed })) { stores++; templateDiskStores++; }
-                        else failures++;
-                    }
+                    if (parsed != null) PublishTemplate(key, parsed);
                 }
                 // Budget/size/cost refusals are not persistent semantic negatives.
                 else if (templateAttempts.TryGet(key, out _) && !uneconomic.TryGet(key, out _)) Reject(key);
@@ -143,15 +152,17 @@ internal sealed class ScoCompiledReplay(string directory)
             {
                 // Try the actual parsed representation before marking the compact
                 // route uneconomic relative to the measured CP disk+model cost.
-                if (!TryPromoteTemplate(key, compact, type, settings, baseline, referenceTicks, out _))
-                { economicRefusals++; uneconomic.Put(key, key, 1); }
+                if (TryPromoteTemplate(key, compact, type, settings, baseline, referenceTicks, out var economicTree))
+                    PublishTemplate(key, economicTree!);
+                else { economicRefusals++; uneconomic.Put(key, key, 1); }
                 return;
             }
             hot.Put(key, compact, compact.Length * 2L);
             charsSaved += source.Length - compact.Length;
-            if (disk.TryWrite(key, new JObject { ["json"] = compact })) stores++;
+            if (TryPromoteTemplate(key, compact, type, settings, baseline, referenceTicks, out var qualifiedTree))
+                PublishTemplate(key, qualifiedTree!, compact);
+            else if (disk.TryWrite(key, new JObject { ["json"] = compact })) { absent.Remove(key); stores++; }
             else failures++;
-            TryPromoteTemplate(key, compact, type, settings, baseline, referenceTicks, out _);
         }
         catch { failures++; Reject(key); }
         finally
@@ -192,6 +203,20 @@ internal sealed class ScoCompiledReplay(string directory)
         finally { long elapsed = Stopwatch.GetTimestamp() - start; templateQualificationTicks += elapsed; budget.Charge(elapsed); }
     }
 
+    private void PublishTemplate(string key, JObject parsed, string? compact = null)
+    {
+        // Same v4 key and envelope. An existing compact entry stays readable by
+        // older builds; failure to publish leaves any prior artifact in place.
+        var artifact = new JObject { ["template"] = parsed };
+        if (compact != null) artifact["json"] = compact;
+        if (disk.TryWrite(key, artifact)) { absent.Remove(key); stores++; templateDiskStores++; }
+        else
+        {
+            failures++;
+            if (compact != null && disk.TryWrite(key, new JObject { ["json"] = compact })) { absent.Remove(key); stores++; }
+        }
+    }
+
     private void Reject(string key, string? reason = null)
     {
         hot.Remove(key);
@@ -199,7 +224,7 @@ internal sealed class ScoCompiledReplay(string directory)
         refused.Put(key, key, 1);
         if (reason != null) disk.RememberRejection(key, reason);
     }
-    internal object Report() => new { hits, misses, stores, templateHits, templateStores, templateDiskHits, templateDiskStores, economicRefusals, templateRefused, templateQualificationMs = templateQualificationTicks * 1000d / Stopwatch.Frequency, templates = templates.Report(), parityRefusals, deferred, failures, charsSaved,
+    internal object Report() => new { hits, misses, absentHits, stores, templateHits, templateStores, templateDiskHits, templateDiskStores, economicRefusals, templateRefused, templateQualificationMs = templateQualificationTicks * 1000d / Stopwatch.Frequency, templates = templates.Report(), parityRefusals, deferred, failures, charsSaved,
         qualificationMs = qualificationTicks * 1000d / Stopwatch.Frequency,
         replayMs = replayTicks * 1000d / Stopwatch.Frequency, hot = hot.Report(), disk = disk.Report() };
 }

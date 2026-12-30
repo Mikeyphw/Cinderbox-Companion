@@ -190,8 +190,8 @@ internal sealed class ScoPlanCache(string path)
         {
             if (text.Length > ScoCompiler.MaxChars) { refused++; return null; }
             string key = CpTokenCache.Key(ScoCompiler.Revision + "|" + identity + "|" + root, text);
-            if (rejected.TryGet(key, out _) || store.TryReadRejection(key, out _)) { refused++; return null; }
             if (hot.TryGet(key, out var cached)) { hits++; return cached; }
+            if (rejected.TryGet(key, out _) || store.TryReadRejection(key, out _)) { refused++; return null; }
             if (store.TryRead(key, out var data))
             {
                 try
@@ -451,6 +451,7 @@ internal sealed class ScoRecent<T>(int maxEntries, long maxBytes) where T : clas
         if (!map.Remove(key, out var entry)) return;
         bytes -= entry.Bytes; order.Remove(entry.Node);
     }
+    internal void Clear() { map.Clear(); order.Clear(); bytes = 0; }
     internal void Put(string key, T value, long size)
     {
         Remove(key);

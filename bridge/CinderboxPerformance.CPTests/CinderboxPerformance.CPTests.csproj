@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/ScoDependencyCache.cs" Link="ScoDependencyCache.cs" />
     <Compile Include="../CinderboxPerformance/ScoCompiledReplay.cs" Link="ScoCompiledReplay.cs" />
     <Compile Include="../CinderboxPerformance/ScoScopeGraph.cs" Link="ScoScopeGraph.cs" />
     <Compile Include="../CinderboxPerformance/ScoAdmissionBudget.cs" Link="ScoAdmissionBudget.cs" />
