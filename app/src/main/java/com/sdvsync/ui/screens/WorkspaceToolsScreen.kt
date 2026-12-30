@@ -64,6 +64,10 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
 @Composable
 private fun LocalProfilePage(model: ModManagerViewModel, content: @Composable () -> Unit) {
     var advanced by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(model) {
+        model.setLocalInventoryVisible(true)
+        onPauseOrDispose { model.setLocalInventoryVisible(false) }
+    }
     Column(Modifier.fillMaxSize().background(Dark.Background)) {
         LocalProfileControls(model, onAdvanced = { advanced = true })
         Box(Modifier.weight(1f).fillMaxWidth()) { content() }

@@ -12,10 +12,11 @@ class DirectActionPolicy(unittest.TestCase):
         self.assertNotIn("LoadoutReviewDialog", controls)
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         command = vm.split("fun selectWorkspaceProfile(", 1)[1].split("suspend fun previewWorkspaceMembership", 1)[0]
-        self.assertIn("viewModelScope.launch", command)
-        self.assertLess(command.index("previewWorkspaceProfile(profile)"), command.index("applyWorkspaceProfile(review, stopped = true)"))
+        self.assertIn("stageWorkspaceGesture(profile.id, emptyMap(), onComplete)", command)
+        worker = vm.split("private fun startDeploymentWorker", 1)[1].split("suspend fun applyWorkspaceProfile", 1)[0]
+        self.assertLess(worker.index("previewWorkspaceDeployment"), worker.index("applyWorkspaceProfile(review, stopped = true)"))
         self.assertIn("dataStore.beginWorkspaceProfileTransition", vm)
-        self.assertIn("dataStore.reconcileWorkspaceProfileTransition(actual)", vm)
+        self.assertIn("dataStore.reconcileWorkspaceProfileTransition(actual, review.deployment?.scope)", vm)
 
     def test_archive_command_bound_to_exact_receipt_and_validated(self):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")

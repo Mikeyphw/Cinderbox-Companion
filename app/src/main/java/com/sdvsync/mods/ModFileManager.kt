@@ -214,6 +214,16 @@ class ModFileManager(
     }
 
     fun verifiedInventoryScope(): String? = displayBinding?.key
+
+    @Synchronized internal fun workspaceDeploymentScope(): String? =
+        runCatching { bindingFor(archiveBackend())?.key }.getOrNull()
+
+    @Synchronized internal fun observeWorkspaceDeploymentInventory(scope: String): List<InstalledMod> {
+        check(bindingFor(archiveBackend())?.key == scope) { "Original Mods scope unavailable" }
+        val current = observeProfileInventory()
+        check(bindingFor(archiveBackend())?.key == scope) { "Mods scope changed during recovery" }
+        return current
+    }
     fun hasInventoryInvalidation(): Boolean = dirtyInventoryPaths.isNotEmpty()
 
     fun needsInventoryReconciliation(): Boolean = inventoryDirty.get() || displaySnapshot == null ||
@@ -670,6 +680,25 @@ class ModFileManager(
         val physical = physicalProfileReview(plan, provider, false, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness),
             displayRevision = snapshot?.revision) to current
+    }
+
+    /** Durable profile deployment is pinned to the verified scope and cached generation. */
+    @Synchronized internal fun previewWorkspaceDeployment(source: ModProfile, desired: Set<String>,
+        scope: String): Pair<LoadoutPlan, List<InstalledMod>> {
+        recoverBeforeOrganization()
+        val backend = archiveBackend()
+        val snapshot = requireNotNull(cachedDisplayInventory()) { "Refresh local inventory before deployment" }
+        check(displayBinding?.key == scope && bindingFor(backend) == displayBinding) {
+            "Mods storage changed; restore the original scope before retrying"
+        }
+        val current = snapshot.mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
+        val result = WorkspaceDeploymentPolicy.difference(current, desired)
+        val plan = RequiredDependencyGraph.plan(source, current, result.changes).copy(
+            membershipErrors = result.errors, issues = result.warnings, membershipGuardIds = result.unchangedPrerequisites)
+        verifyMembershipGuards(plan, current, backend.id)
+        val physical = physicalProfileReview(plan, backend.id, false, current)
+        return plan.copy(provider = backend.id, filesystemWitness = physical?.let(::physicalWitness),
+            displayRevision = snapshot.revision) to current
     }
 
     private fun commitLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,

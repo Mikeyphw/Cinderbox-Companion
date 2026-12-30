@@ -46,6 +46,13 @@ fun InstalledModDetailScreen(
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
     val uriHandler = LocalUriHandler.current
     LaunchedEffect(state.removed) { if (state.removed) onBack() }
+    androidx.lifecycle.compose.LifecycleResumeEffect(profileModel) {
+        profileModel.setLocalInventoryVisible(true)
+        onPauseOrDispose { profileModel.setLocalInventoryVisible(false) }
+    }
+    LaunchedEffect(profileState.activeProfileId, profileState.deployment?.token, profileState.membershipApplying) {
+        if (!profileState.membershipApplying && profileState.deployment == null) viewModel.refreshAfterMembership()
+    }
     val mod = state.mod
 
     Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)
@@ -73,9 +80,9 @@ fun InstalledModDetailScreen(
             return@Column
         }
         val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
-            !profileState.profileRecoveryPending && !profileState.profileTransitionActive && !state.removalBusy && !state.showRemoveDialog
+            !profileState.profileRecoveryPending && !profileState.profileTransitionActive && profileState.deployment == null && !state.removalBusy && !state.showRemoveDialog
         val canToggle = !state.isLoading && state.loadError == null && !profileState.profileRecoveryPending &&
-            !state.removalBusy && !state.showRemoveDialog && (canAct || profileState.membershipApplying)
+            !state.removalBusy && !state.showRemoveDialog && (canAct || profileState.deployment != null || profileState.membershipApplying)
         val membershipId = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
         val nexusId = ProfileWorkspacePolicy.nexusId(mod)
             ?: state.metadata?.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
@@ -88,7 +95,7 @@ fun InstalledModDetailScreen(
                     Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
                     Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
                         color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
-                    Text(profileState.activeProfileName ?: "Default", color = Dark.Muted,
+                    Text(profileState.selectedProfileName, color = Dark.Muted,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canToggle,
@@ -97,8 +104,8 @@ fun InstalledModDetailScreen(
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
             }
-            if (profileState.membershipApplying && membershipId in profileState.pendingMembership)
-                Text("Applying…", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            if (membershipId in profileState.pendingMembership)
+                Text(if (profileState.membershipApplying) "Applying…" else "Pending deployment", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
             profileState.membershipErrors[membershipId]?.let { (requested, message) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(message, color = Dark.Danger, modifier = Modifier.weight(1f))

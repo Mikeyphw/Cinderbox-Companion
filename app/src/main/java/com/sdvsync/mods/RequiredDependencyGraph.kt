@@ -46,6 +46,10 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
         return visited
     }
 
+    fun prerequisiteClosure(ids: Set<String>): Set<String> = ids.flatMap { closure(it) { id -> forward[id].orEmpty().keys } }.toSet()
+
+    fun dependentClosure(ids: Set<String>): Set<String> = ids.flatMap { closure(it) { id -> reverse[id].orEmpty() } }.toSet()
+
     private fun problem(id: String): String? {
         if (!AdvancedLoadoutPolicy.validId(id)) return "Invalid required mod ID: $id"
         val copies = groups[id].orEmpty()

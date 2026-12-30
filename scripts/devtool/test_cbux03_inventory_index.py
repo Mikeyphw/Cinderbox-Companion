@@ -78,7 +78,7 @@ class InventoryIndexContract(unittest.TestCase):
     def test_external_profile_reconcile_is_compare_and_set(self):
         store = read("mods/ModDataStore.kt")
         body = store.split("fun reconcileExternalInventory",1)[1].split("suspend fun saveProfile",1)[0]
-        self.assertIn("expected.pending || !expected.seeded",body)
+        self.assertIn("expected.pending || expected.deployment != null || !expected.seeded",body)
         self.assertIn("current.pending",body)
         self.assertIn("current.activeId != expected.activeId",body)
         self.assertIn("!= prior",body)

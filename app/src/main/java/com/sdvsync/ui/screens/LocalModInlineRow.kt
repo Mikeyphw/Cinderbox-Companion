@@ -114,8 +114,8 @@ internal fun LocalModInlineRow(
                     })
             }
         }
-        if (state.membershipApplying && id in state.pendingMembership)
-            Text("Applying…", color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
+        if (id in state.pendingMembership)
+            Text(if (state.membershipApplying) "Applying…" else "Pending deployment", color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(start = 8.dp))
         state.membershipErrors[id]?.let { (requested, message) ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
