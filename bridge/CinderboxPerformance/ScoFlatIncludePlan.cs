@@ -229,14 +229,14 @@ internal sealed class ScoFlatIncludePlan
     }
     private static JObject EncodeTree(Tree tree) => new()
     {
-        ["schema"] = 1, ["root"] = tree.Root,
+        ["schema"] = new JValue(1L), ["root"] = tree.Root,
         ["plans"] = new JArray(tree.Ordered.Select(x => new JObject { ["key"] = x.Key, ["plan"] = Encode(x.Value) }))
     };
     internal static JObject Encode(Plan plan) => new()
     {
-        ["schema"] = 1,
+        ["schema"] = new JValue(1L),
         ["inputs"] = new JArray(plan.Inputs.Select(x => new JArray(x.Action, x.Target, x.File, x.Name))),
-        ["rows"] = new JArray(plan.Rows.Select(x => new JArray(x.Source, x.Copy, x.Target, x.File, x.SplitName, x.FinalName)))
+        ["rows"] = new JArray(plan.Rows.Select(x => new JArray(new JValue((long)x.Source), x.Copy, x.Target, x.File, x.SplitName, x.FinalName)))
     };
     internal static Plan? Decode(JToken? body, Input[] input)
     {

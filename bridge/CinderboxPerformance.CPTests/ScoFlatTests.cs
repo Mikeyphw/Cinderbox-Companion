@@ -95,9 +95,10 @@ internal static class ScoFlatTests
             var report = JObject.FromObject(cache.Report());
             return (int?)report["pending"] == 0;
         }, 5000), "bounded background flat tape publication");
+        Check((long?)JObject.FromObject(cache.Report())["diskFailures"] == 0, "flat tape serialization: " + JObject.FromObject(cache.Report()));
         reopened.OpenTree(new(), rootKey);
         Check(reopened.TryGet(childKey, childFields, out var warmed) && warmed!.Rows.SequenceEqual(childPlan.Rows) &&
-            (long?)JObject.FromObject(reopened.Report())["treeHits"] == 1, "persisted recursive bundle warms descendant");
+            (long?)JObject.FromObject(reopened.Report())["treeHits"] == 1, "persisted recursive bundle warms descendant: " + JObject.FromObject(reopened.Report()));
         reopened.Stop();
         cache.Stop();
         Console.WriteLine("SCO recursive flat preparation, native clone identity and persistent tape fixtures passed.");
