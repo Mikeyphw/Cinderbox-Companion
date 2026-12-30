@@ -123,7 +123,7 @@ internal enum class DisconnectDisposition {
     RETRY_PENDING
 }
 
-class SteamClientManager(context: Context, sessionStore: SteamSessionStore) {
+class SteamClientManager(context: Context, private val sessionStore: SteamSessionStore) {
 
     companion object {
         private const val TAG = "SteamClientManager"

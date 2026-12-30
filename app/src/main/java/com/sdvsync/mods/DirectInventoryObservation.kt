@@ -82,7 +82,7 @@ internal object DirectInventoryObservation {
                 read++
                 readBytes += before.size
                 val bytes = ByteArray(before.size.toInt())
-                Files.newInputStream(file,READ,NOFOLLOW_LINKS).use { stream ->
+                Files.newInputStream(file.toPath(),READ,NOFOLLOW_LINKS).use { stream ->
                     val input = DataInputStream(stream)
                     input.readFully(bytes)
                     check(input.read() == -1) { "Manifest changed during scan" }
