@@ -15,12 +15,7 @@ internal class SaveRestoreTransaction(private val privateRoot: File) {
     private fun exists(f: File) = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
 
     private fun securePath(file: File) {
-        require(file.isAbsolute) { "Save path must be absolute" }
-        var current: File? = file.absoluteFile
-        while (current != null) {
-            require(!Files.isSymbolicLink(current.toPath())) { "Save path contains a symlink" }
-            current = current.parentFile
-        }
+        com.sdvsync.local.PlatformStoragePaths.requireSafe(file)
     }
     private fun flatFiles(root: File, allowEmpty: Boolean = false): List<File> {
         securePath(root)
@@ -93,7 +88,9 @@ internal class SaveRestoreTransaction(private val privateRoot: File) {
         return true
     }
 
-    @Synchronized fun restore(backup: File, target: File): Boolean {
+    @Synchronized fun restore(backup: File, target: File,
+        expectedOriginal: Map<String, ByteArray>? = null, expectedPresent: Boolean? = null,
+        expectedIncoming: Map<String, ByteArray>? = null, beforePublish: () -> Unit = {}): Boolean {
         check(recover()) { "Unresolved save restore; manual inspection required" }
         val source = backup.absoluteFile
         val destination = target.absoluteFile
@@ -107,6 +104,14 @@ internal class SaveRestoreTransaction(private val privateRoot: File) {
         val stage = File(parent, ".m11-save-stage-$id")
         val hold = File(parent, ".m11-save-hold-$id")
         val hadTarget = exists(destination)
+        check(expectedPresent == null || hadTarget == expectedPresent) { "Save destination presence changed" }
+        if (expectedOriginal != null) {
+            val actual = if (hadTarget) flatFiles(destination, allowEmpty = true).associate { it.name to it.readBytes() } else emptyMap()
+            check(SaveWritePolicy.sameFiles(actual, expectedOriginal)) { "Save destination changed after backup" }
+        }
+        if (expectedIncoming != null) check(SaveWritePolicy.sameFiles(input.associate { it.name to it.readBytes() }, expectedIncoming)) {
+            "Staged source changed"
+        }
         val originalHash = if (hadTarget) fingerprint(destination, allowEmpty = true) else "absent"
         val originalBytes = if (hadTarget) flatFiles(destination, allowEmpty = true)
             .fold(0L) { total, f -> Math.addExact(total, f.length()) } else 0L
@@ -121,6 +126,14 @@ internal class SaveRestoreTransaction(private val privateRoot: File) {
             if (hadTarget) for (f in flatFiles(destination, allowEmpty = true)) f.copyTo(File(stage, f.name), overwrite = false)
             for (f in input) f.copyTo(File(stage, f.name), overwrite = true)
             val digest = fingerprint(stage)
+            if (expectedOriginal != null && expectedIncoming != null) check(SaveWritePolicy.sameFiles(
+                    flatFiles(stage).associate { it.name to it.readBytes() }, expectedOriginal + expectedIncoming)) {
+                "Staged save differs from exact plan"
+            }
+            check((if (exists(destination)) fingerprint(destination, allowEmpty = true) else "absent") == originalHash) {
+                "Save destination changed during staging"
+            }
+            beforePublish()
             check(privateRoot.isDirectory || privateRoot.mkdirs()) { "Cannot write recovery journal" }
             val props = Properties().apply {
                 setProperty("schema", "1"); setProperty("target", destination.path)
@@ -134,8 +147,12 @@ internal class SaveRestoreTransaction(private val privateRoot: File) {
                 check(temp.renameTo(journal)) { "Cannot commit save restore journal" }
             } finally { if (temp.exists()) temp.delete() }
             journaled = true
+            check((if (exists(destination)) fingerprint(destination, allowEmpty = true) else "absent") == originalHash) {
+                "Save destination changed before activation"
+            }
             if (hadTarget) check(destination.renameTo(hold)) { "Cannot stage previous save" }
             check(stage.renameTo(destination)) { "Cannot activate restored save" }
+            check(fingerprint(destination) == digest) { "Restored save failed verification" }
             check(journal.delete()) { "Cannot finalize save restore" }
             // Previous version is retained by SaveBackupManager before mutation.
             if (hold.exists()) hold.deleteRecursively()

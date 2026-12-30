@@ -10,11 +10,13 @@ class NativeLocalMods(unittest.TestCase):
 
     def test_local_selection_uses_shared_projection_and_review(self):
         s = self.read("ui/screens/MyModsScreen.kt")
-        for marker in ("val installedMods = state.displayedMods", "items(installedMods, key = { localModRowKey(it,",
-                       "viewModel::selectVisibleMods", "ProfileMembershipRequest(state.selectedModIds, true)",
-                       "ProfileMembershipRequest(state.selectedModIds, false)", "ReviewedBulkDialog(preview, viewModel",
-                       "ModOrganizationDialog(viewModel, organizationSelection)", "viewModel.toggleSelectedMod("):
+        for marker in ("val installedMods = state.folderProjection.visibleMods", "items(state.folderProjection.rows, key = { localFolderRowKey(it,",
+                       "LocalSelectionBar(state, viewModel", "viewModel.installPendingArchive()",
+                       "ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope, organizationWitness)", "viewModel.toggleSelectedMod("):
             self.assertIn(marker, s)
+        bar = self.read("ui/screens/LocalSelectionBar.kt")
+        for marker in ("model.selectVisibleMods()", "model.changeSelectedWorkspaceMembership(true", "model.changeSelectedWorkspaceMembership(false"):
+            self.assertIn(marker, bar)
         for forbidden in ("installFromZip(", "applyProfile(", "toggleMod(", "deleteRecursively(", "NexusModSource"):
             self.assertNotIn(forbidden, s)
 
@@ -45,15 +47,14 @@ class NativeLocalMods(unittest.TestCase):
         health = self.read("ui/screens/ModHealthDialog.kt")
         self.assertIn("if (!embedded && initialTab == 0) LaunchedEffect(Unit) { model.scanModHealth() }", health)
 
-    def test_snapshot_restore_requires_confirmation_and_no_unrelated_preview(self):
+    def test_snapshot_restore_direct_and_no_unrelated_preview(self):
         s = self.read("ui/screens/WorkspaceToolsScreen.kt")
-        dialog = self.read("ui/screens/ReviewedModSnapshotDialog.kt")
-        self.assertIn("enabled = stopped && approved != null && !state.isRestoringSnapshot", dialog)
-        self.assertIn("model.previewRetainedSnapshot(snapshot.id)", dialog)
-        self.assertIn("model.restoreRetainedSnapshot(review, stopped)", s)
+        self.assertIn("model.restoreRetainedSnapshot(snapshot.id)", s)
+        self.assertNotIn("ReviewedModSnapshotDialog(", s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
         body = vm.split("fun restoreRetainedSnapshot(", 1)[1].split("fun clearImportMessage", 1)[0]
         self.assertIn("observation != GameSessionObservation.RUNNING", body)
+        self.assertIn("prior ?: fileManager.previewSnapshotRestore(id)", body)
         self.assertIn("pendingPolicyReady = false", body)
         self.assertNotIn("refreshSafetyState()", body)
         self.assertIn("refreshRetainedSnapshots()", body)

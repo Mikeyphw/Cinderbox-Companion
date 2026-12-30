@@ -34,8 +34,8 @@ def check(root=ROOT, reader=None):
     assert 'PortableProfileCodec.import' in vm and 'PortableProfileCodec.export' in vm
     assert 'AdvancedLoadoutsDialog(viewModel' in local
     assert 'route = "save_loadout/{saveFolderName}"' in main and 'onOpenLoadout' in save
-    assert 'Review loadout switch' in panel and 'Review undo last switch' in panel
-    assert 'Game is fully closed' in panel and 'Create profile copy' in panel
+    assert 'Switch profile' in panel and 'Undo last switch' in panel
+    assert 'model.switchAdvancedLoadout(plan, true)' in panel and 'Create profile copy' in panel
     assert 'initialSave = name' in main
     for forbidden in ('NexusModSource', 'startDownload(', 'installFromZip(', 'launchGame(', 'syncSave('):
         assert forbidden not in panel and forbidden not in policy and forbidden not in vault

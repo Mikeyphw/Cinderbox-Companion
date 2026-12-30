@@ -24,9 +24,10 @@ internal object PrivilegedArchiveWorker {
         output.writeInt(ArchiveWire.MAGIC)
         when (op) {
             "identity" -> { ArchiveWire.requireEnd(input); ArchiveWire.writeRoot(output, identity) }
-            "inventory" -> {
+            "inventory", "display-inventory" -> {
                 ArchiveWire.requireEnd(input)
-                val rows = ModTreePaths.reviewManifests(root)
+                val categories = if (op == "display-inventory") linkedSetOf<String>() else null
+                val rows = ModTreePaths.reviewManifests(root, observedCategories = categories)
                 require(rows.size <= ArchiveWire.MAX_MANIFESTS)
                 var bytes = 0L
                 output.writeInt(rows.size)
@@ -38,6 +39,11 @@ internal object PrivilegedArchiveWorker {
                     require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
                     output.writeUTF(path); output.writeBoolean(row.validLayout); ArchiveWire.writeText(output, text)
                     output.writeByte(if (!row.validLayout) -1 else when (ModConfigBytes.present(row.file.parentFile!!)) { true -> 1; false -> 0; null -> -1 })
+                }
+                if (categories != null) {
+                    require(categories.size <= 250000)
+                    output.writeInt(categories.size)
+                    categories.forEach { output.writeUTF(it) }
                 }
             }
             "category" -> {

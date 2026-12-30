@@ -2,6 +2,7 @@ package com.sdvsync.steam
 
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.util.GzipUtil
+import com.sdvsync.sync.CloudFileStamp
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.handlers.steamcloud.*
 import java.security.MessageDigest
@@ -51,6 +52,22 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
     companion object {
         private const val TAG = "SteamCloud"
         const val STARDEW_APP_ID = 413150
+    }
+
+    internal fun accountIdentity(): Long = clientManager.requireCloudAccount()
+
+    /** Strict command observation; display-only listCloudSaves retains its legacy deduplication. */
+    internal suspend fun exactSaveFiles(folder: String, account: Long): List<CloudFile> {
+        check(accountIdentity() == account) { "Steam account changed" }
+        val files = listCloudFiles().filter { it.saveFolderName == folder }
+        check(accountIdentity() == account) { "Steam account changed" }
+        require(files.map { it.baseName }.distinct().size == files.size) {
+            "Multiple cloud paths contain the same save filename; resolve cloud copies first"
+        }
+        require(files.size <= 512 && files.all { it.size in 0..536870912 && it.sha.size == 20 }) {
+            "Cloud file metadata is incomplete or exceeds save limits"
+        }
+        return files.sortedBy { it.fullPath }
     }
 
     /**
@@ -115,7 +132,7 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
      * Download a single file from Steam Cloud.
      * Returns the raw file bytes.
      */
-    suspend fun downloadFile(filename: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun downloadFile(filename: String, expected: CloudFile? = null): ByteArray = withContext(Dispatchers.IO) {
         val cloud = clientManager.cloud
 
         val downloadInfo = cloud.clientFileDownload(
@@ -131,18 +148,25 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
             requestBuilder.addHeader(header.name, header.value)
         }
 
-        val response = httpClient.newCall(requestBuilder.build()).execute()
-        if (!response.isSuccessful) {
-            throw RuntimeException("Download failed: HTTP ${response.code}")
+        val rawBytes = httpClient.newCall(requestBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) throw RuntimeException("Download failed: HTTP ${response.code}")
+            val body = response.body ?: error("Empty response body")
+            if (expected == null) body.bytes() else {
+                check(expected.size.toLong() in 0..com.sdvsync.saves.SaveFileManager.MAX_SAVE_BYTES) { "Cloud file exceeds command limit" }
+                body.byteStream().use { GzipUtil.readBounded(it, expected.size.toLong()) }
+            }
         }
-
-        val rawBytes = response.body?.bytes() ?: throw RuntimeException("Empty response body")
+        if (expected != null) {
+            check(expected.fullPath == filename && rawBytes.size == expected.size &&
+                sha1(rawBytes).contentEquals(expected.sha)) { "Cloud file changed while downloading" }
+        }
 
         AppLogger.d(TAG, "Steam Cloud file download completed: ${rawBytes.size} bytes")
 
         // Stardew Valley 1.6+ saves are gzip-compressed XML.
         // Steam Cloud stores them as-is, so decompress for all callers.
-        val result = GzipUtil.decompressIfGzip(rawBytes)
+        val result = if (expected == null) GzipUtil.decompressIfGzip(rawBytes)
+            else GzipUtil.decodeVerified(rawBytes, com.sdvsync.saves.SaveFileManager.MAX_SAVE_BYTES)
         AppLogger.d(TAG, "Steam Cloud payload decoded: ${result.size} bytes")
         result
     }
@@ -177,10 +201,18 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
     suspend fun uploadSave(
         saveFolderName: String,
         files: Map<String, ByteArray>,
+        expectedTarget: List<CloudFileStamp>? = null,
+        expectedAccount: Long? = null,
         onProgress: ((uploaded: Int, total: Int) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         val cloud = clientManager.cloud
-        val uploads = planCloudUploads(saveFolderName, files, listCloudFiles())
+        if (expectedAccount != null) check(accountIdentity() == expectedAccount) { "Steam account changed" }
+        val current = listCloudFiles()
+        if (expectedTarget != null) check(cloudStamps(current.filter { it.saveFolderName == saveFolderName }) == expectedTarget) {
+            "Cloud files changed before upload; sync stopped"
+        }
+        if (expectedAccount != null) check(accountIdentity() == expectedAccount) { "Steam account changed" }
+        val uploads = planCloudUploads(saveFolderName, files, current)
         if (uploads.isEmpty()) {
             onProgress?.invoke(files.size, files.size)
             return@withContext
@@ -202,6 +234,7 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
         try {
             var uploadedCount = 0
             for ((fullPath, data) in uploads) {
+                if (expectedAccount != null) check(accountIdentity() == expectedAccount) { "Steam account changed during upload" }
                 val sha = sha1(data)
 
                 AppLogger.d(TAG, "uploadSave: uploading file (${data.size} bytes)")
@@ -284,7 +317,25 @@ class SteamCloudService(private val clientManager: SteamClientManager, private v
             }
             throw e
         }
+        if (expectedAccount != null) {
+            check(accountIdentity() == expectedAccount) { "Steam account changed after upload" }
+            val verified = exactSaveFiles(saveFolderName, expectedAccount).associateBy { it.fullPath }
+            check(uploads.all { (path, bytes) ->
+                verified[path]?.let { it.size == bytes.size && it.sha.contentEquals(sha1(bytes)) } == true
+            }) { "Upload completion needs verification; cloud backup retained" }
+            if (expectedTarget != null) {
+                val untouched = expectedTarget.filter { it.remoteIdentity !in uploads.keys }
+                check(cloudStamps(verified.values.toList()).filter { it.remoteIdentity !in uploads.keys } == untouched) {
+                    "Unrelated cloud files changed during upload; cloud backup retained"
+                }
+            }
+        }
     }
 
     private fun sha1(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-1").digest(data)
 }
+
+internal fun cloudStamps(files: List<CloudFile>): List<CloudFileStamp> = files.map {
+    CloudFileStamp(it.baseName, it.size.toLong(), it.sha.joinToString("") { byte -> "%02x".format(byte) },
+        it.timestamp, it.fullPath)
+}.sortedBy { it.remoteIdentity }

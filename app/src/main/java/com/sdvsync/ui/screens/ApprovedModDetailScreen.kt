@@ -282,7 +282,7 @@ fun ApprovedModDetailContent(
                     Text("Provider file list unavailable.", color = Dark.Warn)
                     TextButton(onClick = onRetryFiles, enabled = !isLoadingFiles && !requestInFlight) { Text("Retry files") }
                 }
-                Text(if (approvalRequired) "A download is staged for mandatory review; it never silently installs."
+                Text(if (approvalRequired) "A download is retained until you choose Install."
                     else "Validated downloads may install automatically. Unsafe archives remain for review.",
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -313,7 +313,7 @@ fun ApprovedModDetailContent(
                             IconButton(onClick = { onDownloadForReview(file.fileId) },
                                 enabled = !busy && !isLoadingFiles && fileError == null && exact && !blocked,
                                 modifier = Modifier.testTag("nex.r5.download-for-review")) {
-                                Icon(Icons.Outlined.FileDownload, if (approvalRequired) "Download for review" else "Download and install",
+                                Icon(Icons.Outlined.FileDownload, if (approvalRequired) "Download only" else "Download and install",
                                     tint = if (!blocked && exact) Dark.Forest else Dark.Muted)
                             }
                         }

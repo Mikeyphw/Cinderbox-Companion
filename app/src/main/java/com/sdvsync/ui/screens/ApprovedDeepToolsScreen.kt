@@ -230,9 +230,9 @@ fun ApprovedProfileDetailContent(
         }
         Button(onClick = onReviewAdvancedManager, modifier = Modifier.fillMaxWidth()
             .testTag("cinderbox.profile-detail.review")) {
-            Text("Review in advanced mod manager")
+            Text("Open mod manager")
         }
-        Text("Profiles can be previewed and applied only through the existing reviewed workflow.",
+        Text("Profiles apply through the mod manager deployment controls.",
             color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
     }
 }

@@ -13,7 +13,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
-import com.sdvsync.ui.viewmodels.WorkspaceProfileReview
 import kotlinx.coroutines.launch
 
 /** One persisted profile selector shared by all local workspace pages. */
@@ -27,12 +26,10 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var manage by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var recoverProfile by remember { mutableStateOf(false) }
-    var review by remember { mutableStateOf<WorkspaceProfileReview?>(null) }
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
-        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive) return
+        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive || state.inventoryReconciling) return
         busy = true; error = null
         scope.launch {
             try { action() }
@@ -42,11 +39,11 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
         }
     }
     androidx.activity.compose.BackHandler(enabled = busy) { /* Keep the reviewed transaction attached until completion. */ }
-    LaunchedEffect(busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        onBusyChanged(busy || review != null || state.isApplyingBulkSelection || state.profileTransitionActive)
+    LaunchedEffect(busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        onBusyChanged(busy || state.isApplyingBulkSelection || state.profileTransitionActive)
     }
-    LaunchedEffect(request, busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        if (request != null && !busy && review == null && !state.isApplyingBulkSelection && !state.profileTransitionActive) {
+    LaunchedEffect(request, busy, state.isApplyingBulkSelection, state.profileTransitionActive, state.inventoryReconciling) {
+        if (request != null && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive && !state.inventoryReconciling) {
             onRequestConsumed()
             model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
@@ -54,54 +51,64 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     Column(Modifier.fillMaxWidth()) {
         if (showSelector) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                TextButton(onClick = { menu = true }, enabled = !busy && !state.isApplyingBulkSelection && !state.profileRecoveryPending && !state.profileTransitionActive,
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.inventoryReconciling && (!state.isApplyingBulkSelection || state.membershipApplying) && !state.profileRecoveryPending && (!state.profileTransitionActive || state.membershipApplying),
                     modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
                     Icon(Icons.Outlined.Layers, "Active profile")
                     Spacer(Modifier.width(8.dp))
-                    Text(state.activeProfileName ?: "Default", modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(state.selectedProfileName, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Switch profile")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     state.profiles.forEach { profile ->
-                        DropdownMenuItem(text = { Text(profile.name + if (profile.id == state.activeProfileId) " (current)" else "") },
-                            onClick = { menu = false; act { review = model.previewWorkspaceProfile(profile) } })
+                        DropdownMenuItem(text = { Text(profile.name + if (profile.id == state.selectedProfileId) " (selected)" else "") },
+                            onClick = { menu = false; model.selectWorkspaceProfile(profile, onApplied) })
                     }
                     DropdownMenuItem(text = { Text("Manage profiles") }, onClick = { menu = false; manage = true })
                 }
             }
             IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
-        if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && state.pendingMembership.isEmpty())
+        if (showSelector || state.deployment != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (state.deploymentAutomatic) "Automatic deployment" else "Manual deployment",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Switch(checked = state.deploymentAutomatic, onCheckedChange = model::setAutomaticDeployment,
+                    enabled = !busy && !state.profileRecoveryPending && !state.membershipApplying,
+                    modifier = Modifier.testTag("cbux04.deployment.mode"))
+            }
+            val draft = state.deployment
+            if (draft != null) {
+                Text("Selected: ${state.selectedProfileName} · Last fully deployed: ${state.activeProfileName}",
+                    style = MaterialTheme.typography.bodySmall)
+                Text(draft.error ?: if (state.membershipApplying) "Deploying…" else if (draft.applyRequested) "Deployment pending" else "Changes pending Apply",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (draft.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                Row {
+                    TextButton(onClick = model::applyPendingDeployment, enabled = !state.membershipApplying && !state.profileRecoveryPending) {
+                        Text(if (draft.error == null) "Apply" else "Retry")
+                    }
+                    TextButton(onClick = model::discardPendingDeployment, enabled = !state.membershipApplying && !state.profileRecoveryPending) { Text("Discard") }
+                    TextButton(onClick = model::undoDesiredDeployment, enabled = !state.membershipApplying && !state.profileRecoveryPending) { Text("Undo") }
+                }
+            } else if (state.deploymentUndoAvailable) {
+                TextButton(onClick = model::undoDesiredDeployment, enabled = !state.membershipApplying && !state.profileRecoveryPending) { Text("Undo last change") }
+            }
+        }
+        if (state.inventoryReconciling && !state.isLoading)
+            Text("Checking local inventory…", style = MaterialTheme.typography.bodySmall)
+        if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && !state.membershipApplying && state.pendingMembership.isEmpty())
             LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.profileRecoveryPending && !state.profileTransitionActive) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Profile recovery required", color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f))
-                TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { recoverProfile = true }) {
+                TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { act { model.recoverReviewedStorage(true); onApplied() } }) {
                     Text("Recover")
                 }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (!showSelector) state.profileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    }
-    if (recoverProfile) {
-        var stopped by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { recoverProfile = false },
-            title = { Text("Recover profile selection") },
-            text = {
-                Column {
-                    Text("Verify the interrupted operation using the original storage provider. Unprovable changes are retained for inspection.")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(stopped, { stopped = it }); Text("The game is fully closed")
-                    }
-                }
-            },
-            confirmButton = { TextButton(enabled = stopped && !busy, onClick = {
-                recoverProfile = false
-                act { model.recoverReviewedStorage(stopped); onApplied() }
-            }) { Text("Recover") } },
-            dismissButton = { TextButton(onClick = { recoverProfile = false }) { Text("Cancel") } })
+        state.profileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
     if (manage && edit == null && deleting == null) AlertDialog(onDismissRequest = { if (!busy) manage = false },
         title = { Text("Manage profiles") },
@@ -113,15 +120,15 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
                             style = MaterialTheme.typography.titleSmall)
                         Text("${profile.enabledModIds.size} enabled mods", style = MaterialTheme.typography.bodySmall)
                         Row {
-                            IconButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Icon(Icons.Outlined.ContentCopy, "Copy ${profile.name}") }
-                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Icon(Icons.Outlined.Edit, "Rename ${profile.name}") }
-                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && !profile.isProtected && profile.id != state.activeProfileId,
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Icon(Icons.Outlined.ContentCopy, "Copy ${profile.name}") }
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Icon(Icons.Outlined.Edit, "Rename ${profile.name}") }
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null && !profile.isProtected,
                                 onClick = { deleting = profile }) { Icon(Icons.Outlined.DeleteOutline, "Delete ${profile.name}") }
                         }
                     }
                 }
                 Row {
-                    TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
+                    TextButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
                     TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,15 +153,11 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     }
     deleting?.let { profile ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${profile.name}?") },
-            text = { Text("Installed mods are not deleted.") },
-            confirmButton = { TextButton(onClick = { deleting = null; act { model.deleteAdvancedLoadout(profile) } }) { Text("Delete") } },
+            text = { Text(if (profile.id == state.activeProfileId) "Default will be deployed before this profile is deleted. Installed mods are not deleted." else "Installed mods are not deleted.") },
+            confirmButton = { TextButton(onClick = { deleting = null; act { model.deleteWorkspaceProfile(profile) } }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
     }
-    review?.let { approved ->
-        LoadoutReviewDialog(approved.plan, false, onClose = { review = null }, onCopy = null,
-            onApply = { stopped -> review = null; act { try { model.applyWorkspaceProfile(approved, stopped) } finally { onApplied() } } },
-            allowNoChanges = true)
-    }
+
 }
 
 private data class ProfileNameAction(val title: String, val initial: String, val profile: ModProfile?, val rename: Boolean)

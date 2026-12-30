@@ -39,10 +39,10 @@ class M11Contracts(unittest.TestCase):
 
     def test_privileged_restore_verifies_and_compensates(self):
         view=src('app/src/main/java/com/sdvsync/ui/viewmodels/BackupListViewModel.kt')
-        self.assertIn('backupManager.backupSaveData(saveFolderName, currentFiles)',view)
-        self.assertIn('readBack[name]?.contentEquals(data) == true',view)
-        self.assertIn('saveFileManager.writeLocalSave(saveFolderName, currentFiles)',view)
-        self.assertIn('Manual recovery required',view)
+        manager=src("app/src/main/java/com/sdvsync/saves/SaveFileManager.kt")
+        for marker in ("backupManager.backupSaveData(expected.folder, expected.files)", "SaveWritePolicy.sameFiles(after.files, expected.files + files)", "SaveWritePolicy.canCompensate", "writeFiles(expected.location, expected.folder, originals)", "preimage retained, inspect recovery"):
+            self.assertIn(marker,manager)
+        self.assertIn("saveFileManager.writeRecoverable(target, backupFiles, backupManager)",view)
         self.assertIn('backupManager.listBackups(saveFolderName)',view)
 
     def test_ci_enforces_m11(self):

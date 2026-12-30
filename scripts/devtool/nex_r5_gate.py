@@ -39,7 +39,7 @@ def check(root: Path=ROOT)->list[str]:
         'download-for-review':all(s in detail for s in (
             'onDownloadForReview = viewModel::installFile',
             'onDownloadForReview(file.fileId)', 'nex.r5.download-for-review',
-            'Download for review', 'REVIEW_REQUIRED','never silently installs',
+            'Download only', 'REVIEW_REQUIRED','retained until you choose Install',
             'requestInFlight = state.isDownloading', 'val busy = requestInFlight',
             'val downloadBusy = requestInFlight')),
         'single-flight URL fetch':all(s in viewmodel for s in (
@@ -55,7 +55,7 @@ def check(root: Path=ROOT)->list[str]:
             'nex.r5.open-posts', 'nex.r5.images', 'not exposed by a verified API contract')),
         'nonduplicate legacy file route':all(s in legacy for s in (
             'title = "Files & downloads"','File download options',
-            'Download for review','fun ModDetailScreen(')) and
+            'Download only','fun ModDetailScreen(')) and
             '// Header card' not in legacy and '// Description card' not in legacy,
         'safe description rendering':all(s in html for s in (
             'safeNexusSpanned','unsafeBlocks','unsafeElements',

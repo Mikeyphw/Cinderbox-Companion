@@ -311,36 +311,20 @@ class DashboardViewModel(
         return clientManager.awaitLoggedIn(timeoutMs = 30_000)
     }
 
-    fun previewImport(uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val inputStream = context.contentResolver.openInputStream(uri)
-                if (inputStream == null) {
-                    _state.value =
-                        _state.value.copy(importResult = context.getString(R.string.import_error, "Cannot read file"))
-                    return@launch
-                }
-                val manifest = inputStream.use { bundleManager.readManifest(it) }
-                if (manifest == null) {
-                    _state.value =
-                        _state.value.copy(importResult = context.getString(R.string.import_error, "Invalid bundle"))
-                    return@launch
-                }
-                _state.value = _state.value.copy(importPreview = manifest, importUri = uri)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Preview import failed", e)
-                _state.value = _state.value.copy(
-                    importResult = context.getString(R.string.import_error, e.message ?: "Unknown error")
-                )
-            }
-        }
-    }
+    fun previewImport(uri: Uri) = importSelectedBundle(uri)
 
     fun confirmImport() {
         val uri = _state.value.importUri ?: return
+        importSelectedBundle(uri)
+    }
+
+    fun importSelectedBundle(uri: Uri) {
+        if (_state.value.isImporting) return
+        _state.update { it.copy(isImporting = true, importPreview = null, importUri = uri, importResult = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.value = _state.value.copy(isImporting = true, importPreview = null)
             try {
+                check(com.sdvsync.cinderbox.CinderboxInstallationAdapter.observeGameSession(context) !=
+                    com.sdvsync.mods.GameSessionObservation.RUNNING) { "Close the game before importing saves" }
                 val inputStream = context.contentResolver.openInputStream(uri)
                 if (inputStream == null) {
                     _state.value = _state.value.copy(
@@ -357,8 +341,12 @@ class DashboardViewModel(
                             importUri = null,
                             importResult = context.getString(R.string.import_success)
                         )
-                        // Refresh saves list
-                        refresh()
+                        // Keep native local/cloud workspace routing and avoid an implicit Steam login.
+                        when (workspaceMode) {
+                            "local" -> refreshWorkspaceSaves(includeCloud = false)
+                            "cloud" -> refreshWorkspaceSaves(includeCloud = true)
+                            else -> refresh()
+                        }
                     }
                     is ImportResult.Error -> {
                         _state.value = _state.value.copy(
@@ -368,6 +356,9 @@ class DashboardViewModel(
                         )
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isImporting = false, importUri = null) }
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Import failed", e)
                 _state.value = _state.value.copy(

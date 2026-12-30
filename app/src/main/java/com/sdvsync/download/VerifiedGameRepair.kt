@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 
-/** An offline, reviewed repair using a SEPARATE previously verified Steam download.
+/** An offline, transaction-protected repair using a SEPARATE previously verified Steam download.
  * This does not pretend the M6 SHA ledger is a signed Steam manifest: it binds the
  * source to Cinderbox's completed, verified download, not to an arbitrary directory.
  */
@@ -28,7 +28,7 @@ class VerifiedGameRepair(
 ) {
     private val journal get() = File(privateRoot, "m10-game-repair.properties")
     private val backupRoot get() = File(privateRoot, "m10-game-repair-backup")
-    private val lock = Any()
+    companion object { private val lock = Any() }
     private fun exists(f: File) = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
     private fun sha(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -219,20 +219,41 @@ class VerifiedGameRepair(
     /** Applies only ADD/REPLACE entries. Destination-only files are never removed. */
     fun apply(review: GameRepairPreview): Int = synchronized(lock) {
         check(recover()) { "Unresolved prior repair; manual review required" }
-        val live = preview(File(review.source), File(review.destination))
-        check(live.fingerprint == review.fingerprint && live.changes == review.changes) {
-            "Game files changed since review; scan again"
-        }
-        if (live.changes.isEmpty()) return 0
         val (source, dest) = validatePair(File(review.source), File(review.destination))
+        val (plans, _, _) = collect(source, dest)
+        val live = GameRepairPreview(source.path, dest.path, fingerprint(source, dest, plans),
+            plans.map { GameRepairChange(it.rel, if (it.previous.isEmpty()) "ADD" else "REPLACE", it.length) }, 0, 0)
+        check(live.fingerprint == review.fingerprint && live.changes == review.changes) {
+            "Game files changed; select repair again"
+        }
+        commit(source, dest, plans) {}
+    }
+
+    /** Explicit source + target selection authorizes this exact internal plan. */
+    fun repair(sourceDir: File, destinationDir: File, beforeMutation: () -> Unit = {}): Int = synchronized(lock) {
+        beforeMutation()
+        check(recover()) { "Interrupted repair needs recovery; inspect files manually" }
+        val (source, dest) = validatePair(sourceDir, destinationDir)
         val plans = collect(source, dest).first
-        check(plans.size == live.changes.size)
+        commit(source, dest, plans, beforeMutation)
+    }
+
+    private fun commit(source: File, dest: File, plans: List<Planned>, beforeMutation: () -> Unit): Int {
+        if (plans.isEmpty()) return 0
         check(!exists(backupRoot) && !exists(journal)) { "Unresolved previous repair data" }
         val stage = File(dest, ".cinderbox-m10-${UUID.randomUUID()}")
+        val bytes = plans.fold(0L) { total, plan -> Math.addExact(total, plan.length) }
+        val originalBytes = plans.fold(0L) { total, plan ->
+            Math.addExact(total, if (plan.previous.isNotEmpty()) child(dest, plan.rel).length() else 0L)
+        }
+        check(com.sdvsync.local.StoragePlanner.plan(dest, bytes).sufficient == true) { "Not enough space for staged repair" }
+        check(com.sdvsync.local.StoragePlanner.plan(privateRoot, Math.addExact(bytes, originalBytes)).sufficient == true) {
+            "Not enough space for repair recovery copies"
+        }
         check(stage.mkdir()) { "Cannot prepare repair staging area" }
-        check(backupRoot.mkdir()) { "Cannot retain repair originals" }
         var published = false
         try {
+            check(backupRoot.mkdir()) { "Cannot retain repair originals" }
             for ((i, plan) in plans.withIndex()) {
                 val origin = child(source, plan.rel)
                 val target = child(dest, plan.rel)
@@ -245,6 +266,14 @@ class VerifiedGameRepair(
                 origin.copyTo(staged, overwrite = false)
                 check(sha(staged) == plan.wanted) { "Verified source changed while staging" }
             }
+            // Do not publish bytes that drifted from the verified Steam source or target preimage.
+            check(verifiedSource(source) && !hasPendingDownload()) { "Verified source or download state changed during staging" }
+            for (plan in plans) {
+                check(sha(child(source, plan.rel)) == plan.wanted) { "Source changed after repair planning" }
+                val target = child(dest, plan.rel)
+                check((if (exists(target)) sha(target) else "") == plan.previous) { "Destination changed during staging" }
+            }
+            beforeMutation()
             writeJournal(dest, stage, plans)
             published = true
             for ((i, plan) in plans.withIndex()) {
@@ -252,12 +281,14 @@ class VerifiedGameRepair(
                 val current = if (exists(target)) sha(target) else ""
                 check(current == plan.previous) { "Destination changed before repair" }
                 beforeReplace(i)
+                check(sha(File(stage, "$i.bin")) == plan.wanted) { "Staged repair file changed" }
                 atomicReplace(File(stage, "$i.bin"), target)
+                check(sha(target) == plan.wanted) { "Repaired file failed verification" }
             }
             check(cleanWorkspace(stage)) { "Cannot finalize staged repair" }
             check(journal.delete()) { "Cannot finalize repair journal" }
             backupRoot.deleteRecursively()
-            plans.size
+            return plans.size
         } catch (e: Exception) {
             if (published) {
                 check(recover()) { "Repair stopped; manual recovery required before further edits" }

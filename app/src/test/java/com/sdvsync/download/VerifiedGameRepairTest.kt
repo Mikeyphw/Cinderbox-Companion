@@ -43,6 +43,21 @@ class VerifiedGameRepairTest {
             assertTrue(repair.recover())
         } finally { f.root.deleteRecursively() }
     }
+    @Test fun directRepairChecksGameGuardAgainBeforeMutation() {
+        val f = fixture()
+        try {
+            val engine = f.repair()
+            var checks = 0
+            assertTrue(runCatching {
+                engine.repair(f.src, f.dest) { if (++checks == 2) error("game started") }
+            }.isFailure)
+            assertEquals(2, checks)
+            assertEquals("original-engine", File(f.dest, "Stardew Valley.dll").readText())
+            assertTrue(engine.recover())
+            assertEquals(2, engine.repair(f.src, f.dest))
+            assertEquals("custom content", File(f.dest, "Mods/local-custom.dll").readText())
+        } finally { f.root.deleteRecursively() }
+    }
     @Test fun addsMissingFileWithoutRemovingExtras() {
         val f = fixture()
         try {

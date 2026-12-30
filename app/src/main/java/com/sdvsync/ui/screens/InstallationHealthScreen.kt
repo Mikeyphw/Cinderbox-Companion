@@ -13,8 +13,6 @@ import com.sdvsync.local.InstallHealth
 import com.sdvsync.local.InstallationScanner
 import com.sdvsync.local.InstallationSnapshot
 import com.sdvsync.local.M23InstallationDiscovery
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import com.sdvsync.BuildConfig
 import com.sdvsync.cinderbox.CinderboxInstallationAdapter
 import com.sdvsync.cinderbox.CinderboxLabBoundary
@@ -22,7 +20,6 @@ import com.sdvsync.installation.ExternalGameInstallationAdapter
 import com.sdvsync.installation.GameInstallationAdapter
 import com.sdvsync.installation.InstallationLocation
 import org.koin.compose.koinInject
-import com.sdvsync.download.GameRepairPreview
 import com.sdvsync.download.VerifiedGameRepair
 import kotlinx.coroutines.launch
 import com.sdvsync.ui.components.R44BResponsiveColumn
@@ -32,7 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Local-first, read-only status. Never moves/replaces game, saves or SMAPI data. */
+/** Read-only discovery plus explicitly requested, verified selective repair. */
 @Composable
 fun InstallationHealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -54,10 +51,9 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
         if (BuildConfig.CBNX_LAB) managedGame else
             prefs.getString("m10_repair_target", managedGame) ?: managedGame
     ) }
-    var repairPreview by remember { mutableStateOf<GameRepairPreview?>(null) }
     var repairBusy by remember { mutableStateOf(false) }
     var repairMessage by remember { mutableStateOf("") }
-    LaunchedEffect(selectedPath, repairTarget) { repairPreview = null }
+    val recoveryPending = remember(refresh, repairBusy) { File(context.filesDir, "m10-game-repair.properties").exists() }
     LaunchedEffect(observedPath, refresh) {
         report = null
         report = withContext(Dispatchers.IO) {
@@ -77,7 +73,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             TextField(colors = com.sdvsync.ui.components.flatFieldColors(), value = selectedPath, onValueChange = { selectedPath = it },
-                enabled = !BuildConfig.CBNX_LAB, label = { Text("Game folder to inspect") },
+                enabled = !BuildConfig.CBNX_LAB && !repairBusy, label = { Text("Game folder to inspect") },
                 modifier = Modifier.fillMaxWidth())
             Text("Inspection only. This does not change where mods, saves or game downloads are managed.",
                 style = MaterialTheme.typography.bodySmall)
@@ -90,7 +86,7 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
-            Text("M10 · Repair existing game from verified Steam download",
+            Text("Repair existing game from verified Steam download",
                 style = MaterialTheme.typography.titleMedium)
             Text("Source: the selected game folder above. It must match a completed Cinderbox " +
                 "download integrity record. Repair never downloads or deletes unrelated files.",
@@ -99,28 +95,55 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             TextField(colors = com.sdvsync.ui.components.flatFieldColors(), value = repairTarget, onValueChange = {
                 repairTarget = it
                 prefs.edit().putString("m10_repair_target", it).apply()
-            }, enabled = !BuildConfig.CBNX_LAB,
+            }, enabled = !BuildConfig.CBNX_LAB && !repairBusy,
                 label = { Text("Existing installation to repair") }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            Button(enabled = !repairBusy, onClick = {
+            Button(enabled = !repairBusy && selectedPath.isNotBlank() && repairTarget.isNotBlank(), onClick = {
+                // Freeze the requested source and target before starting background work.
+                val source = File(selectedPath)
+                val target = File(repairTarget)
+                repairBusy = true
+                repairMessage = ""
                 repairScope.launch {
-                    repairBusy = true
-                    repairMessage = ""
-                    val outcome = withContext(Dispatchers.IO) {
-                        runCatching {
-                            CinderboxLabBoundary.requirePrivate(File(selectedPath))
-                            CinderboxLabBoundary.requirePrivate(File(repairTarget))
-                            check(repairEngine.recover()) {
-                                "Interrupted repair cannot be safely recovered; inspect files manually"
+                    try {
+                        val count = withContext(Dispatchers.IO) {
+                            CinderboxLabBoundary.requirePrivate(source)
+                            CinderboxLabBoundary.requirePrivate(target)
+                            repairEngine.repair(source, target) {
+                                kotlinx.coroutines.runBlocking {
+                                    check(managed.observeGameSession(context) != com.sdvsync.mods.GameSessionObservation.RUNNING) {
+                                        "Close the game before repairing its files"
+                                    }
+                                }
                             }
-                            repairEngine.preview(File(selectedPath), File(repairTarget))
                         }
-                    }
-                    repairPreview = outcome.getOrNull()
-                    repairMessage = outcome.exceptionOrNull()?.message ?: ""
-                    repairBusy = false
+                        repairMessage = if (count == 0) "Game files already match the verified source."
+                            else "Repaired $count file(s); target-only files preserved."
+                        refresh++
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        repairMessage = "Repair stopped: ${failure.message ?: "inspect recovery status"}"
+                    } finally { repairBusy = false }
                 }
-            }) { Text(if (repairBusy) "Checking files…" else "Preview verified repair") }
+            }) { Text(if (repairBusy) "Repairing verified files…" else "Repair game files") }
+            if (recoveryPending) {
+                Button(enabled = !repairBusy, onClick = {
+                    repairBusy = true
+                    repairScope.launch {
+                        try {
+                            val recovered = withContext(Dispatchers.IO) {
+                                check(managed.observeGameSession(context) != com.sdvsync.mods.GameSessionObservation.RUNNING) {
+                                    "Close the game before recovering game files"
+                                }
+                                repairEngine.recover()
+                            }
+                            repairMessage = if (recovered) "Interrupted repair recovered." else "Recovery blocked; inspect the retained files."
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (failure: Exception) { repairMessage = failure.message ?: "Recovery stopped" }
+                        finally { repairBusy = false; refresh++ }
+                    }
+                }) { Text("Recover interrupted repair") }
+            }
             if (repairMessage.isNotBlank()) {
                 Text(repairMessage, style = MaterialTheme.typography.bodySmall)
             }
@@ -166,52 +189,6 @@ fun InstallationHealthScreen(onBack: () -> Unit) {
             Text("Missing, inaccessible and incomplete are different states. Cinderbox will not overwrite an existing game automatically.",
                 style = MaterialTheme.typography.bodySmall)
         }
-    }
-    repairPreview?.let { preview ->
-        AlertDialog(
-            onDismissRequest = { if (!repairBusy) repairPreview = null },
-            title = { Text("Review selective game repair") },
-            text = {
-                Column {
-                    Text("Source: ${preview.source}")
-                    Text("Target: ${preview.destination}")
-                    Text("Changes: ${preview.changes.size} · Unchanged: ${preview.unchangedFiles} · " +
-                        "Target-only files preserved: ${preview.preservedFiles}")
-                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                        items(preview.changes) { change ->
-                            Text("${change.kind}: ${change.path} (${change.bytes} bytes)",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Text("Every changed file is backed up before replacement. Changes to either " +
-                        "directory invalidate this approval. A crash triggers safe rollback on rescan.",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !repairBusy && preview.changes.isNotEmpty(), onClick = {
-                    repairScope.launch {
-                        repairBusy = true
-                        repairMessage = ""
-                        val outcome = withContext(Dispatchers.IO) {
-                            runCatching { repairEngine.apply(preview) }
-                        }
-                        repairMessage = outcome.fold(
-                            onSuccess = { "Repaired $it file(s); other game files preserved." },
-                            onFailure = { "Repair stopped: ${it.message ?: "manual review required"}" }
-                        )
-                        repairPreview = null
-                        repairBusy = false
-                        refresh++
-                    }
-                }) { Text("Approve repair") }
-            },
-            dismissButton = {
-                TextButton(enabled = !repairBusy, onClick = { repairPreview = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }
 

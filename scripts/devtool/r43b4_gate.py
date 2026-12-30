@@ -68,8 +68,8 @@ def check():
  assert 'fun startProtectedUpdateConfirmed()' in vm
  assert 'fun rollbackProtectedUpdateConfirmed()' in vm
  assert 'fun recoverProtectedUpdateConfirmed()' in vm
- assert 'confirmProtectedGameUpdate' in screen and 'Confirm protected update' in screen
- assert 'confirmProtectedRollback' in screen and 'confirmProtectedRecovery' in screen
+ assert 'viewModel.startProtectedUpdateConfirmed()' in screen
+ assert 'viewModel.rollbackProtectedUpdateConfirmed()' in screen and 'viewModel.recoverProtectedUpdateConfirmed()' in screen
  assert 'Live replacement remains disabled until device acceptance.' in screen
  assert tests.count('@Test fun ')>=13
  assert device.count('@Test fun r43b4d_')==5

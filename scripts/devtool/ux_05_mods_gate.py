@@ -73,9 +73,9 @@ def check(root:Path=ROOT)->dict:
                       'requestShizukuPermission(', 'Runtime.getRuntime()',
                       'setContent(', 'pm clear', '/storage/emulated/0/'):
         assert forbidden not in view,'UX05_UNSAFE_OPERATION_IN_OVERVIEW:'+forbidden
-    assert 'ReviewedBulkDialog(preview, viewModel' in local and 'ProfileMembershipRequest(' in local
+    assert 'viewModel.installPendingArchive()' in local and 'ProfileMembershipRequest(' in local
     assert 'viewModel.confirmPendingReview(state, it)' in local
-    assert 'fun ModManagerScreen(' in old and 'ProfileMembershipRequest(' in old and 'LocalProfileControls(' in old
+    assert 'fun ModManagerScreen(' in old and 'viewModel.changeRowWorkspaceMembership(' in old and 'LocalProfileControls(' in old
     assert 'data class ModManagerState(' in vm and 'val profiles: List<ModProfile>' in vm
     assert 'val updates: Map<String, ModUpdateInfo>' in vm
     assert 'Triple(WorkspaceTab.LIBRARY, "My Mods", "mods")' in r48

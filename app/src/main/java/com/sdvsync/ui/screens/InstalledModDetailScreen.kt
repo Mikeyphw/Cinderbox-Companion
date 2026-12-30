@@ -46,6 +46,13 @@ fun InstalledModDetailScreen(
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
     val uriHandler = LocalUriHandler.current
     LaunchedEffect(state.removed) { if (state.removed) onBack() }
+    androidx.lifecycle.compose.LifecycleResumeEffect(profileModel) {
+        profileModel.setLocalInventoryVisible(true)
+        onPauseOrDispose { profileModel.setLocalInventoryVisible(false) }
+    }
+    LaunchedEffect(profileState.activeProfileId, profileState.deployment?.token, profileState.membershipApplying) {
+        if (!profileState.membershipApplying && profileState.deployment == null) viewModel.refreshAfterMembership()
+    }
     val mod = state.mod
 
     Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)
@@ -64,7 +71,7 @@ fun InstalledModDetailScreen(
         LocalProfileControls(profileModel, onAdvanced = {}, request = request,
             onRequestConsumed = { request = null }, onBusyChanged = { profileBusy = it },
             showSelector = false, onApplied = viewModel::refreshAfterMembership)
-        if (state.isLoading || profileBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.isLoading || profileBusy && !profileState.membershipApplying) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (mod == null) {
             if (!state.isLoading) {
                 Text(state.loadError ?: "Mod not found", color = MaterialTheme.colorScheme.error)
@@ -73,7 +80,10 @@ fun InstalledModDetailScreen(
             return@Column
         }
         val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
-            !profileState.profileRecoveryPending && !profileState.profileTransitionActive && !state.removalBusy && !state.showRemoveDialog
+            !profileState.profileRecoveryPending && !profileState.profileTransitionActive && profileState.deployment == null && !state.removalBusy && !state.showRemoveDialog
+        val canToggle = !state.isLoading && state.loadError == null && !profileState.profileRecoveryPending &&
+            !state.removalBusy && !state.showRemoveDialog && (canAct || profileState.deployment != null || profileState.membershipApplying)
+        val membershipId = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
         val nexusId = ProfileWorkspacePolicy.nexusId(mod)
             ?: state.metadata?.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
 
@@ -85,14 +95,24 @@ fun InstalledModDetailScreen(
                     Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
                     Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
                         color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
-                    Text(profileState.activeProfileName ?: "Default", color = Dark.Muted,
+                    Text(profileState.selectedProfileName, color = Dark.Muted,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canAct,
-                    onCheckedChange = { request = ProfileMembershipRequest(setOf(ModSelectionPolicy.normalized(mod.manifest.uniqueID)), it) },
+                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canToggle,
+                    onCheckedChange = { profileModel.changeWorkspaceMembership(setOf(membershipId), it, viewModel::refreshAfterMembership) },
                     modifier = Modifier.testTag("cbfinal08.detail.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
+            }
+            if (membershipId in profileState.pendingMembership)
+                Text(if (profileState.membershipApplying) "Applying…" else "Pending deployment", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            profileState.membershipErrors[membershipId]?.let { (requested, message) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, color = Dark.Danger, modifier = Modifier.weight(1f))
+                    TextButton(enabled = canToggle, onClick = {
+                        profileModel.changeWorkspaceMembership(setOf(membershipId), requested, viewModel::refreshAfterMembership)
+                    }) { Text("Retry") }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 nexusId?.let { id -> IconButton(onClick = { onOpenNexusMod(id) }) {
@@ -109,6 +129,8 @@ fun InstalledModDetailScreen(
                 }
             }
             state.backupMessage?.let { Text(it, color = Dark.Ink) }
+            state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (state.removalBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (mod.manifest.description.isNotBlank()) Text(mod.manifest.description, color = Dark.Ink,
                 style = MaterialTheme.typography.bodyMedium)
             if (mod.hasConfig == true) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -165,35 +187,13 @@ fun InstalledModDetailScreen(
                 if (mod.manifest.updateKeys.isNotEmpty()) DetailFact("Update keys", mod.manifest.updateKeys.joinToString())
             }
         }
-        // Remove confirmation dialog
         if (state.showRemoveDialog) {
-            val review = state.removalReview
-            var stopped by remember(review) { mutableStateOf(false) }
             AlertDialog(
-                onDismissRequest = { viewModel.dismissRemoveDialog() },
-                title = { Text(if (state.backupMode) "Back up ${mod.manifest.name}?" else "Remove ${mod.manifest.name}?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.removalBusy) CircularProgressIndicator()
-                        state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        if (review != null) {
-                            Text("${review.folder} · ${review.version}")
-                            Text("Access: ${review.provider}. " + if (state.backupMode) "A verified snapshot will be retained." else "A verified snapshot will be retained before removal.")
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = stopped, onCheckedChange = { stopped = it })
-                                Text("Cinderbox and Stardew Valley are fully closed")
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    if (review != null) Button(enabled = stopped && !state.removalBusy,
-                        onClick = { if (state.backupMode) viewModel.confirmBackup(stopped) else viewModel.confirmRemove(stopped) }) { Text(if (state.backupMode) "Back up" else "Remove") }
-                    else if (!state.removalBusy) TextButton(onClick = { if (state.backupMode) viewModel.showBackupDialog() else viewModel.showRemoveDialog() }) { Text("Review again") }
-                },
-                dismissButton = {
-                    TextButton(enabled = !state.removalBusy, onClick = viewModel::dismissRemoveDialog) { Text("Cancel") }
-                }
+                onDismissRequest = viewModel::dismissRemoveDialog,
+                title = { Text("Remove ${mod.manifest.name}?") },
+                text = { Text("Remove ${mod.folderName} from Mods. A verified backup will be retained.") },
+                confirmButton = { TextButton(onClick = { viewModel.confirmRemove(true) }) { Text("Remove") } },
+                dismissButton = { TextButton(onClick = viewModel::dismissRemoveDialog) { Text("Cancel") } }
             )
         }
     }

@@ -9,7 +9,9 @@ data class OrganizationRequest(
     val action: OrganizationAction,
     val selectedIds: Set<String> = emptySet(),
     val sourceCategory: String = "",
-    val destinationCategory: String = ""
+    val destinationCategory: String = "",
+    val expectedScope: String? = null,
+    val expectedPaths: Map<String, String> = emptyMap()
 )
 
 data class OrganizationStep(val from: String, val to: String)
@@ -18,7 +20,8 @@ data class OrganizationInventory(
     val categories: List<String>,
     val installed: List<InstalledMod>,
     val hasUndo: Boolean,
-    val provider: String = "DIRECT"
+    val provider: String = "DIRECT",
+    val scope: String? = null
 )
 
 data class OrganizationPreview(
@@ -43,12 +46,17 @@ internal object ModOrganization {
         require(mods.map { id(it.manifest.uniqueID) }.distinct().size == mods.size) {
             "Duplicate UniqueIDs; resolve them in Mod health first"
         }
+        validatePaths(mods)
+    }
+
+    fun validatePaths(mods: List<InstalledMod>) {
         require(ModTreePaths.disjoint(mods.map { it.folderName })) { "Unsafe or ambiguous mod inventory" }
     }
 
     fun plan(request: OrganizationRequest, mods: List<InstalledMod>, categories: List<String>):
         Pair<BulkMoveKind, List<ProfileFolderMove>> {
-        validateInventory(mods)
+        validatePaths(mods)
+        if (request.action in setOf(OrganizationAction.ENABLE, OrganizationAction.DISABLE)) validateInventory(mods)
         val existing = categories.toSet() + ""
         fun requireCategory(path: String) {
             require(categoryName(path) && path in existing) { "Select an existing visible category" }
@@ -65,7 +73,13 @@ internal object ModOrganization {
                 val ids = request.selectedIds.map(::id).toSet()
                 require(ids.isNotEmpty() && ids.size <= ModSelectionPolicy.MAX_SELECTION) { "Select 1–${ModSelectionPolicy.MAX_SELECTION} mods" }
                 val selected = mods.filter { id(it.manifest.uniqueID) in ids }
-                require(selected.size == ids.size) { "Selection changed; select the mods again" }
+                val counts = selected.groupingBy { id(it.manifest.uniqueID) }.eachCount()
+                require(ids.all { counts[it] == 1 }) {
+                    "Missing or duplicate selected mod; select uniquely identified mods"
+                }
+                if (request.expectedPaths.isNotEmpty()) require(selected.associate { id(it.manifest.uniqueID) to it.folderName } == request.expectedPaths) {
+                    "Selected mod paths changed; refresh folders before moving"
+                }
                 BulkMoveKind.RELOCATE to selected.mapNotNull { mod ->
                     require(!ModTreePaths.hiddenParent(mod.folderName)) {
                         "Enable the hidden parent category manually before moving ${mod.folderName}"

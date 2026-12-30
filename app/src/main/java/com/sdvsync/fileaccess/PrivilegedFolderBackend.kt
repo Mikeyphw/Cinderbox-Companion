@@ -118,12 +118,21 @@ internal class PrivilegedFolderBackend private constructor(
         request(plan("review", moves, kind)).let {
             FolderPhysicalReview(it.getString("root"), it.getString("key"), it.getString("witness"),
                 PrivilegedModFolderWorker.hashes(it),
-                if (kind == BulkMoveKind.PROFILE_TOGGLE) it.getJSONArray("manifestFingerprints").let { rows ->
+                if (kind.profileRename) it.getJSONArray("manifestFingerprints").let { rows ->
                     require(rows.length() == moves.size)
                     (0 until rows.length()).map { index -> rows.getString(index).also { hash ->
                         require(hash.matches(Regex("[0-9a-f]{64}")))
                     } }
                 } else emptyList())
+        }
+
+    override fun manifestFingerprints(paths: List<String>): List<String> =
+        request(JSONObject().put("op", "manifest-fingerprints").put("paths", JSONArray(paths))).let {
+            val rows = it.getJSONArray("manifestFingerprints")
+            require(rows.length() == paths.size)
+            (0 until rows.length()).map { index -> rows.getString(index).also { hash ->
+                require(hash.matches(Regex("[0-9a-f]{64}")))
+            } }
         }
 
     override fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) {
@@ -157,7 +166,7 @@ internal class PrivilegedFolderBackend private constructor(
             InstalledMod(manifest, path, File(com.sdvsync.cinderbox.CinderboxPaths.MODS_DIR, path).absolutePath,
                 !ModTreePaths.disabled(path) && !path.substringAfterLast('/').endsWith(".disabled"))
         }
-        ModOrganization.validateInventory(mods)
+        ModOrganization.validatePaths(mods)
         return OrganizationInventory((0 until categories.length()).map {
             categories.getString(it).also { path -> require(ModTreePaths.valid(path)) }
         }, mods.sortedBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }, false, id)

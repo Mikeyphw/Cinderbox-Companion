@@ -108,54 +108,45 @@ class InstalledModDetailViewModel(
         }
     }
 
-    fun showRemoveDialog() = showSnapshotAction(false)
-
-    fun showBackupDialog() = showSnapshotAction(true)
-
-    private fun showSnapshotAction(backup: Boolean) {
-        val mod = _state.value.mod ?: return
-        if (_state.value.removalBusy) return
-        _state.update { it.copy(backupMode = backup, backupMessage = null, showRemoveDialog = true, removalReview = null, removalBusy = true, removalError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
-                _state.update { it.copy(removalReview = review, removalBusy = false) }
-            } catch (e: Exception) {
-                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Mod review failed") }
-            }
-        }
+    fun showRemoveDialog() {
+        if (!_state.value.removalBusy && _state.value.mod != null)
+            _state.update { it.copy(showRemoveDialog = true, removalError = null, backupMode = false) }
     }
+
+    fun showBackupDialog() = executeSnapshotAction(true)
 
     fun dismissRemoveDialog() {
         if (!_state.value.removalBusy) _state.update { it.copy(showRemoveDialog = false, removalReview = null) }
     }
 
-    fun confirmBackup(stopped: Boolean) {
-        val review = _state.value.removalReview ?: return
-        if (!stopped || _state.value.removalBusy || !_state.value.backupMode) return
-        _state.update { it.copy(removalBusy = true, removalReview = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { fileManager.createReviewedSnapshot(review, stopped) }
-                .onSuccess { snapshot -> _state.update { it.copy(removalBusy = false, showRemoveDialog = false,
-                    backupMessage = "Backup retained: ${snapshot.id.take(8)}") } }
-                .onFailure { error -> _state.update { it.copy(removalBusy = false,
-                    removalError = error.message ?: "Backup failed; review again") } }
-        }
-    }
+    fun confirmBackup(stopped: Boolean) { if (stopped) executeSnapshotAction(true) }
 
     fun confirmRemove(stopped: Boolean) {
-        val review = _state.value.removalReview ?: return
-        if (!stopped || _state.value.removalBusy || _state.value.backupMode) return
-        _state.update { it.copy(removalBusy = true, removalReview = null) }
+        if (stopped && _state.value.showRemoveDialog) executeSnapshotAction(false)
+    }
+
+    private fun executeSnapshotAction(backup: Boolean) {
+        val mod = _state.value.mod ?: return
+        if (_state.value.removalBusy) return
+        _state.update { it.copy(backupMode = backup, removalBusy = true, showRemoveDialog = false,
+            removalError = null, backupMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                check(fileManager.removeReviewed(review, stopped))
-                // Metadata cleanup is secondary to the already committed filesystem operation.
-                runCatching { dataStore.removeModMetadata(review.uniqueId) }
-                _state.update { it.copy(removed = true, showRemoveDialog = false, removalBusy = false) }
-            } catch (e: Exception) {
-                _state.update { it.copy(removalBusy = false, removalError = e.message ?: "Removal failed; review again") }
-            }
+                fileManager.requireDirectMutationAllowed()
+                val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
+                check(review.version == mod.manifest.version) { "Mod changed; refresh details" }
+                if (backup) {
+                    val snapshot = fileManager.createReviewedSnapshot(review, true)
+                    _state.update { it.copy(backupMessage = "Backup retained: ${snapshot.id.take(8)}") }
+                } else {
+                    fileManager.requireDirectMutationAllowed()
+                    check(fileManager.removeReviewed(review, true))
+                    runCatching { dataStore.removeModMetadata(review.uniqueId) }
+                    _state.update { it.copy(removed = true) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { _state.update { it.copy(removalError = e.message ?: "Mod action failed") } }
+            finally { _state.update { it.copy(removalBusy = false) } }
         }
     }
 

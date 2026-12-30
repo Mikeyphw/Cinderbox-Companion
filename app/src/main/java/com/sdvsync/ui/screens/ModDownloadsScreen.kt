@@ -159,12 +159,9 @@ fun ModDownloadsScreen(
             }
         }
     }
-    // Opening Downloads or the dependency queue is observation, not approval.
-    // Prepare a ZIP only when the operator opens review or requests refresh.
+    // Clicking Install authorizes just the currently displayed queue head.
     val showReview = {
-        if (!reviewState.isPreparingReview && !reviewState.isApplyingReview &&
-            (!previewMatchesCurrentArchive || reviewState.pendingPreview == null)) reviewModel.refreshSafetyState()
-        reviewOpen = true
+        reviewModel.installPendingArchive(reviewHead)
     }
     var approvalRequired by remember(context) { mutableStateOf(ModDownloadPreferences.requiresApproval(context)) }
     val approvalRevision by ModDownloadPreferences.revision.collectAsState()
@@ -264,8 +261,8 @@ fun ModDownloadsScreen(
         ModArchiveReviewDialog(
             state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,
             onClose = { reviewOpen = false }, onRefresh = { reviewModel.refreshSafetyState() },
-            onInstall = { reviewModel.confirmPendingReview(reviewState, it) },
-            onDiscard = { reviewModel.discardPendingReview(reviewState) },
+            onInstall = { reviewOpen = false; reviewModel.confirmPendingReview(reviewState, it) },
+            onDiscard = { reviewOpen = false; reviewModel.discardPendingReview(reviewState) },
             onMode = reviewModel::chooseReplacementMode, onCategory = reviewModel::chooseInstallCategory,
             onBatchPolicy = reviewModel::chooseBatchPolicy,
             onAdvanced = { reviewOpen = false; onReview() },
@@ -317,14 +314,19 @@ fun ModDownloadsScreen(
                     Text("$current active · $pausedCount paused · $attention need attention", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (reviewCount > 0) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("$reviewCount awaiting review", color = Dark.Warn, modifier = Modifier.weight(1f))
-                            Button(onClick = showReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text("Review next") }
+                            Text("$reviewCount staged archive(s)", color = Dark.Warn, modifier = Modifier.weight(1f))
+                            Button(onClick = showReview, enabled = !reviewState.isPreparingReview && !reviewState.isApplyingReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text("Install next") }
                         }
                     }
+                    if (reviewState.isPreparingReview || reviewState.isApplyingReview) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    reviewState.importMessage?.let { Text(it, color = Dark.Ink) }
+                    if (reviewCount > 0 && previewMatchesCurrentArchive && (!reviewState.canInstallReviewed || reviewState.importMessage != null) &&
+                        !reviewState.isPreparingReview && !reviewState.isApplyingReview)
+                        TextButton(onClick = { reviewOpen = true }) { Text("Resolve archive issue") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Require approval before installing", color = Dark.Ink)
-                            Text(if (approvalRequired) "Archives wait for review" else "Validated archives may install automatically",
+                            Text("Hold downloads for manual installation", color = Dark.Ink)
+                            Text(if (approvalRequired) "Archives wait for an Install action" else "Explicit downloads install when safe; conflicts stay queued",
                                 color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked = approvalRequired, onCheckedChange = { checked ->
@@ -592,8 +594,8 @@ internal fun DownloadRecordCard(record: ModDownloadRecord,
                 color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.Center) {
-            if (needsReview && isReviewHead) Button(onClick = onReview, modifier = Modifier.testTag("cbnx02.downloads.review-item")) { Text("Review and install") }
-            if (needsReview && !isReviewHead) Text("Waiting for earlier reviews", color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
+            if (needsReview && isReviewHead) Button(onClick = onReview, modifier = Modifier.testTag("cbnx02.downloads.review-item")) { Text("Install") }
+            if (needsReview && !isReviewHead) Text("Waiting for earlier archives", color = Dark.Muted, style = MaterialTheme.typography.labelSmall)
             if (ModQueueControlPolicy.canPause(record.status))
                 IconButton(onClick = onPause, modifier = Modifier.testTag("cbnx02b.queue.pause")) { Icon(Icons.Outlined.Pause, "Pause this transfer") }
             if (ModQueueControlPolicy.canResumeInSession(record.status))

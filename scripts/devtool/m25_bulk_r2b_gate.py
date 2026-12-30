@@ -34,9 +34,9 @@ def main():
     assert 'fileManager.previewBulkWithWitness(selected, enable, production = ' in vm
     assert 'isPreparingBulkPreview' in vm and 'Dispatchers.IO' in vm
     assert 'Bulk preview unavailable; no mod folders were changed' in vm
-    assert 'preview.filesystemWitness' in screen and 'Live bulk apply is not enabled' in screen
+    assert 'model.executeOrganization(' in screen and 'fileManager.commitOrganization(plan, true, observation)' in vm
     assert 'viewModel.confirmBulk' not in screen and 'viewModel.applyBulk' not in screen
-    assert 'model.confirmReviewedSelection(' in screen
+    assert 'fun confirmReviewedSelection(' in vm
     assert 'approved === held.first && approved.productionInventory' in fm
     assert 'requireProductionOrganization(stopped, observation)' in fm
     assert 'bulkTransactions.applyOrganization(held.second' in fm

@@ -26,7 +26,6 @@ import org.koin.androidx.compose.koinViewModel
 fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: BackupListViewModel = koinViewModel()) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
-    var confirmRestore by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(saveFolderName) {
         viewModel.loadBackups(saveFolderName)
@@ -117,7 +116,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
                                 backup = backup,
                                 currentMetadata = state.currentMetadata,
                                 isRestoring = state.isRestoring,
-                                onRestore = { confirmRestore = backup.backupDir }
+                                onRestore = { if (state.saveFolderName == saveFolderName && !state.isRestoring && state.backups.any { it.backupDir == backup.backupDir }) viewModel.restoreBackup(backup.backupDir) }
                             )
                         }
                     }
@@ -126,34 +125,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
         }
     }
 
-    confirmRestore?.let { backupDir ->
-        var stopped by remember(backupDir) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { confirmRestore = null },
-            title = { Text(stringResource(R.string.backups_restore_title)) },
-            text = { Column {
-                Text(stringResource(R.string.backups_restore_message))
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(stopped, { stopped = it }); Text("The game is fully closed") }
-            } },
-            confirmButton = {
-                WorkspacePrimaryButton(
-                    onClick = {
-                        confirmRestore = null
-                        viewModel.restoreBackup(backupDir, stopped)
-                    },
-                    variant = StardewButtonVariant.Danger,
-                    enabled = stopped && state.saveFolderName == saveFolderName && !state.isRestoring && state.backups.any { it.backupDir == backupDir }
-                ) {
-                    Text(stringResource(R.string.backups_restore))
-                }
-            },
-            dismissButton = {
-                WorkspaceSecondaryButton(onClick = { confirmRestore = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        )
-    }
+
 }
 
 @Composable

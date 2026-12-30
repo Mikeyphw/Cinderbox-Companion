@@ -57,6 +57,34 @@ object GzipUtil {
         return data
     }
 
+    /** Strict bounded decoder for exact save commands; never silently accepts corrupt compression. */
+    internal fun decodeVerified(data: ByteArray, limit: Long): ByteArray = when {
+        isZip(data) -> ZipInputStream(ByteArrayInputStream(data)).use { zip ->
+            val entry = checkNotNull(zip.nextEntry) { "Empty cloud ZIP" }
+            check(!entry.isDirectory) { "Unsupported cloud ZIP directory" }
+            val decoded = readBounded(zip, limit)
+            check(zip.nextEntry == null) { "Ambiguous cloud ZIP payload" }
+            decoded
+        }
+        isGzip(data) -> GZIPInputStream(ByteArrayInputStream(data)).use { readBounded(it, limit) }
+        else -> data.also { check(it.size.toLong() <= limit) { "Cloud payload exceeds limit" } }
+    }
+
+    internal fun readBounded(input: java.io.InputStream, limit: Long): ByteArray {
+        require(limit >= 0)
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(65536)
+        var size = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            size += n
+            check(size <= limit) { "Cloud payload exceeds limit" }
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** Legacy alias — delegates to decompressIfCompressed. */
     fun decompressIfGzip(data: ByteArray): ByteArray = decompressIfCompressed(data)
 

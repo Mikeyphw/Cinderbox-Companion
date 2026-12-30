@@ -64,6 +64,15 @@ class GameDownloadRecoveryTest {
         assertNull(recovery.pending())
     }
 
+    @Test fun staleDiscardDoesNotForgetCurrentRecovery() = inTemp { _, dir, recovery ->
+        recovery.beginNew(dir, "public", "windows", false)
+        val current = requireNotNull(recovery.pending())
+        assertThrows(IllegalStateException::class.java) { recovery.discard(current.copy(token = "stale")) }
+        assertEquals(current, recovery.pending())
+        recovery.discard(current)
+        assertNull(recovery.pending())
+    }
+
     @Test fun discardKeepsDownloadedFiles() = inTemp { _, dir, recovery ->
         recovery.beginNew(dir, "public", "windows", false)
         File(dir, "incomplete").writeText("keep")

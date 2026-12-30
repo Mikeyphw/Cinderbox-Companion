@@ -125,6 +125,7 @@ class SaveBundleManager(
         try {
             val saveFiles = mutableMapOf<String, ByteArray>()
             var manifest: BundleManifest? = null
+            var manifestSeen = false
 
             val budget = ZipBudget(200, 64L * 1024 * 1024, 512L * 1024 * 1024)
             ZipInputStream(inputStream.buffered()).use { zip ->
@@ -133,7 +134,8 @@ class SaveBundleManager(
                     budget.nextEntry()
                     when {
                         entry.name == MANIFEST_FILENAME -> {
-                            require(manifest == null) { "Duplicate bundle manifest" }
+                            require(!manifestSeen) { "Duplicate bundle manifest" }
+                            manifestSeen = true
                             val json = budget.readEntry(zip, 1024L * 1024).toString(Charsets.UTF_8)
                             manifest = parseManifest(json)
                         }
@@ -163,18 +165,16 @@ class SaveBundleManager(
             saveFileManager.requireSafeName(folderName)
             val validation = validator.validateSaveData(saveFiles[folderName], saveFiles["SaveGameInfo"])
             if (!validation.valid) return ImportResult.Error(validation.errors.joinToString(", "))
-            val existing = saveFileManager.readLocalSave(folderName)
-            if (existing.isNotEmpty()) backupManager.backupSaveData(folderName, existing)
-
-            // Write save files to local
-            val writeSuccess = saveFileManager.writeLocalSave(folderName, saveFiles)
-            if (!writeSuccess) {
-                return ImportResult.Error("Failed to write save files to device")
+            val target = saveFileManager.captureTarget(folderName)
+            saveFileManager.writeRecoverable(target, saveFiles, backupManager) {
+                check(com.sdvsync.cinderbox.CinderboxInstallationAdapter.observeGameSession(context) !=
+                    com.sdvsync.mods.GameSessionObservation.RUNNING) { "Close the game before importing saves" }
             }
 
             AppLogger.d(TAG, "Imported bundle for $folderName (${saveFiles.size} files)")
             return ImportResult.Success(manifest!!)
-        } catch (e: Exception) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (e: Exception) {
             AppLogger.e(TAG, "Import failed", e)
             return ImportResult.Error(e.message ?: "Unknown error")
         }

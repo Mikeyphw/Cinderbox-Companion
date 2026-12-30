@@ -53,7 +53,7 @@ class CbNx02DownloadsUiDeviceTest {
                 onReview = { accidentallyApproved++ }, onOpenMod = {}, onCancel = {},
                 isReviewHead = false, fromNotification = true)
         } }
-        rule.onNodeWithText("Waiting for earlier reviews").assertExists()
+        rule.onNodeWithText("Waiting for earlier archives").assertExists()
         rule.onNodeWithText("Opened from notification").assertExists()
         rule.onNodeWithTag("cbnx02.downloads.review-item").assertDoesNotExist()
         assertEquals(0, accidentallyApproved)

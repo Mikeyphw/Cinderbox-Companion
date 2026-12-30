@@ -61,11 +61,20 @@ class DependencyQueue(private val context: Context) {
         }
     }
 
-    // An individually bound file must always enter review, even with auto-install enabled.
-    // Corrupted exact binding also enters review, where the precise refusal is shown.
+    // Exact bindings must always be verified, including automatic installation.
     fun requiresReview(source: String, modId: String, fileId: String): Boolean = synchronized(lock) {
         source == "nexus" && positive.matches(modId) && positive.matches(fileId) &&
             prefs.contains(PREFIX + "$modId:$fileId")
+    }
+
+    internal fun <T> withExactBinding(source: String, modId: String, fileId: String,
+        action: (DependencyFile?, List<DependencyFile>) -> T): T = synchronized(lock) {
+        val bound = expected(source, modId, fileId)
+        val previous = if (bound == null) emptyList() else active().let { queue ->
+            val index = queue.indexOfFirst { it.exactKey == bound.exactKey }
+            if (index < 0) emptyList() else queue.take(index)
+        }
+        action(bound, previous)
     }
 
     fun active(): List<DependencyFile> = synchronized(lock) {

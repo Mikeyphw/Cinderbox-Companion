@@ -161,8 +161,9 @@ class GameDownloadManager(
     }
 
     /** Explicit discard ONLY forgets metadata, never deletes downloaded game bytes. */
-    fun discardPendingDownload() {
-        recovery.discard()
+    fun discardPendingDownload(expected: GameDownloadCheckpoint) {
+        requireNoConcurrentGameTransfer()
+        recovery.discard(expected)
         _progress.value = DownloadProgress()
     }
 

@@ -21,7 +21,7 @@ import com.sdvsync.saves.ValidationResult
 import com.sdvsync.sync.SyncEngine
 import com.sdvsync.sync.SyncHistoryStore
 import com.sdvsync.sync.SyncResult
-import com.sdvsync.sync.SyncChangePreview
+import com.sdvsync.sync.SyncConflictWitness
 import com.sdvsync.sync.SyncPreviewDirection
 import com.sdvsync.diagnostics.SyncOperationDiagnostics
 import com.sdvsync.diagnostics.SyncTelemetryDirection
@@ -53,10 +53,7 @@ data class SyncDetailState(
     val exportError: String? = null,
     val lastOperation: SyncOperation? = null,
     val lastSaveFolderName: String? = null,
-    val showStoragePermissionPrompt: Boolean = false,
-    val isPreviewLoading: Boolean = false,
-    val pendingPreview: SyncChangePreview? = null,
-    val previewError: String? = null
+    val showStoragePermissionPrompt: Boolean = false
 )
 
 class SyncDetailViewModel(
@@ -78,147 +75,53 @@ class SyncDetailViewModel(
 
     private val _state = MutableStateFlow(SyncDetailState(isStagingMode = saveFileManager.isStaging))
     val state: StateFlow<SyncDetailState> = _state.asStateFlow()
-    private var reviewedEngine: SyncEngine = syncEngine
+    /** The selected direction is the command. A force operation is only possible
+     * for the exact conflict that was displayed to the user. */
+    fun requestSync(saveFolderName: String, direction: SyncPreviewDirection,
+        engine: SyncEngine = syncEngine) = startSync(saveFolderName, direction, engine, null)
 
-    fun pullSave(saveFolderName: String, force: Boolean = false, engine: SyncEngine = syncEngine,
-                 approvedPreview: SyncChangePreview? = null) {
+    fun resolveConflict(saveFolderName: String, direction: SyncPreviewDirection, shown: SyncResult.NeedsConflictResolution) {
+        val current = _state.value
+        if (current.lastSaveFolderName != saveFolderName || current.result != shown || shown.witness == null) return
+        startSync(saveFolderName, direction, syncEngine, shown.witness)
+    }
+
+    private fun startSync(folder: String, direction: SyncPreviewDirection, engine: SyncEngine,
+        conflict: SyncConflictWitness?) {
+        if (_state.value.isSyncing) return
+        val operation = if (direction == SyncPreviewDirection.PULL) SyncOperation.PULL else SyncOperation.PUSH
         if (fileAccessDetector.needsStoragePermission()) {
-            _state.update {
-                it.copy(
-                    lastOperation = SyncOperation.PULL,
-                    lastSaveFolderName = saveFolderName,
-                    showStoragePermissionPrompt = true
-                )
-            }
+            _state.update { it.copy(lastOperation = operation, lastSaveFolderName = folder,
+                showStoragePermissionPrompt = true, result = null) }
             return
         }
+        // Claim synchronously so rapid taps cannot launch two syncs.
+        _state.update { it.copy(isSyncing = true, result = null, progressMessage = "Checking save files…",
+            lastOperation = operation, lastSaveFolderName = folder, isStagingMode = saveFileManager.isStaging) }
         viewModelScope.launch {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SYNC_TRANSFER)
             try {
-                _state.value = SyncDetailState(
-                    isSyncing = true,
-                    isStagingMode = saveFileManager.isStaging,
-                    lastOperation = SyncOperation.PULL,
-                    lastSaveFolderName = saveFolderName
-                )
-
-                val progress: (String) -> Unit = { msg ->
-                    _state.update { it.copy(progressMessage = msg) }
-                }
-                val result = if (approvedPreview != null) {
-                    engine.executeReviewedSync(approvedPreview, progress)
-                } else engine.pullSave(saveFolderName, force, progress)
-                recordSyncResult(SyncPreviewDirection.PULL, result)
-
-                _state.update { it.copy(isSyncing = false, result = result) }
-
-                if (result is SyncResult.Success) {
-                    captureModAssociation(saveFolderName)
-                }
-
-                val success = result is SyncResult.Success
+                val result = engine.executeRequestedSync(folder, direction, force = conflict != null,
+                    conflict = conflict) { message -> _state.update { it.copy(progressMessage = message) } }
+                recordSyncResult(direction, result)
+                _state.update { it.copy(result = result) }
+                if (result is SyncResult.Success) captureModAssociation(folder)
                 val message = when (result) {
                     is SyncResult.Success -> result.message
                     is SyncResult.Error -> result.message
                     is SyncResult.NeedsConflictResolution -> context.getString(R.string.sync_conflict_detected)
                 }
-                historyStore.addEntry(saveFolderName, "pull", success, message)
-            } finally { activity.close() }
-        }
-    }
-
-    fun pushSave(saveFolderName: String, force: Boolean = false, engine: SyncEngine = syncEngine,
-                 approvedPreview: SyncChangePreview? = null) {
-        if (fileAccessDetector.needsStoragePermission()) {
-            _state.update {
-                it.copy(
-                    lastOperation = SyncOperation.PUSH,
-                    lastSaveFolderName = saveFolderName,
-                    showStoragePermissionPrompt = true
-                )
+                historyStore.addEntry(folder, direction.name.lowercase(java.util.Locale.ROOT),
+                    result is SyncResult.Success, message)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                AppLogger.w(TAG, "Sync outcome bookkeeping failed", failure)
+                // Do not replace a committed result with a bookkeeping failure.
+                _state.update { if (it.result != null) it else it.copy(result = SyncResult.Error("Sync stopped; check operation history")) }
+            } finally {
+                _state.update { it.copy(isSyncing = false) }
+                activity.close()
             }
-            return
-        }
-        viewModelScope.launch {
-            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SYNC_TRANSFER)
-            try {
-                _state.value = SyncDetailState(
-                    isSyncing = true,
-                    isStagingMode = saveFileManager.isStaging,
-                    lastOperation = SyncOperation.PUSH,
-                    lastSaveFolderName = saveFolderName
-                )
-
-                val progress: (String) -> Unit = { msg ->
-                    _state.update { it.copy(progressMessage = msg) }
-                }
-                val result = if (approvedPreview != null) {
-                    engine.executeReviewedSync(approvedPreview, progress)
-                } else engine.pushSave(saveFolderName, force, progress)
-                recordSyncResult(SyncPreviewDirection.PUSH, result)
-
-                _state.update { it.copy(isSyncing = false, result = result) }
-
-                if (result is SyncResult.Success) {
-                    captureModAssociation(saveFolderName)
-                }
-
-                val success = result is SyncResult.Success
-                val message = when (result) {
-                    is SyncResult.Success -> result.message
-                    is SyncResult.Error -> result.message
-                    is SyncResult.NeedsConflictResolution -> context.getString(R.string.sync_conflict_detected)
-                }
-                historyStore.addEntry(saveFolderName, "push", success, message)
-            } finally { activity.close() }
-        }
-    }
-
-    /** Preview every manually initiated sync, including retries and forced conflict resolutions. */
-    fun requestSyncPreview(saveFolderName: String, direction: SyncPreviewDirection,
-                           force: Boolean = false, engine: SyncEngine = syncEngine) {
-        if (_state.value.isSyncing || _state.value.isPreviewLoading) return
-        if (fileAccessDetector.needsStoragePermission()) {
-            _state.update { it.copy(lastOperation = if (direction == SyncPreviewDirection.PULL)
-                SyncOperation.PULL else SyncOperation.PUSH,
-                lastSaveFolderName = saveFolderName, showStoragePermissionPrompt = true) }
-            return
-        }
-        reviewedEngine = engine
-        _state.update { it.copy(pendingPreview = null, previewError = null,
-            isPreviewLoading = true, result = null,
-            lastOperation = if (direction == SyncPreviewDirection.PULL) SyncOperation.PULL else SyncOperation.PUSH,
-            lastSaveFolderName = saveFolderName) }
-        viewModelScope.launch {
-            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SYNC_PREVIEW)
-            try {
-                try {
-                    val preview = engine.previewChanges(saveFolderName, direction, force)
-                    _state.update { it.copy(isPreviewLoading = false, pendingPreview = preview) }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    AppLogger.w(TAG, "Sync preview unavailable", e)
-                    _state.update { it.copy(isPreviewLoading = false,
-                        previewError = "Cannot safely preview sync. Nothing was changed.") }
-                }
-            } finally { activity.close() }
-        }
-    }
-
-    fun discardSyncPreview() {
-        _state.update { it.copy(pendingPreview = null, previewError = null) }
-    }
-
-    fun approveSyncPreview() {
-        if (_state.value.isSyncing || _state.value.isPreviewLoading) return
-        val preview = _state.value.pendingPreview ?: return
-        _state.update { it.copy(pendingPreview = null) }
-        when (preview.direction) {
-            SyncPreviewDirection.PULL -> pullSave(preview.saveFolder, preview.force, reviewedEngine,
-                approvedPreview = preview)
-            SyncPreviewDirection.PUSH -> pushSave(preview.saveFolder, preview.force, reviewedEngine,
-                approvedPreview = preview)
         }
     }
 
@@ -235,18 +138,19 @@ class SyncDetailViewModel(
         if (_state.value.isSyncing) return
         val folder = _state.value.lastSaveFolderName ?: return
         when (_state.value.lastOperation) {
-            SyncOperation.PULL -> requestSyncPreview(folder, SyncPreviewDirection.PULL)
-            SyncOperation.PUSH -> requestSyncPreview(folder, SyncPreviewDirection.PUSH)
+            SyncOperation.PULL -> requestSync(folder, SyncPreviewDirection.PULL)
+            SyncOperation.PUSH -> requestSync(folder, SyncPreviewDirection.PUSH)
             null -> Unit
         }
     }
 
     fun forceSync() {
-        if (_state.value.isSyncing) return
-        val folder = _state.value.lastSaveFolderName ?: return
-        when (_state.value.lastOperation) {
-            SyncOperation.PULL -> requestSyncPreview(folder, SyncPreviewDirection.PULL, force = true)
-            SyncOperation.PUSH -> requestSyncPreview(folder, SyncPreviewDirection.PUSH, force = true)
+        val current = _state.value
+        val folder = current.lastSaveFolderName ?: return
+        val conflict = current.result as? SyncResult.NeedsConflictResolution ?: return
+        when (current.lastOperation) {
+            SyncOperation.PULL -> resolveConflict(folder, SyncPreviewDirection.PULL, conflict)
+            SyncOperation.PUSH -> resolveConflict(folder, SyncPreviewDirection.PUSH, conflict)
             null -> Unit
         }
     }
@@ -287,8 +191,8 @@ class SyncDetailViewModel(
         val folder = _state.value.lastSaveFolderName ?: return
         val freshEngine: SyncEngine = get()
         when (_state.value.lastOperation) {
-            SyncOperation.PULL -> requestSyncPreview(folder, SyncPreviewDirection.PULL, engine = freshEngine)
-            SyncOperation.PUSH -> requestSyncPreview(folder, SyncPreviewDirection.PUSH, engine = freshEngine)
+            SyncOperation.PULL -> requestSync(folder, SyncPreviewDirection.PULL, engine = freshEngine)
+            SyncOperation.PUSH -> requestSync(folder, SyncPreviewDirection.PUSH, engine = freshEngine)
             null -> Unit
         }
     }
@@ -320,7 +224,7 @@ class SyncDetailViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val association = modDataStore.getSaveModAssociation(saveFolderName) ?: return@launch
-                val currentMods = modFileManager.listInstalledMods()
+                val currentMods = modFileManager.observeInstalledModsForCatalog()
                     .filter { it.enabled }
                 val currentModIds = currentMods.map { it.manifest.uniqueID.lowercase() }.toSet()
                 val associatedModIds = association.enabledMods.map { it.uniqueID.lowercase() }.toSet()
@@ -354,7 +258,7 @@ class SyncDetailViewModel(
     private fun captureModAssociation(saveFolderName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val currentMods = modFileManager.listInstalledMods()
+                val currentMods = modFileManager.observeInstalledModsForCatalog()
                     .filter { it.enabled }
                     .map {
                         AssociatedMod(

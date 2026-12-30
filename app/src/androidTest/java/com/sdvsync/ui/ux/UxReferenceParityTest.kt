@@ -89,7 +89,7 @@ class UxReferenceParityTest {
         selectTab(BottomTab.DOWNLOAD, "cinderbox.screen.game")
         rule.onNodeWithTag("cinderbox.game.download-action").assertExists()
         rule.onNodeWithText("Connect Steam to download").assertExists()
-        rule.onNodeWithText("Review download requirements").assertDoesNotExist()
+        rule.onNodeWithText("Download setup").assertDoesNotExist()
         capture("game")
     }
 

@@ -23,24 +23,55 @@ private fun categoryLabel(path: String) = path.ifEmpty { "Mods root" }
 private fun visibleCategory(path: String) = path.split('/').none { it.startsWith(".") || it.endsWith(".disabled", true) }
 
 @Composable
-internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, onClose: () -> Unit) {
+internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, initialCategory: String? = null, initialScope: String? = null, initialWitness: Map<String, String> = emptyMap(), onClose: () -> Unit) {
     val state by model.organization.collectAsState()
+    val modsState by model.state.collectAsState()
     var selected by remember { mutableStateOf(initialSelection.map(ModSelectionPolicy::normalized).toSet()) }
-    var tab by remember { mutableStateOf(0) }
-    var category by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(if (initialCategory == null) 0 else 1) }
+    var category by remember { mutableStateOf(initialCategory.orEmpty()) }
     var search by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var choosingCategory by remember { mutableStateOf(false) }
-    var stopped by remember(state.preview, state.recoveryPending) { mutableStateOf(false) }
+    var deleteCategory by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { model.loadOrganization() }
     val inventory = state.inventory
     val categories = remember(inventory) { listOf("") + inventory?.categories.orEmpty().filter(::visibleCategory) }
-    LaunchedEffect(categories) { if (category !in categories) category = "" }
+    LaunchedEffect(categories, inventory) { if (inventory != null && category !in categories) category = "" }
     LaunchedEffect(inventory) {
-        if (inventory != null) selected = selected.intersect(inventory.installed.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet())
+        if (inventory != null) selected = selected.intersect(inventory.installed.groupingBy {
+            ModSelectionPolicy.normalized(it.manifest.uniqueID)
+        }.eachCount().filter { (id, count) -> count == 1 && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) }.keys)
     }
-    val busy = state.loading || state.committing
-    val preview = state.preview
+    val busy = state.loading || state.committing || modsState.isApplyingBulkSelection || modsState.profileTransitionActive
+    var openedScope by remember { mutableStateOf(initialScope ?: modsState.folderScope.takeIf { initialCategory == null }) }
+    LaunchedEffect(inventory?.scope) {
+        // The explicit provider-recovery entry may open without a confirmed display
+        // scope. Pin its first successfully verified organization inventory instead.
+        if (openedScope == null && initialCategory == null) openedScope = inventory?.scope
+    }
+    val initialSelectionReady = remember(initialWitness, modsState.installedMods, inventory) {
+        initialWitness.isEmpty() || (
+            com.sdvsync.mods.LocalSelectionIdentity.eligible(modsState.installedMods).entries.containsAll(initialWitness.entries) &&
+                (inventory == null || initialWitness.keys.all { id ->
+                    val displayed = modsState.installedMods.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }
+                    val observed = inventory.installed.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }
+                    displayed != null && observed != null && displayed.folderName == observed.folderName &&
+                        displayed.manifest.version == observed.manifest.version
+                }))
+    }
+    val scopeReady = initialSelectionReady && inventory?.scope != null && inventory.scope == openedScope &&
+        (modsState.folderScope == null || inventory.scope == modsState.folderScope)
+    val membershipReady = scopeReady && modsState.folderScope == openedScope
+    val uniqueIds = remember(inventory) { inventory?.installed.orEmpty().groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+        .eachCount().filter { (id, count) -> count == 1 && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) }.keys }
+    fun execute(request: OrganizationRequest) {
+        val observed = inventory ?: return
+        if (!scopeReady) return
+        val paths = if (request.action == OrganizationAction.MOVE) observed.installed
+            .filter { ModSelectionPolicy.normalized(it.manifest.uniqueID) in request.selectedIds }
+            .associate { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.folderName } else emptyMap()
+        model.executeOrganization(request.copy(expectedScope = observed.scope, expectedPaths = paths))
+    }
     Dialog(onDismissRequest = { if (!state.committing) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
             dismissOnBackPress = !state.committing)) {
@@ -48,46 +79,24 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (preview != null) "Review folder changes" else "Organize mods",
+                    Text("Organize mods",
                         style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClose, enabled = !state.committing) { Text("Close") }
                 }
+                if (!initialSelectionReady) Text("Selected mod instances changed. Close and select again.", color = MaterialTheme.colorScheme.error)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 state.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                modsState.profileMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurface) }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 if (state.recoveryPending) {
                     Text("Interrupted organization operation", style = MaterialTheme.typography.titleMedium)
                     Text("Normal Mods operations are blocked until the rollback can be verified. Do not manually delete transaction evidence.")
                     Spacer(Modifier.weight(1f))
-                    StoppedGameConfirmation(stopped, { stopped = it }, !busy)
-                    Button(onClick = { model.recoverOrganization(stopped) }, enabled = stopped && !busy && !BuildConfig.CBNX_LAB,
-                        modifier = Modifier.fillMaxWidth().testTag("cbmod10.recover")) { Text("Review and recover original folders") }
-                } else if (preview != null) {
-                    Text("${preview.steps.size} folder changes · ${preview.affectedMods} affected mods",
-                        style = MaterialTheme.typography.titleMedium)
-                    Text("${preview.provider} · File witness: ${preview.filesystemWitness.take(12)}…", style = MaterialTheme.typography.bodySmall)
-                    Text("Original paths and file bytes are rechecked before committing. No overwrite or recursive deletion.",
-                        style = MaterialTheme.typography.bodySmall)
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(preview.steps) { step ->
-                            Text(when {
-                                step.from.isEmpty() -> "Create ${step.to}"
-                                step.to.isEmpty() -> "Remove empty ${step.from}"
-                                else -> "${step.from} → ${step.to}"
-                            }, style = MaterialTheme.typography.bodyMedium)
-                            HorizontalDivider()
-                        }
-                    }
-                    StoppedGameConfirmation(stopped, { stopped = it }, !busy)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = model::dismissOrganizationPreview, enabled = !busy,
-                            modifier = Modifier.weight(1f), border = null) { Text("Back") }
-                        Button(onClick = { model.confirmOrganization(preview, stopped) },
-                            enabled = stopped && !busy && !BuildConfig.CBNX_LAB,
-                            modifier = Modifier.weight(1f).testTag("cbmod10.apply")) { Text("Apply changes") }
-                    }
+                    Button(onClick = { model.recoverOrganization(true) }, enabled = !busy && !BuildConfig.CBNX_LAB,
+                        modifier = Modifier.fillMaxWidth().testTag("cbmod10.recover")) { Text("Recover original folders") }
                 } else if (inventory != null) {
                     Text("Storage provider: ${inventory.provider}", style = MaterialTheme.typography.bodySmall)
+                    if (!scopeReady) Text("Refresh the original Mods storage before changing folders.", color = MaterialTheme.colorScheme.error)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Move mods") }
                         else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f), border = null) { Text("Move mods") }
@@ -108,7 +117,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${selected.size} selected", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             TextButton(onClick = {
-                                val ids = filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
+                                val ids = filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter { it in uniqueIds }.toSet()
                                 if ((selected + ids).size <= ModSelectionPolicy.MAX_SELECTION) selected += ids
                             }, enabled = (selected + filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }).size <= ModSelectionPolicy.MAX_SELECTION) { Text("Select visible") }
                             TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
@@ -119,23 +128,21 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(checked = id in selected, onCheckedChange = { enabled ->
                                         if (enabled && selected.size < ModSelectionPolicy.MAX_SELECTION) selected += id else if (!enabled) selected -= id
-                                    }, enabled = !busy && (id in selected || selected.size < ModSelectionPolicy.MAX_SELECTION))
+                                    }, enabled = !busy && id in uniqueIds && (id in selected || selected.size < ModSelectionPolicy.MAX_SELECTION))
                                     Column(Modifier.weight(1f)) {
                                         Text(mod.manifest.name, style = MaterialTheme.typography.titleSmall)
-                                        Text("${mod.folderName} · ${if (mod.enabled) "enabled" else "disabled"}", style = MaterialTheme.typography.bodySmall)
+                                        Text("${mod.folderName} · ${if (modsState.pendingMembership[id] ?: modsState.installedMods.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }?.enabled ?: mod.enabled) "enabled" else "disabled"}", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.ENABLE,
-                                selectedIds = selected)) }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Enable") }
-                            TextButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.DISABLE,
-                                selectedIds = selected)) }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Disable") }
+                            TextButton(onClick = { model.changeScopedWorkspaceMembership(selected, true, openedScope) }, enabled = selected.isNotEmpty() && !busy && membershipReady, modifier = Modifier.weight(1f)) { Text("Enable") }
+                            TextButton(onClick = { model.changeScopedWorkspaceMembership(selected, false, openedScope) }, enabled = selected.isNotEmpty() && !busy && membershipReady, modifier = Modifier.weight(1f)) { Text("Disable") }
                         }
-                        Button(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.MOVE,
-                            selectedIds = selected, destinationCategory = category)) }, enabled = selected.isNotEmpty() && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.move-preview")) { Text("Review move (${selected.size})") }
+                        Button(onClick = { execute(OrganizationRequest(OrganizationAction.MOVE,
+                            selectedIds = selected, destinationCategory = category)) }, enabled = selected.isNotEmpty() && !busy && scopeReady,
+                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.move-preview")) { Text("Move (${selected.size})") }
                     } else {
                         Text("Create a child category, rename the selected category or remove it only when completely empty.",
                             style = MaterialTheme.typography.bodySmall)
@@ -144,26 +151,25 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         val validName = name.isNotBlank() && '/' !in name && '\\' !in name
                         Button(onClick = {
                             val path = if (category.isEmpty()) name else "$category/$name"
-                            model.previewOrganization(OrganizationRequest(OrganizationAction.CREATE_CATEGORY, destinationCategory = path))
-                        }, enabled = validName && !busy, modifier = Modifier.fillMaxWidth().testTag("cbmod10.create-preview")) {
-                            Text("Review create category")
+                            execute(OrganizationRequest(OrganizationAction.CREATE_CATEGORY, destinationCategory = path))
+                        }, enabled = validName && !busy && scopeReady, modifier = Modifier.fillMaxWidth().testTag("cbmod10.create-preview")) {
+                            Text("Create category")
                         }
                         OutlinedButton(onClick = {
                             val parent = category.substringBeforeLast('/', "")
                             val path = if (parent.isEmpty()) name else "$parent/$name"
-                            model.previewOrganization(OrganizationRequest(OrganizationAction.RENAME_CATEGORY,
+                            execute(OrganizationRequest(OrganizationAction.RENAME_CATEGORY,
                                 sourceCategory = category, destinationCategory = path))
-                        }, enabled = category.isNotEmpty() && validName && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.rename-preview"), border = null) { Text("Review rename category") }
-                        OutlinedButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.REMOVE_EMPTY_CATEGORY,
-                            sourceCategory = category)) }, enabled = category.isNotEmpty() && !busy,
-                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.remove-preview"), border = null) { Text("Review remove empty category") }
+                        }, enabled = category.isNotEmpty() && validName && !busy && scopeReady,
+                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.rename-preview"), border = null) { Text("Rename category") }
+                        OutlinedButton(onClick = { deleteCategory = category }, enabled = category.isNotEmpty() && !busy && scopeReady,
+                            modifier = Modifier.fillMaxWidth().testTag("cbmod10.remove-preview"), border = null) { Text("Remove empty category") }
                         Spacer(Modifier.weight(1f))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = model::loadOrganization, enabled = !busy) { Text("Refresh folders") }
-                        TextButton(onClick = { model.previewOrganization(OrganizationRequest(OrganizationAction.UNDO)) },
-                            enabled = inventory.hasUndo && !busy, modifier = Modifier.testTag("cbmod10.undo")) { Text("Undo last operation") }
+                        TextButton(onClick = { execute(OrganizationRequest(OrganizationAction.UNDO)) },
+                            enabled = inventory.hasUndo && !busy && scopeReady, modifier = Modifier.testTag("cbmod10.undo")) { Text("Undo last operation") }
                     }
                     Text("Undo is available only while affected folder bytes remain unchanged.", style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -173,6 +179,15 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                 }
             }
         }
+    }
+    deleteCategory?.let { path ->
+        AlertDialog(onDismissRequest = { deleteCategory = null }, title = { Text("Remove $path?") },
+            text = { Text("Only this empty folder will be removed. Nonempty folders are refused.") },
+            confirmButton = { TextButton(onClick = {
+                deleteCategory = null
+                execute(OrganizationRequest(OrganizationAction.REMOVE_EMPTY_CATEGORY, sourceCategory = path))
+            }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { deleteCategory = null }) { Text("Cancel") } })
     }
     if (choosingCategory) CategoryPicker(categories, category, onClose = { choosingCategory = false }) {
         category = it; choosingCategory = false
@@ -192,70 +207,16 @@ private fun CategoryPicker(categories: List<String>, selected: String, onClose: 
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), label = { Text("Search categories") })
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(categories.filter { categoryLabel(it).contains(query, true) }) { path ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val matching = categories.filter { categoryLabel(it).contains(query, true) }.toSet()
+                    val ancestors = com.sdvsync.mods.InventoryIndexPolicy.parentCategories(matching)
+                    val visible = categories.filter { it.isEmpty() || it in matching || it in ancestors }.sorted()
+                    items(visible, key = { it }) { path ->
+                        Row(Modifier.fillMaxWidth().padding(start = ((path.count { it == '/' } + if (path.isEmpty()) 0 else 1).coerceAtMost(6) * 12).dp),
+                            verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = selected == path, onClick = { onSelect(path) })
-                            TextButton(onClick = { onSelect(path) }, modifier = Modifier.weight(1f)) { Text(categoryLabel(path)) }
+                            TextButton(onClick = { onSelect(path) }, modifier = Modifier.weight(1f)) { Text(path.substringAfterLast('/').ifEmpty { "Mods root" }) }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StoppedGameConfirmation(stopped: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = stopped, onCheckedChange = onChange, enabled = enabled,
-            modifier = Modifier.testTag("cbmod10.stopped-ack"))
-        Text("I have fully closed Cinderbox and Stardew Valley and will keep them closed until this operation finishes.",
-            style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-internal fun ReviewedBulkDialog(preview: ModBulkPreview, model: ModManagerViewModel,
-                                observation: GameSessionObservation?, checking: Boolean, applying: Boolean) {
-    var stopped by remember(preview) { mutableStateOf(false) }
-    Dialog(onDismissRequest = { if (!applying) model.dismissBulkPreview() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
-            dismissOnBackPress = !applying)) {
-        Surface(Modifier.fillMaxSize().testTag("cbmod10.bulk-review")) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (preview.productionInventory) "Review bulk folder changes" else "Bulk preview only",
-                    style = MaterialTheme.typography.titleLarge)
-                Text("${preview.selectedIds.size} selected · ${preview.steps.size} changes")
-                Text("No folders were changed during preview. " +
-                    if (preview.filesystemWitness != null) "Folder bytes verified: ${preview.filesystemWitness.take(12)}…" else "No file witness available.",
-                    style = MaterialTheme.typography.bodySmall)
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(preview.blockers) { issue ->
-                        Text("Blocked: ${issue.mod} — ${issue.message}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    items(preview.steps) { step ->
-                        Text("${step.name}: ${step.fromFolder} → ${step.toFolder}", style = MaterialTheme.typography.bodyMedium)
-                        HorizontalDivider()
-                    }
-                }
-                Text(when (observation) {
-                    GameSessionObservation.RUNNING -> "Game process observed. Close it before proceeding."
-                    GameSessionObservation.NOT_OBSERVED -> "No known process observed; this is not proof of safe idle."
-                    else -> "No independent idle proof; explicit stopped-game confirmation is required."
-                }, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = model::checkGameStatusForBulk, enabled = !checking && !applying && preview.filesystemWitness != null) {
-                    Text("Check game status")
-                }
-                if (checking || applying) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (preview.productionInventory) StoppedGameConfirmation(stopped, { stopped = it }, !checking && !applying)
-                else Text("Live bulk apply is not enabled in the isolated fixture/lab.", style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = model::dismissBulkPreview, enabled = !applying, modifier = Modifier.weight(1f), border = null) { Text("Close preview") }
-                    if (preview.productionInventory) Button(onClick = { model.confirmReviewedSelection(preview, stopped) },
-                        enabled = stopped && !checking && !applying && observation != GameSessionObservation.RUNNING &&
-                            preview.blockers.isEmpty() && preview.steps.isNotEmpty() && preview.filesystemWitness != null && !BuildConfig.CBNX_LAB,
-                        modifier = Modifier.weight(1f).testTag("cbmod10.apply-bulk")) { Text("Apply changes") }
                 }
             }
         }

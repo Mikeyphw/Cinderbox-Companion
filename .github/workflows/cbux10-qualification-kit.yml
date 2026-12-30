@@ -1,0 +1,76 @@
+name: CB-UX10 Physical Qualification Kit (prepare only)
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 'Successful canonical Build Debug APK run from this exact commit'
+        required: true
+        type: string
+      confirm:
+        description: 'Type CBUX10_PREPARE_ONLY'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    if: github.repository == 'Mikeyphw/Cinderbox-Companion' && inputs.confirm == 'CBUX10_PREPARE_ONLY'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Install APK verification tools
+        run: sdkmanager --install 'build-tools;35.0.0'
+      - name: Verify canonical workflow identity and download exact build artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$BUILD_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/ux10-run.json"
+          python3 - "$RUNNER_TEMP/ux10-run.json" "$BUILD_RUN" "$GITHUB_SHA" "$GITHUB_REPOSITORY" <<'PY'
+          import json, sys
+          row = json.load(open(sys.argv[1]))
+          assert str(row["id"]) == sys.argv[2]
+          assert row["head_sha"] == sys.argv[3]
+          assert row["repository"]["full_name"] == sys.argv[4]
+          assert row["status"] == "completed" and row["conclusion"] == "success"
+          assert row["path"].split("@")[0] == ".github/workflows/build.yml"
+          PY
+          mkdir -p "$RUNNER_TEMP/ux10/app" "$RUNNER_TEMP/ux10/test"
+          gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --name debug-apk --dir "$RUNNER_TEMP/ux10/app"
+          gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --name m14-androidtest-apk --dir "$RUNNER_TEMP/ux10/test"
+      - name: Bind both APKs, signer and exact source (no device action)
+        shell: bash
+        env:
+          BUILD_RUN: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_cbux*.py' -v
+          shopt -s nullglob
+          app=("$RUNNER_TEMP"/ux10/app/*.apk)
+          test_apk=("$RUNNER_TEMP"/ux10/test/*.apk)
+          test "${#app[@]}" -eq 1
+          test "${#test_apk[@]}" -eq 1
+          python3 scripts/devtool/cbux10_qualification.py prepare \
+            --app "${app[0]}" --test "${test_apk[0]}" \
+            --provenance "$RUNNER_TEMP/ux10/app/M3_PROVENANCE.json" \
+            --source "$GITHUB_SHA" --output "$RUNNER_TEMP/ux10/CBUX10_KIT.json"
+          python3 - "$RUNNER_TEMP/ux10/CBUX10_KIT.json" "$BUILD_RUN" <<'PY'
+          import json, sys
+          assert json.load(open(sys.argv[1]))["run_id"] == sys.argv[2]
+          PY
+      - name: Upload CB-UX10 receipt (no installation or publication)
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cbux10-qualification-kit
+          path: ${{ runner.temp }}/ux10/CBUX10_KIT.json
+          if-no-files-found: error
+          retention-days: 14

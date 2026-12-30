@@ -11,8 +11,8 @@ class RemovalContracts(unittest.TestCase):
         self.assertIn('review.existingDigest, review.storageBinding', manager)
         self.assertIn('check(stopped)', manager)
         screen = read('ui/screens/InstalledModDetailScreen.kt')
-        self.assertIn('enabled = stopped && !state.removalBusy', screen)
-        self.assertIn('viewModel.confirmRemove(stopped)', screen)
+        self.assertIn('if (state.showRemoveDialog)', screen)
+        self.assertIn('viewModel.confirmRemove(true)', screen)
     def test_snapshot_precedes_journal_and_hold_is_recoverable(self):
         tx = read('mods/ModBatchTransaction.kt')
         self.assertIn('snapshot(BatchSnapshotSource(name, target, old))', tx)
