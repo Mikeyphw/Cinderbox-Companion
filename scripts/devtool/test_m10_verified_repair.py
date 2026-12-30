@@ -24,12 +24,17 @@ class M10Contracts(unittest.TestCase):
         for marker in ('atomicReplace(', 'target.delete()', 'writeJournal('):
             self.assertNotIn(marker,preview)
         self.assertIn('items.map { GameRepairChange',preview)
-    def test_ui_requires_explicit_review(self):
+    def test_ui_direct_repair_and_recovery(self):
         ui=read('app/src/main/java/com/sdvsync/ui/screens/InstallationHealthScreen.kt')
-        for mark in ('Preview verified repair','Review selective game repair',
-                     'Approve repair','repairEngine.preview(', 'repairEngine.apply(preview)',
-                     'repairEngine.recover()', 'items(preview.changes)'):
+        for mark in ('Repair game files', 'repairEngine.repair(source, target)', 'repairEngine.recover()',
+                     'GameSessionObservation.RUNNING', 'CinderboxLabBoundary.requirePrivate(target)'):
             self.assertIn(mark,ui)
+        self.assertNotIn('Approve repair',ui)
+        engine=read('app/src/main/java/com/sdvsync/download/VerifiedGameRepair.kt')
+        command=engine.split('fun repair(sourceDir:',1)[1].split('private fun commit(',1)[0]
+        self.assertEqual(command.count('collect(source, dest)'),1)
+        self.assertLess(command.index('check(recover())'),command.index('commit(source, dest'))
+        self.assertIn('beforeMutation()',command)
     def test_unit_tests_and_both_ci_workflows(self):
         tests=read('app/src/test/java/com/sdvsync/download/VerifiedGameRepairTest.kt')
         for mark in ('processDeathBetweenWritesRollsBack','externalEditsAfterCrashBlockAllRollback',

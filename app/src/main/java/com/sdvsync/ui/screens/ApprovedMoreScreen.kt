@@ -173,7 +173,7 @@ fun ApprovedMoreInfoScreen(topic: String, onBack: () -> Unit) {
             Text("You can browse local saves and mods without a Steam account.", color = Dark.Muted)
             Text("Steam authentication is optional. A connection does not automatically authorize game downloads or cloud synchronization.",
                 color = Dark.Muted)
-            Text("Nexus, Root, Shizuku and storage permissions must be configured explicitly in advanced settings. Review proposed file changes before applying them.",
+            Text("Nexus, Root, Shizuku and storage permissions must be configured explicitly in advanced settings. Explicit file actions validate changes and stop for conflicts when needed.",
                 color = Dark.Muted)
             Text("Installed files and manifest dependencies are not proof of Android runtime compatibility.",
                 color = Dark.Muted)

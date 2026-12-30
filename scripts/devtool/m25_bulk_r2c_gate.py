@@ -24,7 +24,7 @@ assert 'fun applyBulk' not in vm
 assert 'commitIsolatedBulkFixture' not in vm
 assert 'commitIsolatedBulkFixture' not in screen
 assert 'viewModel.applyBulk' not in screen
-assert 'Bulk preview only' in screen and 'Live bulk apply is not enabled' in screen
+assert 'model.executeOrganization(' in screen and 'fileManager.commitOrganization(plan, true, observation)' in vm
 assert 'private var isolatedBulkReview' in manager
 cases=re.findall(r'@Test fun (\w+)\(',tests)
 assert len(cases)==8 and len(set(cases))==8,cases

@@ -106,7 +106,7 @@ class SaveBackupManager(private val context: Context) {
      * Create a backup from in-memory save data.
      * Cleans up partial writes on failure.
      */
-    fun backupSaveData(saveFolderName: String, files: Map<String, ByteArray>): File {
+    @Synchronized fun backupSaveData(saveFolderName: String, files: Map<String, ByteArray>): File {
         check(recoverInterruptedLocalRestore()) { "Previous save restore needs review" }
         safeName(saveFolderName)
         files.keys.forEach(::safeName)
@@ -115,15 +115,21 @@ class SaveBackupManager(private val context: Context) {
         check(space.sufficient == true) { "Insufficient storage for backup: ${space.detail}" }
         AppLogger.d(TAG, "backupSaveData: starting backup of $saveFolderName (${files.size} files)")
         require(files.isNotEmpty()) { "Cannot back up an empty save" }
-        val backupDir = createBackupDirectory(saveFolderName)
-
+        val parent = File(backupRoot, saveFolderName)
+        require(!Files.isSymbolicLink(backupRoot.toPath()) && !Files.isSymbolicLink(parent.toPath())) { "Unsafe backup path" }
+        Files.createDirectories(parent.toPath())
+        val staged = Files.createTempDirectory(parent.toPath(), ".pending-save-").toFile()
+        val backupDir = File(parent, LocalDateTime.now().format(DATE_FORMAT) + "-" + java.util.UUID.randomUUID())
         try {
             for ((filename, data) in files) {
-                File(backupDir, filename).writeBytes(data)
+                val target = File(staged, filename)
+                target.outputStream().use { it.write(data); it.fd.sync() }
+                check(target.readBytes().contentEquals(data)) { "Backup file failed verification" }
             }
+            check(staged.renameTo(backupDir)) { "Cannot publish verified backup" }
         } catch (e: Exception) {
             AppLogger.e(TAG, "backupSaveData: failed for $saveFolderName", e)
-            backupDir.deleteRecursively()
+            staged.deleteRecursively()
             throw e
         }
 
@@ -150,7 +156,7 @@ class SaveBackupManager(private val context: Context) {
         require(!Files.isSymbolicLink(saveBackupDir.toPath())) { "Unsafe retained save directory" }
         if (!saveBackupDir.exists()) return emptyList()
         return checkNotNull(saveBackupDir.listFiles()) { "Cannot list retained backups" }
-            .filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            .filter { it.isDirectory && !it.name.startsWith(".pending-save-") && !Files.isSymbolicLink(it.toPath()) }
             .sortedByDescending { it.name }
     }
 
@@ -163,6 +169,18 @@ class SaveBackupManager(private val context: Context) {
             .filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) &&
                 runCatching { safeName(it.name) }.isSuccess }
             .associate { it.name to listBackups(it.name).size }.filterValues { it > 0 }
+    }
+
+    /** Use the existing journaled direct restore transaction for an exact authorized save write.
+     * Caller has retained the original bytes first. No retention pruning during activation. */
+    @Synchronized internal fun writeDirectSave(target: File, existed: Boolean,
+        original: Map<String, ByteArray>, incoming: Map<String, ByteArray>, beforePublish: () -> Unit) {
+        val stage = Files.createTempDirectory(context.filesDir.toPath(), "direct-save-input-").toFile()
+        try {
+            incoming.forEach { (name, bytes) -> safeName(name); File(stage, name).writeBytes(bytes) }
+            check(restoreTransaction.restore(stage, target, expectedOriginal = original,
+                expectedPresent = existed, expectedIncoming = incoming, beforePublish = beforePublish)) { "Save transaction failed" }
+        } finally { stage.deleteRecursively() }
     }
 
     /**

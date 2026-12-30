@@ -23,6 +23,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
@@ -80,6 +82,9 @@ fun ApprovedSavesScreen(
     onFixAccess: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importSelectedBundle)
+    }
     var legacyCloudSelected by rememberSaveable { mutableStateOf(false) }
     val cloudSelected = workspaceTab == WorkspaceTab.CLOUD || (workspaceTab == null && legacyCloudSelected)
     var search by rememberSaveable { mutableStateOf("") }
@@ -118,6 +123,13 @@ fun ApprovedSavesScreen(
             start = 18.dp, end = 18.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (state.isImporting || state.importResult != null) item {
+            if (state.isImporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.importResult?.let { message ->
+                Text(message, color = Dark.Ink)
+                TextButton(onClick = viewModel::clearImportResult) { Text("Dismiss") }
+            }
+        }
         if (workspaceTab == null) item {
             CinderboxBrandTopBar(
                 subtitle = "LOCAL & CLOUD",
@@ -134,7 +146,12 @@ fun ApprovedSavesScreen(
                     Icon(if (cloudSelected) Icons.Outlined.History else Icons.Outlined.Backup,
                         if (cloudSelected) "Sync history" else "Backups")
                 }
-                if (!cloudSelected) IconButton(onClick = onOpenAdvancedSaves) { Icon(Icons.Outlined.MoreVert, "Import and manage saves") }
+                if (!cloudSelected) {
+                    IconButton(enabled = !state.isImporting, onClick = {
+                        importer.launch(arrayOf("application/zip", "application/octet-stream"))
+                    }) { Icon(Icons.Outlined.FileUpload, "Import save bundle") }
+                    IconButton(onClick = onOpenAdvancedSaves) { Icon(Icons.Outlined.MoreVert, "Advanced saves") }
+                }
             }
         }
         if (workspaceTab == null) item {
@@ -310,16 +327,16 @@ private fun ApprovedSaveRow(save: SaveEntry, isCloud: Boolean, isSteamConnected:
             }
         }
         if (save.hasLocal && !canSync) IconButton(onClick = onOpenBackups) { Icon(Icons.Outlined.Backup, "Backups for $farmName") }
-        if (canSync) IconButton(onClick = onReviewSync) { Icon(Icons.Outlined.Sync, "Review sync for $farmName") }
+        if (canSync) IconButton(onClick = onReviewSync) { Icon(Icons.Outlined.Sync, "Sync $farmName") }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Options for $farmName") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Review save details") }, onClick = { menu = false; onOpenSaveReview() })
+                DropdownMenuItem(text = { Text("Save details") }, onClick = { menu = false; onOpenSaveReview() })
                 if (save.hasLocal) {
                     DropdownMenuItem(text = { Text("View farm") }, onClick = { menu = false; onOpenSave() })
                     DropdownMenuItem(text = { Text("Backups") }, onClick = { menu = false; onOpenBackups() })
                 }
-                if (canSync) DropdownMenuItem(text = { Text("Review sync") }, onClick = { menu = false; onReviewSync() })
+                if (canSync) DropdownMenuItem(text = { Text("Sync options") }, onClick = { menu = false; onReviewSync() })
             }
         }
     }

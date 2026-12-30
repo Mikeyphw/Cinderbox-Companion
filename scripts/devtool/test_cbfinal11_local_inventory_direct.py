@@ -9,7 +9,7 @@ class LocalInventoryDirect(unittest.TestCase):
         manager = read('mods/ModFileManager.kt')
         vm = read('ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('@Volatile private var displaySnapshot', manager)
-        self.assertIn('DisplaySnapshot(revision, installed.toList())', manager)
+        self.assertIn('DisplaySnapshot(revision, indexed ?: it, categories)', manager)
         self.assertIn('cached.mods.filterNot', manager)
         entry = vm.split('fun setLocalInventoryVisible',1)[1].split('private fun reconcileInventoryChange',1)[0]
         self.assertNotIn('invalidateDisplayInventory', entry)
@@ -17,7 +17,7 @@ class LocalInventoryDirect(unittest.TestCase):
         ensure = vm.split('private fun ensureLocalInventory',1)[1].split('fun loadInstalledMods',1)[0]
         self.assertIn('cachedDisplayInventory()', ensure)
         self.assertIn('applyInstalledResults(cached.mods, complete = true)', ensure)
-        self.assertIn('else loadInstalledMods()', ensure)
+        self.assertIn('else loadInstalledMods(forceManifestRead = false)', ensure)
         self.assertIn('fileManager.invalidateDisplayInventory()', vm)
         self.assertIn('if (newInventory) restoreCachedUpdateMetadata()', ensure)
         self.assertIn('observedRevision = fileManager.inventoryChanges.value.revision', vm.split('catch (e: Exception) {\n                AppLogger.e(TAG, "Failed to load mods"',1)[1].split('finally',1)[0])
@@ -25,10 +25,11 @@ class LocalInventoryDirect(unittest.TestCase):
         controls = read('ui/screens/LocalProfileControls.kt')
         self.assertIn('model.changeWorkspaceMembership(request.ids, request.enable', controls)
         self.assertNotIn('model.previewWorkspaceMembership', controls)
-        self.assertIn('LoadoutReviewDialog(approved.plan', controls)
+        self.assertNotIn('LoadoutReviewDialog(', controls)
+        self.assertIn('model.selectWorkspaceProfile(profile, onApplied)', controls)
         vm = read('ui/viewmodels/ModManagerViewModel.kt')
         action = vm.split('fun changeWorkspaceMembership',1)[1].split('suspend fun applyWorkspaceProfile',1)[0]
-        self.assertIn('fileManager.previewMembership', action)
+        self.assertIn('fileManager.previewWorkspaceDeployment', action)
         self.assertIn('applyWorkspaceProfile(review, stopped = true)', action)
         self.assertNotIn('loadInstalledMods()', action)
         fm = read('mods/ModFileManager.kt')
@@ -39,7 +40,7 @@ class LocalInventoryDirect(unittest.TestCase):
         self.assertIn('physicalWitness(physical) == plan.filesystemWitness', commit)
         self.assertIn('complete = true', commit)
     def test_batch_and_collapsed_metadata(self):
-        ui = read('ui/screens/MyModsScreen.kt')
+        ui = read('ui/screens/MyModsScreen.kt') + read('ui/screens/LocalSelectionBar.kt')
         for label in ('Select mods', 'Enable all', 'Disable all', 'Enable selected', 'Disable selected'):
             self.assertIn(label, ui)
         row = read('ui/screens/LocalModInlineRow.kt')

@@ -36,7 +36,7 @@ def check(root:Path=ROOT):
         assert text in login,'UX09C02_STEAM_FLOW_LOST:'+text
     for text in ('viewModel.confirmPendingReview(state, it)','viewModel.discardPendingReview(state)',
                  'viewModel.restoreRetainedSnapshot','viewModel.importFromUri',
-                 'viewModel.previewPortableImport','ReviewedBulkDialog('):
+                 'viewModel.previewPortableImport','viewModel.changeRowWorkspaceMembership('):
         assert text in mods,'UX09C02_MOD_REVIEW_LOST:'+text
     for text in ('onBack = onBack','onBackups = { viewModel.refreshSafetyState(); showSnapshots = true }',
                  'onUpdates = { viewModel.checkForUpdates() }','onBrowse = onBrowseClick',

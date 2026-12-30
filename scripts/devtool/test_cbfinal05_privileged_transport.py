@@ -34,7 +34,8 @@ class PrivilegedArchiveTransport(unittest.TestCase):
         self.assertIn('length in 0..maxEntry', wire)
         self.assertIn('batchTransactions.pendingProvider()', manager)
         self.assertIn('plan.backend.id == "DIRECT" || stopped', manager)
-        self.assertIn('(!privileged || stopped)', dialog)
-        self.assertIn('autoPreview?.storageProvider != "DIRECT"', service)
+        self.assertIn('onInstall(true)', dialog)
+        self.assertIn('fileManager.requireDirectMutationAllowed()', (BASE / 'ui/viewmodels/ModManagerViewModel.kt').read_text())
+        self.assertIn('preview.storageProvider != "DIRECT"', (BASE / 'mods/AutomaticArchivePolicy.kt').read_text())
 
 if __name__ == '__main__': unittest.main()

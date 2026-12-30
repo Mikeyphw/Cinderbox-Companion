@@ -106,6 +106,12 @@ internal object PrivilegedModFolderWorker {
             val reply = when (json.getString("op")) {
                 "root" -> JSONObject().put("root", identity.first).put("key", identity.second)
                 "inventory" -> inventory(folder)
+                "manifest-fingerprints" -> {
+                    val rows = json.getJSONArray("paths")
+                    require(rows.length() in 1..ModTreePaths.MAX_MOD_FOLDERS)
+                    JSONObject().put("manifestFingerprints", JSONArray(engine.physicalManifestFingerprints(
+                        (0 until rows.length()).map { rows.getString(it) })))
+                }
                 "shape" -> {
                     engine.physicalValidate(moves(json), BulkMoveKind.valueOf(json.getString("kind")))
                     JSONObject()

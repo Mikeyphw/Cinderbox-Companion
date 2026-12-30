@@ -18,16 +18,16 @@ class ProfileWorkspace(unittest.TestCase):
         self.assertIn('profileRecoveryPending = selected.pending && !live', vm)
         body = vm.split('suspend fun applyWorkspaceProfile(', 1)[1].split('suspend fun createWorkspaceProfile(', 1)[0]
         self.assertLess(body.index('beginWorkspaceProfileTransition'), body.index('fileManager.switchReviewedLoadout'))
-        self.assertLess(body.index('check(actual == after)'), body.index('reconcileWorkspaceProfileTransition(actual)'))
+        self.assertLess(body.index('check(actual == after)'), body.index('reconcileWorkspaceProfileTransition(actual, review.deployment?.scope)'))
 
     def test_local_actions_direct_profile_switch_reviewed(self):
         screen = self.read("ui/screens/MyModsScreen.kt")
         controls = self.read("ui/screens/LocalProfileControls.kt")
         for label in ('Enable visible mods', 'Disable visible mods', 'Enable all installed mods', 'Disable all installed mods'):
             self.assertIn(label, screen)
-        self.assertIn('ProfileMembershipRequest(setOf(id), enabled)', screen)
+        self.assertIn('viewModel.changeRowWorkspaceMembership(mod, enabled, presentationScope)', screen)
         self.assertIn('model.changeWorkspaceMembership', controls)
-        self.assertIn('model.applyWorkspaceProfile(approved, stopped)', controls)
+        self.assertIn('model.selectWorkspaceProfile(profile, onApplied)', controls)
         self.assertIn('LocalProfileControls(model', self.read("ui/screens/WorkspaceToolsScreen.kt"))
         self.assertIn('onOpenNexus = onOpenNexusMod', screen)
         self.assertIn('onOpenNexus(it)', self.read('ui/screens/LocalModInlineRow.kt'))

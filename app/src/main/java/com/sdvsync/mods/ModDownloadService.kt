@@ -14,7 +14,6 @@ import com.sdvsync.MainActivity
 import com.sdvsync.R
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.local.StoragePreflight
-import com.sdvsync.mods.models.InstallResult
 import com.sdvsync.mods.models.ModDownloadProgress
 import com.sdvsync.mods.models.ModDownloadState
 import java.io.File
@@ -22,6 +21,7 @@ import java.io.IOException
 import java.util.ArrayDeque
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -284,6 +284,7 @@ class ModDownloadService : Service() {
             if (!journal.isQueuedIdentity(item.id, item.source, item.modId, item.fileId)) return
             StoragePreflight.requireWritable(cacheDir)
             fileManager.requireDownloadStorage()
+            val authorizedScope = fileManager.workspaceDeploymentScope()
             phase = "transfer"
             if (!journal.update(item.id, "DOWNLOADING", detail = "Downloading archive")) return
             ModDownloadManager._progress.value = ModDownloadProgress(
@@ -307,63 +308,76 @@ class ModDownloadService : Service() {
             downloaded = true
             phase = "validation"
             updateProgressNotification("Validating mod archive")
-            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this) ||
-                DependencyQueue(this).requiresReview(item.source, item.modId, item.fileId) ||
-                AdvancedUpdateStore(this).requiresReview(item.source, item.modId, item.fileId)
-            val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
-            // Even with general approval off, existing mods require an explicit strategy.
-            if (requireApproval || autoPreview?.requiresReplacement != false || autoPreview?.inventoryWarning != null || autoPreview?.storageProvider != "DIRECT") {
-                ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
-                    item.fileId, item.id, batchManaged = item.forceReview)
-                retainedForReview = true
-                check(journal.update(item.id, "REVIEW_REQUIRED",
-                    detail = "Open Downloads to inspect and approve")) { "Review state changed" }
-                ModDownloadManager._progress.value = ModDownloadProgress(
-                    state = ModDownloadState.REVIEW_REQUIRED, modName = item.name)
-                postResultNotification(item.id, "Mod ready for review", "Open Downloads to approve or discard")
+            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this)
+            val outcome = if (requireApproval || authorizedScope == null) {
+                RequestedArchiveOutcome.Deferred(if (requireApproval) "Download ready; install when requested"
+                    else "Original Mods storage could not be bound")
             } else {
-                // The exact same ZIP, destination fingerprint, archive budget and journaled
-                // atomic installer used by the manual review path remain mandatory.
-                val preview = requireNotNull(autoPreview)
-                phase = "installation"
-                synchronized(workLock) {
-                    check(journal.update(item.id, "INSTALLING",
-                        detail = "Validated; installing with rollback protection")) {
-                        "Installation state changed; manual verification required"
-                    }
-                    activePhase = "INSTALLING"
-                }
-                ModDownloadManager._progress.value = ModDownloadProgress(
-                    state = ModDownloadState.INSTALLING, modName = item.name)
-                updateProgressNotification("Installing ${item.name.take(60)}")
-                when (val result = fileManager.installFromZip(tmp, preview.approvalKey)) {
-                    is InstallResult.Success -> {
-                        // Metadata failure must not masquerade as installation failure after
-                        // a successful atomic write to the real Mods directory.
-                        try {
-                            dataStore.recordInstalledProfileMods(result.mods)
-                            if (item.source != "local") {
-                                for (mod in result.mods) {
-                                    dataStore.setModMetadata(mod.manifest.uniqueID,
-                                        ModMetadata(installedFrom = "${item.source}:${item.modId}",
-                                            installedAt = System.currentTimeMillis()))
-                                }
-                            }
-                        } catch (metadataError: Exception) {
-                            AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
+                val gameBlocks = try {
+                    fileManager.requireDirectMutationAllowed()
+                    false
+                } catch (_: IllegalStateException) { true }
+                val profile = dataStore.profileSelection.first()
+                if (gameBlocks) RequestedArchiveOutcome.Deferred("Game running; installation will resume when closed", true)
+                else if (profile.pending || profile.deployment != null)
+                    RequestedArchiveOutcome.Deferred("Waiting for pending profile deployment.", true)
+                else fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId, authorizedScope,
+                    mode = ModReplacementChoices.mode(item.id) ?: ModReplacementMode.CLEAN_REPLACE) {
+                    // Preference and process guard are checked against the exact fresh plan.
+                    check(!ModDownloadPreferences.requiresApproval(this)) { "Download-only preference enabled" }
+                    try { runBlocking { fileManager.requireDirectMutationAllowed() } }
+                    catch (_: IllegalStateException) { throw ArchiveGameDeferred() }
+                    val currentProfile = runBlocking { dataStore.profileSelection.first() }
+                    if (currentProfile.pending || currentProfile.deployment != null) throw ArchiveProfileDeferred()
+                    synchronized(workLock) {
+                        check(journal.update(item.id, "INSTALLING",
+                            detail = "Validated; installing with rollback protection")) {
+                            "Installation state changed; manual verification required"
                         }
-                        // A shutdown racing the actual atomic installer may have set VERIFY_REQUIRED.
-                        // Never downgrade that state or claim a verified install without a receipt.
-                        check(journal.update(item.id, "INSTALLED",
-                            detail = "Installed successfully; snapshots retained")) {
-                            "Install result requires manual reconciliation"
-                        }
-                        ModDownloadManager._progress.value = ModDownloadProgress(
-                            state = ModDownloadState.COMPLETED, modName = item.name)
-                        postResultNotification(item.id, "Mod installed", "Open Downloads for details")
+                        activePhase = "INSTALLING"
+                        phase = "installation"
                     }
-                    is InstallResult.Error -> error("Installation blocked by safety checks")
+                    ModDownloadManager._progress.value = ModDownloadProgress(
+                        state = ModDownloadState.INSTALLING, modName = item.name)
+                    runCatching { updateProgressNotification("Installing ${item.name.take(60)}") }
                 }
+            }
+            when (outcome) {
+                is RequestedArchiveOutcome.Deferred -> {
+                    ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
+                        item.fileId, item.id, batchManaged = item.forceReview,
+                        autoScope = authorizedScope.takeIf { !requireApproval && outcome.retryable })
+                    retainedForReview = true
+                    check(journal.update(item.id, "REVIEW_REQUIRED", detail = outcome.message)) { "Review state changed" }
+                    if (authorizedScope != null && outcome.enablePrerequisites.isNotEmpty()) try {
+                        dataStore.stageDeployment(authorizedScope, requests = outcome.enablePrerequisites.associateWith { true },
+                            mods = outcome.inventory, archivePrerequisites = true)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (e: Exception) { AppLogger.e(TAG, "Prerequisite deployment deferred", e) }
+                    ModDownloadManager._progress.value = ModDownloadProgress(
+                        state = ModDownloadState.REVIEW_REQUIRED, modName = item.name)
+                    postResultNotification(item.id, "Mod archive ready", outcome.message)
+                }
+                is RequestedArchiveOutcome.Installed -> {
+                    check(journal.update(item.id, "INSTALLED",
+                        detail = "Installed successfully; snapshots retained")) {
+                        "Install result requires manual reconciliation"
+                    }
+                    try {
+                        dataStore.recordInstalledProfileMods(outcome.mods)
+                        if (item.source != "local") for (mod in outcome.mods) {
+                            dataStore.setModMetadata(mod.manifest.uniqueID,
+                                ModMetadata(installedFrom = "${item.source}:${item.modId}", installedAt = System.currentTimeMillis()))
+                        }
+                    } catch (metadataError: Exception) {
+                        AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
+                    }
+                    ModReplacementChoices.forget(item.id)
+                    ModDownloadManager._progress.value = ModDownloadProgress(
+                        state = ModDownloadState.COMPLETED, modName = item.name)
+                    postResultNotification(item.id, "Mod installed", "Open Downloads for details")
+                }
+                is RequestedArchiveOutcome.Uncertain -> error(outcome.message)
             }
         } catch (cancelled: CancellationException) {
             val advancedPhase = synchronized(workLock) {

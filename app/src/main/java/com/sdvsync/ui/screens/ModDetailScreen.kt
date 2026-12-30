@@ -302,7 +302,7 @@ fun ModDetailScreen(viewModel: ModDetailViewModel, onBack: () -> Unit) {
                                                 progress.state == ModDownloadState.COMPLETED ||
                                                 progress.state == ModDownloadState.ERROR
                                         ) {
-                                            Text(if (ModDownloadPreferences.requiresApproval(context)) "Download for review" else "Download and install")
+                                            Text(if (ModDownloadPreferences.requiresApproval(context)) "Download only" else "Download and install")
                                         }
                                     }
 

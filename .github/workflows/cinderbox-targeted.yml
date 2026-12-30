@@ -62,6 +62,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           python3 -B scripts/ci/cinderbox_ci_policy.py run-targeted \
             --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: CB-UX cumulative regression contracts
+        run: |
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_cbux*.py' -v
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_m7b_cbux09_direct_workflows.py' -v
   android:
     name: Targeted Android compile and JVM (no emulator)
     needs: [classify, source]

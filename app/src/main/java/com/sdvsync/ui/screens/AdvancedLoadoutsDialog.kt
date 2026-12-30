@@ -14,10 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sdvsync.mods.AdvancedLoadoutPolicy
-import com.sdvsync.mods.LoadoutPlan
 import com.sdvsync.mods.ProfileConfigBackup
-import com.sdvsync.mods.ProfileConfigReview
-import com.sdvsync.mods.ProfileSwitchReceipt
 import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.mods.models.SaveModAssociation
 import com.sdvsync.ui.viewmodels.AdvancedLoadoutState
@@ -44,13 +41,11 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
     var failed by remember { mutableStateOf(false) }
     var includeRequired by remember { mutableStateOf(true) }
     var omitMissing by remember { mutableStateOf(false) }
-    var pendingPlan by remember { mutableStateOf<Pair<LoadoutPlan, ProfileSwitchReceipt?>?>(null) }
     var nameRequest by remember { mutableStateOf<LoadoutNameRequest?>(null) }
     var deleteRequest by remember { mutableStateOf<ModProfile?>(null) }
     var noteRequest by remember { mutableStateOf<ModProfile?>(null) }
     var export by remember { mutableStateOf<ModProfile?>(null) }
     var witness by remember { mutableStateOf<Pair<String, SaveModAssociation>?>(null) }
-    var configReview by remember { mutableStateOf<ProfileConfigReview?>(null) }
     var backupToRemove by remember { mutableStateOf<ProfileConfigBackup?>(null) }
     var expandedBackup by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf(initialSave.orEmpty()) }
@@ -91,11 +86,13 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run {
             val imported = model.importAdvancedLoadout(uri)
-            val mods = model.freshUpdateInventory()
-            val missing = AdvancedLoadoutPolicy.ids(imported) - mods.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet()
-            nameRequest = LoadoutNameRequest("Import profile metadata", imported.name,
-                "${imported.enabledModIds.size} IDs; ${missing.size} missing. Missing IDs: ${missing.sorted().take(30).joinToString().ifBlank { "none" }}. No mods or configs will be installed.") {
-                model.saveAdvancedImported(imported, it)
+            if (snapshot?.profiles.orEmpty().any { it.name.equals(imported.name, true) } || imported.name.equals("Default", true)) {
+                nameRequest = LoadoutNameRequest("Name imported profile", imported.name,
+                    "A profile already uses this name. Choose a different name.") { model.saveAdvancedImported(imported, it) }
+            } else {
+                val saved = model.saveAdvancedImported(imported, imported.name)
+                selectedId = saved.id
+                message = "Profile imported; no mods changed"
             }
         }
     }
@@ -169,10 +166,18 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                     Button(enabled = !busy && data?.inventoryError == null, onClick = {
                                         run {
                                             val plan = model.previewAdvancedLoadout(profile, includeRequired, omitMissing)
-                                            pendingPlan = plan to null
+                                            check(plan.canSwitch) { (plan.preview.blockers.map { it.message } + plan.issues).joinToString("; ").ifBlank { "Resolve profile conflicts first" } }
+                                            val count = model.switchAdvancedLoadout(plan, true)
+                                            message = "Profile selected ($count folder changes)"
                                         }
-                                    }, modifier = Modifier.testTag("cbmod14.review-loadout")) { Text("Review loadout switch") }
-                                    Text("The reviewed target may be saved as a new profile without switching. Optional dependencies are not added.", style = MaterialTheme.typography.bodySmall)
+                                    }, modifier = Modifier.testTag("cbmod14.review-loadout")) { Text("Switch profile") }
+                                    TextButton(enabled = !busy && data?.inventoryError == null, onClick = {
+                                        run {
+                                            val plan = model.previewAdvancedLoadout(profile, includeRequired, omitMissing)
+                                            nameRequest = LoadoutNameRequest("Save calculated profile copy", "${profile.name.take(67)} revised",
+                                                "${plan.target.enabledModIds.size} selected IDs; no folders change.") { model.copyAdvancedLoadout(plan.source, plan.target, it) }
+                                        }
+                                    }) { Text("Save calculated profile copy") }
                                 }
                             }
                             item {
@@ -181,9 +186,11 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                     Text("Last switch: ${receipt.label} · ${undoStatus.orEmpty().replace('_', ' ').lowercase()}")
                                     OutlinedButton(enabled = !busy && undoStatus == "UNDO_AVAILABLE", onClick = {
                                         run {
-                                            pendingPlan = model.previewAdvancedLoadout(receipt.rollbackProfile(), false, false, receipt) to receipt
+                                            val plan = model.previewAdvancedLoadout(receipt.rollbackProfile(), false, false, receipt)
+                                            val count = model.switchAdvancedLoadout(plan, true, receipt)
+                                            message = "Undone ($count folder changes)"
                                         }
-                                    }, border = null) { Text("Review undo last switch") }
+                                    }, border = null) { Text("Undo last switch") }
                                 }
                                 if (!embedded) TextButton(enabled = !busy, onClick = { onClose(); onManage() }) { Text("Open existing profile manager") }
                             }
@@ -248,8 +255,8 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                                         }
                                         if (expandedBackup == backup.id) {
                                             backup.items.forEach { item ->
-                                                TextButton(enabled = !busy, onClick = { run { configReview = model.previewAdvancedConfig(backup.id, item.uniqueId) } }) {
-                                                    Text("Review restore · ${item.uniqueId} v${item.version}")
+                                                TextButton(enabled = !busy, onClick = { run { val review = model.previewAdvancedConfig(backup.id, item.uniqueId); model.restoreAdvancedConfig(review, true); message = "Configuration restored" } }) {
+                                                    Text("Restore · ${item.uniqueId} v${item.version}")
                                                 }
                                             }
                                         }
@@ -262,16 +269,6 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
                 }
             }
         }
-    }
-    pendingPlan?.let { (plan, undo) ->
-        LoadoutReviewDialog(plan, undo != null, onClose = { pendingPlan = null }, onCopy = {
-            pendingPlan = null
-            nameRequest = LoadoutNameRequest("Save proposed loadout as copy", "${plan.source.name.take(67)} revised",
-                "Preserves ${plan.target.enabledModIds.size} selected IDs; no mods changed.") { model.copyAdvancedLoadout(plan.source, plan.target, it) }
-        }, onApply = { stopped ->
-            pendingPlan = null
-            run { val count = model.switchAdvancedLoadout(plan, stopped, undo); message = "Reviewed switch completed: $count folder changes" }
-        })
     }
     nameRequest?.let { request ->
         var name by remember(request) { mutableStateOf(request.initial) }
@@ -330,21 +327,6 @@ internal fun AdvancedLoadoutsDialog(model: ModManagerViewModel, onClose: () -> U
             }
         }
     }
-    configReview?.let { review ->
-        var stopped by remember(review) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { configReview = null }, title = { Text("Restore one configuration") },
-            text = { Column {
-                Text("${review.item.uniqueId} v${review.item.version}\n${review.folder}/config.json")
-                Text("Access: ${review.provider}")
-                Text(if (review.currentDigest == null) "Create missing config." else "Current config will be backed up before replacement.")
-                Text("Backup checksum: ${review.item.digest.take(16)}…", style = MaterialTheme.typography.bodySmall)
-                Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
-            } },
-            confirmButton = { TextButton(enabled = stopped, onClick = { configReview = null; run {
-                model.restoreAdvancedConfig(review, stopped); message = "Configuration restored"
-            } }) { Text("Restore config") } },
-            dismissButton = { TextButton(onClick = { configReview = null }) { Text("Cancel") } })
-    }
     backupToRemove?.let { backup ->
         AlertDialog(onDismissRequest = { backupToRemove = null }, title = { Text("Remove retained config backup?") },
             text = { Text("Deletes only private backup ${backup.label}; current mod configs remain unchanged.") },
@@ -362,43 +344,6 @@ private fun ProfilePicker(label: String, profiles: List<ModProfile>, selected: S
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             profiles.forEach { profile -> DropdownMenuItem(text = { Text(profile.name) }, onClick = { expanded = false; onSelect(profile.id) }) }
-        }
-    }
-}
-
-@Composable
-internal fun LoadoutReviewDialog(plan: LoadoutPlan, undo: Boolean, onClose: () -> Unit, onCopy: (() -> Unit)?,
-                                onApply: (Boolean) -> Unit, allowNoChanges: Boolean = false) {
-    var stopped by remember(plan) { mutableStateOf(false) }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.85f), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (undo) "Review undo" else "Review ${plan.source.name}", style = MaterialTheme.typography.titleLarge)
-                Text("${plan.target.enabledModIds.size} selected · ${plan.preview.steps.size} folder changes")
-                Text("Access: ${plan.provider ?: "Unavailable"}")
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    item {
-                        Text("Added required: ${plan.included.sorted().joinToString().ifBlank { "none" }}")
-                        Text("Explicitly omitted: ${plan.omitted.sorted().joinToString().ifBlank { "none" }}")
-                        Text("Missing: ${plan.missing.sorted().joinToString().ifBlank { "none" }}")
-                        Text("Ambiguous: ${plan.ambiguous.sorted().joinToString().ifBlank { "none" }}")
-                    }
-                    items(plan.issues + plan.preview.issues.map { it.message }) { issue ->
-                        Text(issue, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    }
-                    items(plan.preview.steps) { step ->
-                        Text("${if (step.enable) "Enable" else "Disable"} ${step.name}\n${step.fromFolder} → ${step.toFolder}")
-                    }
-                }
-                if (!undo && onCopy != null) TextButton(onClick = onCopy) { Text("Save proposed IDs as new profile") }
-                if (!plan.canSwitch) Text("Unsafe folder changes must be resolved before switching.", color = MaterialTheme.colorScheme.error)
-                else if (plan.issues.isNotEmpty() || plan.preview.issues.isNotEmpty() || plan.ambiguous.isNotEmpty())
-                    Text("Compatibility warnings do not prevent switching. SMAPI may reject affected mods.", color = MaterialTheme.colorScheme.tertiary)
-                Row { Checkbox(stopped, { stopped = it }); Text("Game is fully closed", modifier = Modifier.padding(top = 12.dp)) }
-                Button(enabled = plan.canSwitch && stopped && (plan.filesystemWitness != null && plan.preview.steps.isNotEmpty() || allowNoChanges && plan.preview.steps.isEmpty() && plan.provider != null), onClick = { onApply(stopped) },
-                    modifier = Modifier.fillMaxWidth().testTag("cbmod14.confirm-switch")) { Text(if (undo) "Undo reviewed switch" else "Apply reviewed switch") }
-                TextButton(onClick = onClose) { Text("Cancel") }
-            }
         }
     }
 }

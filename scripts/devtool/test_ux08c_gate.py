@@ -8,7 +8,7 @@ class UX08CSourceTest(unittest.TestCase):
         self.assertEqual(ux08c_gate.check()['result'],'UX08C_SAVE_AND_BACKUP_READ_ONLY_SOURCE_PASS')
     def test_overview_does_not_write(self):
         s=ux08c_gate.source('app/src/main/java/com/sdvsync/ui/screens/ApprovedSaveDeepScreen.kt')
-        for token in ('restoreBackup(', 'requestSyncPreview(', 'setFileAccessMode(', 'File(', 'Runtime.getRuntime('):
+        for token in ('restoreBackup(', 'requestSyncPreview(', 'requestSync(', 'setFileAccessMode(', 'File(', 'Runtime.getRuntime('):
             self.assertNotIn(token,s)
     def test_old_guarded_flows_remain(self):
         m=ux08c_gate.source('app/src/main/java/com/sdvsync/MainActivity.kt')

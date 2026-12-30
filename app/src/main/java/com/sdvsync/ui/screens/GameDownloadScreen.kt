@@ -67,60 +67,16 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                        viewModel: GameDownloadViewModel = koinViewModel()) {
     val state by viewModel.state.collectAsState()
     val wizardState by viewModel.wizardState.collectAsState()
-    var confirmProtectedGameUpdate by remember { mutableStateOf(false) }
-    var confirmProtectedRollback by remember { mutableStateOf(false) }
-    var confirmProtectedRecovery by remember { mutableStateOf(false) }
-    if (confirmProtectedGameUpdate) {
-        AlertDialog(
-            onDismissRequest = { confirmProtectedGameUpdate = false },
-            title = { Text("Update existing game?") },
-            text = { Text("Close Cinderbox before proceeding. The existing GameFiles " +
-                "must be unchanged and have an app-owned integrity receipt. A new Steam " +
-                "stage is verified before an atomic swap; both versions are retained. " +
-                "If verification or recovery is uncertain, the operation stops for review. " +
-                "Saves, Mods and SMAPI must remain protected.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmProtectedGameUpdate = false
-                    viewModel.startProtectedUpdateConfirmed()
-                }) { Text("Confirm protected update") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmProtectedGameUpdate = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-    if (confirmProtectedRollback) {
-        AlertDialog(
-            onDismissRequest = { confirmProtectedRollback = false },
-            title = { Text("Restore original game?") },
-            text = { Text("Only the verified owned backup can be restored. " +
-                "Both versions are preserved; conflicts require manual review.") },
+    var discardRecord by remember { mutableStateOf<com.sdvsync.download.GameDownloadCheckpoint?>(null) }
+    discardRecord?.let { record ->
+        AlertDialog(onDismissRequest = { discardRecord = null },
+            title = { Text("Discard interrupted download record?") },
+            text = { Text("Build: ${record.steamBuildId} · ${record.branch}\n${record.directory}\nGame files remain. The current download can no longer resume from this record.") },
             confirmButton = { TextButton(onClick = {
-                confirmProtectedRollback = false
-                viewModel.rollbackProtectedUpdateConfirmed()
-            }) { Text("Restore original") } },
-            dismissButton = { TextButton(onClick = {
-                confirmProtectedRollback = false
-            }) { Text("Cancel") } }
-        )
-    }
-    if (confirmProtectedRecovery) {
-        AlertDialog(
-            onDismissRequest = { confirmProtectedRecovery = false },
-            title = { Text("Review interrupted update?") },
-            text = { Text("Recovery only restores an owned original into an empty slot. " +
-                "It will not overwrite unknown game data.") },
-            confirmButton = { TextButton(onClick = {
-                confirmProtectedRecovery = false
-                viewModel.recoverProtectedUpdateConfirmed()
-            }) { Text("Run safe recovery") } },
-            dismissButton = { TextButton(onClick = {
-                confirmProtectedRecovery = false
-            }) { Text("Cancel") } }
-        )
+                discardRecord = null
+                viewModel.discardInterruptedDownload(record)
+            }) { Text("Discard record") } },
+            dismissButton = { TextButton(onClick = { discardRecord = null }) { Text("Cancel") } })
     }
     val directoryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -428,7 +384,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                         if (R43BLiveUpdatePolicy.LIVE_UPDATES_ENABLED &&
                             R43BLiveUpdatePolicy.DEVICE_ACCEPTED) {
                             WorkspaceSecondaryButton(onClick = {
-                                confirmProtectedGameUpdate = true
+                                viewModel.startProtectedUpdateConfirmed()
                             }, modifier = Modifier.fillMaxWidth(),
                                 enabled = state.branches.isNotEmpty() && state.steamLoggedIn &&
                                     !state.isLoadingBranches &&
@@ -440,7 +396,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             }
                             if (state.canRollbackProtectedUpdate) {
                                 WorkspaceSecondaryButton(onClick = {
-                                    confirmProtectedRollback = true
+                                    viewModel.rollbackProtectedUpdateConfirmed()
                                 }, modifier = Modifier.fillMaxWidth(),
                                     enabled = state.downloadProgress.state !in setOf(
                                         DownloadState.PREPARING, DownloadState.DOWNLOADING,
@@ -450,12 +406,12 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                             }
                             if (state.canRecoverProtectedUpdate) {
                                 WorkspaceSecondaryButton(onClick = {
-                                    confirmProtectedRecovery = true
+                                    viewModel.recoverProtectedUpdateConfirmed()
                                 }, modifier = Modifier.fillMaxWidth(),
                                     enabled = state.downloadProgress.state !in setOf(
                                         DownloadState.PREPARING, DownloadState.DOWNLOADING,
                                         DownloadState.VERIFYING, DownloadState.COPYING)) {
-                                    Text("Review interrupted game update")
+                                    Text("Recover interrupted game update")
                                 }
                             }
                         } else {
@@ -731,7 +687,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
                         WorkspaceSecondaryButton(
-                            onClick = { viewModel.discardInterruptedDownload() },
+                            onClick = { discardRecord = viewModel.recoveryRecordForDiscard() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
                     }
@@ -762,7 +718,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
                         WorkspaceSecondaryButton(
-                            onClick = { viewModel.discardInterruptedDownload() },
+                            onClick = { discardRecord = viewModel.recoveryRecordForDiscard() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
                     }

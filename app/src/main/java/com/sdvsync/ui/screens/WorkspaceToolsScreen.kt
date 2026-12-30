@@ -64,6 +64,10 @@ internal fun WorkspaceModBackupsScreen(model: ModManagerViewModel = koinViewMode
 @Composable
 private fun LocalProfilePage(model: ModManagerViewModel, content: @Composable () -> Unit) {
     var advanced by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(model) {
+        model.setLocalInventoryVisible(true)
+        onPauseOrDispose { model.setLocalInventoryVisible(false) }
+    }
     Column(Modifier.fillMaxSize().background(Dark.Background)) {
         LocalProfileControls(model, onAdvanced = { advanced = true })
         Box(Modifier.weight(1f).fillMaxWidth()) { content() }
@@ -80,45 +84,14 @@ private fun WorkspaceModBackupsContent(model: ModManagerViewModel) {
             embedded = true, initialTab = 2)
         return
     }
-    var confirm by remember { mutableStateOf<ModSnapshot?>(null) }
     val scope = rememberCoroutineScope()
     var recovery by remember { mutableStateOf<List<String>>(emptyList()) }
     var recoveryMessage by remember { mutableStateOf<String?>(null) }
-    var recoveryReview by remember { mutableStateOf(false) }
     var recoveryBusy by remember { mutableStateOf(false) }
     LaunchedEffect(model, state.isRestoringSnapshot, state.isLoadingSnapshots) {
         if (!state.isLoadingSnapshots && !state.isRestoringSnapshot) recovery = model.pendingStorageRecovery()
     }
     LaunchedEffect(model) { model.refreshRetainedSnapshots() }
-    if (recoveryReview) {
-        var stopped by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { if (!recoveryBusy) recoveryReview = false },
-            title = { Text("Recover interrupted storage operations?") },
-            text = { Column {
-                Text(recovery.joinToString("\n"))
-                Text("Recovery uses the original provider and checks the exact original bytes. Conflicts are preserved.")
-                Row { Checkbox(stopped, { stopped = it }); Text("The game is fully closed", Modifier.padding(top = 12.dp)) }
-            } },
-            confirmButton = { TextButton(enabled = stopped && !recoveryBusy, onClick = {
-                recoveryBusy = true
-                scope.launch {
-                    try {
-                        runCatching { model.recoverReviewedStorage(stopped) }
-                            .onSuccess { recoveryMessage = "Recovery completed" }
-                            .onFailure { recoveryMessage = it.message ?: "Recovery failed" }
-                        recovery = model.pendingStorageRecovery()
-                    } finally { recoveryBusy = false; recoveryReview = false }
-                }
-            }) { Text(if (recoveryBusy) "Recovering…" else "Recover") } },
-            dismissButton = { TextButton(enabled = !recoveryBusy, onClick = { recoveryReview = false }) { Text("Cancel") } })
-    }
-    confirm?.let { snapshot ->
-        ReviewedModSnapshotDialog(model, snapshot, onClose = { confirm = null },
-            onConfirm = { review, stopped ->
-                confirm = null
-                model.restoreRetainedSnapshot(review, stopped)
-            })
-    }
     LazyColumn(Modifier.fillMaxSize().background(Dark.Background)
         .testTag("cbwork04.backups"), contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,7 +99,17 @@ private fun WorkspaceModBackupsContent(model: ModManagerViewModel) {
             Text("Mod backups", style = MaterialTheme.typography.headlineSmall, color = Dark.Ink)
             if (recovery.isNotEmpty()) {
                 Text("Interrupted storage operations: ${recovery.joinToString()}", color = MaterialTheme.colorScheme.error)
-                TextButton(enabled = !recoveryBusy && !state.isRestoringSnapshot, onClick = { recoveryReview = true }) { Text("Review recovery") }
+                TextButton(enabled = !recoveryBusy && !state.isRestoringSnapshot, onClick = {
+                    recoveryBusy = true
+                    scope.launch {
+                        try {
+                            runCatching { model.recoverReviewedStorage(true) }
+                                .onSuccess { recoveryMessage = "Recovery completed" }
+                                .onFailure { recoveryMessage = it.message ?: "Recovery failed" }
+                            recovery = model.pendingStorageRecovery()
+                        } finally { recoveryBusy = false }
+                    }
+                }) { Text("Recover storage") }
             }
             recoveryMessage?.let { Text(it, color = Dark.Ink) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -147,8 +130,8 @@ private fun WorkspaceModBackupsContent(model: ModManagerViewModel) {
                     Text(snapshot.folder, style = MaterialTheme.typography.titleMedium)
                     Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(snapshot.createdAt)),
                         style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !state.isRestoringSnapshot && !state.isLoadingSnapshots, onClick = { confirm = snapshot }) {
-                        Text("Review restore")
+                    TextButton(enabled = !state.isRestoringSnapshot && !state.isLoadingSnapshots, onClick = { model.restoreRetainedSnapshot(snapshot.id) }) {
+                        Text("Restore")
                     }
                 }
             }

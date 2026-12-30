@@ -44,5 +44,5 @@ class M8ProfileSafety(unittest.TestCase):
   old=read('scripts/devtool/test_m7_mod_compatibility.py')
   self.assertIn('applyOrganization(physical, fresh.preview.fingerprint)',old)
   self.assertIn('target.renameTo(source)',old)
-  self.assertIn('plan.canSwitch && stopped && (plan.filesystemWitness != null',old)
+  self.assertIn('check(plan.canSwitch)',old)
 if __name__=='__main__':unittest.main()

@@ -80,23 +80,23 @@ class BackupListViewModel(
         }
     }
 
-    private suspend fun requireStopped(stopped: Boolean) {
-        require(stopped) { "Confirm the game is closed" }
+    private suspend fun requireStopped() {
         val observation = CinderboxInstallationAdapter.observeGameSession(context)
         check(observation != GameSessionObservation.RUNNING) { "Close the game before changing save files" }
     }
 
-    fun createWorkspaceBackup(saveFolderName: String, stopped: Boolean) {
+    fun createWorkspaceBackup(saveFolderName: String) {
         if (_state.value.isRestoring || _state.value.isLoading || _state.value.saveFolderName != saveFolderName) return
         _state.update { it.copy(isRestoring = true, restoreResult = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SAVE_BACKUP)
             try {
                 try {
-                    requireStopped(stopped)
-                    val current = saveFileManager.readLocalSave(saveFolderName)
-                    check(current.isNotEmpty()) { "Local save is missing or unreadable" }
-                    backupManager.backupSaveData(saveFolderName, current)
+                    requireStopped()
+                    val current = saveFileManager.captureTarget(saveFolderName)
+                    check(current.files.isNotEmpty()) { "Local save is missing or unreadable" }
+                    saveFileManager.checkTarget(current)
+                    backupManager.backupSaveData(saveFolderName, current.files)
                     _state.update { it.copy(isRestoring = false, restoreResult = "Local backup created") }
                     loadBackups(saveFolderName)
                     loadWorkspaceIndex()
@@ -104,7 +104,10 @@ class BackupListViewModel(
                 catch (e: Exception) {
                     _state.update { it.copy(isRestoring = false, restoreResult = "Backup failed: ${e.message}") }
                 }
-            } finally { activity.close() }
+            } finally {
+                _state.update { it.copy(isRestoring = false) }
+                activity.close()
+            }
         }
     }
 
@@ -142,7 +145,7 @@ class BackupListViewModel(
         }
     }
 
-    fun restoreBackup(backupDir: File, stopped: Boolean? = null) {
+    fun restoreBackup(backupDir: File) {
         if (_state.value.isRestoring || _state.value.isLoading) return
         val saveFolderName = _state.value.saveFolderName
         _state.update { it.copy(isRestoring = true, restoreResult = null) }
@@ -151,7 +154,7 @@ class BackupListViewModel(
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.SAVE_RESTORE)
             try {
                 try {
-                    if (stopped != null) requireStopped(stopped)
+                    requireStopped()
                     check(backupManager.recoverInterruptedLocalRestore()) {
                         "Unresolved local save restore requires manual inspection"
                     }
@@ -168,46 +171,25 @@ class BackupListViewModel(
                     }
                     check(backupFiles.isNotEmpty()) { "Backup is empty" }
 
-                    val currentFiles = saveFileManager.readLocalSave(saveFolderName)
-                    check(currentFiles.isNotEmpty()) {
-                        "Cannot safely restore to a missing or unreadable save; inspect it manually"
-                    }
-                    // SAF/root/Shizuku paths cannot use local rename transactions. Retain the
-                    // original data and attempt compensating restore on write or verify failure.
-                    backupManager.backupSaveData(saveFolderName, currentFiles)
-                    AppLogger.d(TAG, "Preserved current save before restore")
-                    val restored = runCatching {
-                        check(saveFileManager.writeLocalSave(saveFolderName, backupFiles)) { "Save write failed" }
-                        val readBack = saveFileManager.readLocalSave(saveFolderName)
-                        check(backupFiles.all { (name, data) ->
-                            readBack[name]?.contentEquals(data) == true
-                        }) { "Restored save did not verify against backup" }
-                    }
-                    if (restored.isFailure) {
-                        val rollback = runCatching {
-                            check(saveFileManager.writeLocalSave(saveFolderName, currentFiles)) {
-                                "Original save recovery write failed"
-                            }
-                            val recovered = saveFileManager.readLocalSave(saveFolderName)
-                            check(currentFiles.all { (name, data) ->
-                                recovered[name]?.contentEquals(data) == true
-                            }) { "Original save recovery did not verify" }
-                        }
-                        _state.update { it.copy(isRestoring = false,
-                            restoreResult = if (rollback.isSuccess) "Restore failed; original save restored and verified"
-                            else "Restore failed; current-save snapshot retained. Manual recovery required") }
-                        return@launch
-                    }
+                    val validation = com.sdvsync.saves.SaveValidator().validateSaveData(
+                        backupFiles[saveFolderName], backupFiles["SaveGameInfo"])
+                    check(validation.valid) { validation.errors.joinToString("; ") }
+                    val target = saveFileManager.captureTarget(saveFolderName)
+                    saveFileManager.writeRecoverable(target, backupFiles, backupManager) { requireStopped() }
                     _state.update { it.copy(isRestoring = false, restoreResult = "Restore complete and verified") }
                     loadBackups(saveFolderName)
-                    if (stopped != null) loadWorkspaceIndex()
-                } catch (e: Exception) {
+                    loadWorkspaceIndex()
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
                     AppLogger.e(TAG, "Restore failed", e)
                     _state.update {
                         it.copy(isRestoring = false, restoreResult = "Restore failed: ${e.message}")
                     }
                 }
-            } finally { activity.close() }
+            } finally {
+                _state.update { it.copy(isRestoring = false) }
+                activity.close()
+            }
         }
     }
 

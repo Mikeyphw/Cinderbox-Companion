@@ -600,8 +600,11 @@ class GameDownloadViewModel(
         downloadManager.cancelDownload()
     }
 
-    fun discardInterruptedDownload() {
-        runCatching { downloadManager.discardPendingDownload() }
+    fun recoveryRecordForDiscard(): com.sdvsync.download.GameDownloadCheckpoint? =
+        runCatching { downloadManager.pendingDownload() }.getOrNull()
+
+    fun discardInterruptedDownload(expected: com.sdvsync.download.GameDownloadCheckpoint) {
+        runCatching { downloadManager.discardPendingDownload(expected) }
             .onSuccess { _state.update { it.copy(hasRecoverableDownload = false,
                 error = "Recovery forgotten. Existing files were kept; choose an empty folder for a new download.") } }
             .onFailure { failure -> _state.update {

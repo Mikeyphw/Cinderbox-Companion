@@ -8,10 +8,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sdvsync.installation.InstallationLayoutEvents
 import com.sdvsync.logging.AppLogger
+import com.sdvsync.mods.WorkspaceDeployment
 import com.sdvsync.mods.ModDataStore
+import com.sdvsync.mods.LocalFolderGrouping
+import com.sdvsync.mods.LocalFolderHierarchy
+import com.sdvsync.mods.LocalFolderProjection
+import com.sdvsync.mods.LocalFolderRow
+import com.sdvsync.mods.LocalFolderGroup
+import com.sdvsync.mods.FolderExpansion
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
+import com.sdvsync.mods.RequestedArchiveOutcome
+import com.sdvsync.mods.ArchiveGameDeferred
+import com.sdvsync.mods.ArchiveProfileDeferred
+import com.sdvsync.mods.ModDownloadPreferences
 import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.ProfileInstallPreference
 import com.sdvsync.mods.LocalModSortPolicy
@@ -36,6 +47,8 @@ import com.sdvsync.mods.DependencyFile
 import com.sdvsync.mods.ModDependencyPlanner
 import com.sdvsync.mods.ModHealthReport
 import com.sdvsync.mods.SmapiLogReport
+import com.sdvsync.mods.LocalSelectionIdentity
+import com.sdvsync.mods.LocalLibraryTrace
 import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.OrganizationInventory
 import com.sdvsync.mods.OrganizationRequest
@@ -66,6 +79,7 @@ import java.util.UUID
 import com.sdvsync.mods.models.ModUpdateInfo
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,6 +137,7 @@ data class ModManagerState(
     val updateObservations: Map<String, ModUpdateObservation> = emptyMap(),
     val lastUpdateCheckMs: Long = 0L,
     val isLoading: Boolean = true,
+    val inventoryReconciling: Boolean = false,
     val isCheckingUpdates: Boolean = false,
     val error: String? = null,
     val importMessage: String? = null,
@@ -135,6 +150,7 @@ data class ModManagerState(
     val pendingJobId: String = "",
     val pendingSource: String = "",
     val pendingBatchManaged: Boolean? = null,
+    val pendingQueueId: String? = null,
     val pendingReceiptReady: Boolean = false,
     val pendingReviewError: String? = null,
     val pendingReplacement: ModReplacementMode? = null,
@@ -152,6 +168,11 @@ data class ModManagerState(
     val sortReversed: Boolean = false,
     val groupBySort: Boolean = false,
     val sectionStarts: Map<String, String> = emptyMap(),
+    val folderGrouping: LocalFolderGrouping = LocalFolderGrouping.PHYSICAL,
+    val folderScope: String? = null,
+    val physicalCategories: Set<String> = emptySet(),
+    val folderExpansion: FolderExpansion = FolderExpansion(),
+    val folderProjection: LocalFolderProjection = LocalFolderProjection(),
     val recordedInstallDates: Map<String, Long> = emptyMap(),
     val filter: ModFilter = ModFilter.ALL,
     val searchQuery: String = "",
@@ -162,6 +183,7 @@ data class ModManagerState(
     val groupMode: ModGroupMode = ModGroupMode.ALL,
     val selectionMode: Boolean = false,
     val selectedModIds: Set<String> = emptySet(),
+    val expandedLocalRows: Set<String> = emptySet(),
     val bulkPreview: ModBulkPreview? = null,
     val isPreparingBulkPreview: Boolean = false,
     val isApplyingBulkSelection: Boolean = false,
@@ -170,9 +192,16 @@ data class ModManagerState(
     val profiles: List<ModProfile> = emptyList(),
     val activeProfileName: String? = "Default",
     val activeProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
+    val selectedProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
+    val selectedProfileName: String = "Default",
+    val deployment: WorkspaceDeployment? = null,
+    val deploymentAutomatic: Boolean = true,
+    val deploymentUndoAvailable: Boolean = false,
     val profileRecoveryPending: Boolean = false,
     val profileTransitionActive: Boolean = false,
     val pendingMembership: Map<String, Boolean> = emptyMap(),
+    val membershipApplying: Boolean = false,
+    val membershipErrors: Map<String, Pair<Boolean, String>> = emptyMap(),
     val autoEnableNewMods: Boolean = true,
     val isApplyingProfile: Boolean = false,
     val compatibilityIssues: List<ModCompatibilityIssue> = emptyList(),
@@ -183,7 +212,7 @@ data class ModManagerState(
         pendingReceiptReady && pendingJobId == receipt.jobId && pendingDigest == receipt.sha256 &&
             pendingModId == receipt.modId && pendingFileId == receipt.fileId &&
             pendingSource == receipt.source && pendingLabel == receipt.name &&
-            pendingBatchManaged == receipt.batchManaged
+            pendingBatchManaged == receipt.batchManaged && pendingQueueId == receipt.queueId
 
     val canDiscardReviewed: Boolean get() = hasPendingReview && pendingReceiptReady && !isPreparingReview && !isApplyingReview
     val canInstallReviewed: Boolean get() = canDiscardReviewed &&
@@ -213,7 +242,7 @@ data class PortableProfileReview(
     val nameTaken: Boolean
 )
 
-data class WorkspaceProfileReview(val source: ModProfile, val plan: LoadoutPlan, val activeId: String, val retainedMissingIds: Set<String> = emptySet(), val observed: List<InstalledMod>? = null)
+data class WorkspaceProfileReview(val source: ModProfile, val plan: LoadoutPlan, val activeId: String, val retainedMissingIds: Set<String> = emptySet(), val observed: List<InstalledMod>? = null, val deployment: WorkspaceDeployment? = null, val logicalIds: Set<String>? = null)
 
 class ModManagerViewModel(
     private val context: Context,
@@ -236,10 +265,14 @@ class ModManagerViewModel(
     private var inventoryRevision = -1L
     private var inventoryEpoch = 0L
     private var inventoryLoading = false
+    private val deploymentGestures = kotlinx.coroutines.sync.Mutex()
+    private var deploymentWorker: kotlinx.coroutines.Job? = null
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoAttempts = mutableMapOf<ModReviewQueue.Receipt, Pair<Long, Long>>()
     private val projectionGeneration = java.util.concurrent.atomic.AtomicLong()
+    private var projectionJob: kotlinx.coroutines.Job? = null
     private val listPrefs = context.getSharedPreferences("local_mod_catalog_view_v1", Context.MODE_PRIVATE)
     private fun <T : Enum<T>> savedEnum(key: String, values: List<T>, default: T): T =
         values.firstOrNull { it.name == listPrefs.getString(key, null) } ?: default
@@ -248,6 +281,8 @@ class ModManagerViewModel(
         sortOrder = savedEnum("sort", ModSortOrder.entries, ModSortOrder.NAME),
         sortReversed = listPrefs.getBoolean("reverse", false),
         groupBySort = listPrefs.getBoolean("group", false),
+        folderGrouping = savedEnum("folder_grouping", LocalFolderGrouping.entries,
+            if (listPrefs.getBoolean("group", false)) LocalFolderGrouping.SORT else LocalFolderGrouping.PHYSICAL),
         filter = savedEnum("filter", ModFilter.entries, ModFilter.ALL),
         groupMode = savedEnum("type", ModGroupMode.entries, ModGroupMode.ALL),
         updatableOnly = listPrefs.getBoolean("updates", false),
@@ -260,7 +295,7 @@ class ModManagerViewModel(
     private fun saveListPreferences() {
         val state = _state.value
         listPrefs.edit().putString("sort", state.sortOrder.name)
-            .putBoolean("reverse", state.sortReversed).putBoolean("group", state.groupBySort)
+            .putString("folder_grouping", state.folderGrouping.name).putBoolean("reverse", state.sortReversed).putBoolean("group", state.groupBySort)
             .putString("filter", state.filter.name).putString("type", state.groupMode.name)
             .putBoolean("updates", state.updatableOnly)
             .putStringSet("search_fields", state.searchFields.map { it.name }.toSet()).apply()
@@ -292,11 +327,37 @@ class ModManagerViewModel(
                     latest to workspaceProfileActive.value
                 }.collect { (selected, live) ->
                     val active = selected.profiles.single { it.id == selected.activeId }
-                    _state.update { it.copy(profiles = selected.profiles, activeProfileId = active.id,
-                        activeProfileName = active.name, profileRecoveryPending = selected.pending && !live, profileTransitionActive = live) }
+                    val desired = selected.profiles.single { it.id == selected.desired.profileId }
+                    val oldOverlay = _state.value.pendingMembership
+                    kotlinx.coroutines.withContext(Dispatchers.Default) {
+                        _state.update { state -> state.copy(profiles = selected.profiles, activeProfileId = active.id,
+                            activeProfileName = active.name, selectedProfileId = desired.id, selectedProfileName = desired.name,
+                            deployment = selected.deployment, deploymentAutomatic = selected.automatic, deploymentUndoAvailable = selected.canUndo,
+                            pendingMembership = deploymentOverlay(selected, state.installedMods),
+                            membershipErrors = selected.deployment?.let { draft -> draft.rowErrors.mapValues { (id, message) ->
+                                (id in draft.desired.ids(selected.profiles)) to message
+                            } }.orEmpty(),
+                            profileRecoveryPending = selected.pending && !live, profileTransitionActive = live) }
+                    }
+                    if (oldOverlay != _state.value.pendingMembership) updateDisplayedMods()
+                    if (localInventoryVisible.get() && selected.deployment?.error == null) startDeploymentWorker()
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) { _state.update { it.copy(profileMessage = "Profiles unreadable: ${e.message}") } }
+        }
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                if (localInventoryVisible.get()) startDeploymentWorker()
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                try { resumeRequestedArchive() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (e: Exception) { AppLogger.e(TAG, "Automatic archive resume blocked", e) }
+            }
         }
         viewModelScope.launch {
             InstallationLayoutEvents.changed.collect { installationId ->
@@ -313,6 +374,14 @@ class ModManagerViewModel(
             fileManager.inventoryChanges.collect { change ->
                 reconcileInventoryChange(change)
                 ensureLocalInventory()
+            }
+        }
+        viewModelScope.launch {
+            fileManager.inventoryInvalidations.collect {
+                kotlinx.coroutines.delay(500)
+                if (localInventoryVisible.get() && !_state.value.membershipApplying &&
+                    !_state.value.isApplyingBulkSelection && !_state.value.isApplyingReview &&
+                    fileManager.hasInventoryInvalidation()) loadInstalledMods(forceManifestRead = false, scoped = true)
             }
         }
     }
@@ -466,23 +535,10 @@ class ModManagerViewModel(
     /** Downloads uses the review state only; local inventory is loaded on local screen entry. */
     fun setLocalInventoryVisible(visible: Boolean) {
         val wasVisible = localInventoryVisible.getAndSet(visible)
-        if (visible && !wasVisible) viewModelScope.launch(Dispatchers.Default) {
-            if (!localInventoryVisible.get()) return@launch
-            // Navigation is not a filesystem mutation. Reuse the singleton snapshot
-            // even if the navigation destination created a fresh ViewModel.
-            synchronized(inventoryLock) {
-                val cached = fileManager.cachedDisplayInventory()
-                if (!inventoryLoading && cached != null && inventoryRevision != cached.revision) {
-                    val newInventory = inventoryRevision < 0
-                    _state.update { it.copy(isLoading = false, error = null) }
-                    applyInstalledResults(cached.mods, complete = true)
-                    inventoryRevision = cached.revision
-                    if (newInventory) restoreCachedUpdateMetadata()
-                }
-            }
-            ensureLocalInventory()
-            loadProfiles()
-
+        if (visible && !wasVisible) {
+            // Verify the selected root/provider before presenting a persistent warm image.
+            // The load routine skips the physical pass if the confirmed scope is still fresh.
+            loadInstalledMods(forceManifestRead = false, skipFresh = true)
         }
     }
 
@@ -509,12 +565,24 @@ class ModManagerViewModel(
                     applyInstalledResults(cached.mods, complete = true)
                     inventoryRevision = cached.revision
                     if (newInventory) restoreCachedUpdateMetadata()
-                } else loadInstalledMods()
+                } else loadInstalledMods(forceManifestRead = false)
             }
         }
     }
 
     fun loadInstalledMods() {
+        loadInstalledMods(forceManifestRead = true)
+    }
+
+    fun rebuildLocalInventory() {
+        if (_state.value.inventoryReconciling || _state.value.isApplyingBulkSelection || _state.value.isApplyingReview) return
+        viewModelScope.launch(Dispatchers.IO) {
+            fileManager.requestInventoryIndexRebuild()
+            loadInstalledMods(forceManifestRead = true)
+        }
+    }
+
+    private fun loadInstalledMods(forceManifestRead: Boolean, skipFresh: Boolean = false, scoped: Boolean = false) {
         val epoch = synchronized(inventoryLock) {
             if (inventoryLoading) return
             inventoryLoading = true
@@ -524,13 +592,48 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             var observedRevision = fileManager.inventoryChanges.value.revision
             if (generation != inventoryGeneration.get()) return@launch
-            _state.update { it.copy(isLoading = true, error = null) }
+            _state.update { it.copy(inventoryReconciling = true, error = null) }
             try {
+                val warm = fileManager.warmDisplayInventory()
+                if (generation != inventoryGeneration.get()) return@launch
+                if (warm != null) {
+                    val folderChanged = _state.value.folderScope != warm.scope || _state.value.physicalCategories != warm.categories
+                    _state.update { it.copy(isLoading = false, error = null).withFolderInventory(warm.scope, warm.categories) }
+                    if (_state.value.installedMods != warm.mods || folderChanged) applyInstalledResults(warm.mods, complete = true, warm = warm)
+                    if (skipFresh && fileManager.cachedDisplayInventory() != null && !fileManager.needsInventoryReconciliation()) {
+                        observedRevision = fileManager.inventoryChanges.value.revision
+                        _state.update { it.copy(inventoryReconciling = false) }
+                        loadProfiles()
+                        refreshCachedUpdateMetadata(warm.mods, generation)
+                        return@launch
+                    }
+                } else _state.update { it.copy(isLoading = true, installedMods = emptyList(), displayedMods = emptyList(),
+                    folderProjection = LocalFolderProjection()).withFolderInventory(null, emptySet()) }
+                val priorSelection = if (warm != null) try { dataStore.profileSelection.first() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (failure: Exception) { AppLogger.e(TAG, "Profile metadata unavailable for reconciliation", failure); null }
+                else null
                 val (mods, revision) = synchronized(fileManager) {
-                    fileManager.listInstalledModsForDisplay() to fileManager.inventoryChanges.value.revision
+                    (if (forceManifestRead) fileManager.listInstalledModsForDisplay()
+                    else fileManager.listInstalledModsForDisplay(forceManifestRead = false, scoped = scoped)) to fileManager.inventoryChanges.value.revision
                 }
                 observedRevision = revision
                 if (generation != inventoryGeneration.get()) return@launch
+                // Only observed changes within the same verified scope may update the active
+                // profile. The DataStore CAS refuses pending/concurrent logical edits.
+                if (warm != null && priorSelection != null && warm.scope == fileManager.verifiedInventoryScope() &&
+                    !_state.value.membershipApplying && !_state.value.isApplyingBulkSelection) {
+                    workspaceProfileLock.withLock {
+                        if (revision == fileManager.inventoryChanges.value.revision) {
+                            try { dataStore.reconcileExternalInventory(priorSelection, warm.mods, mods) }
+                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (error: Exception) {
+                                AppLogger.e(TAG, "External membership reconciliation refused", error)
+                                _state.update { it.copy(profileMessage = "External mod changes observed; profile reconciliation refused") }
+                            }
+                        }
+                    }
+                }
                 // Publish local inventory before reading optional update metadata.
                 _state.update {
                     val versions = mods.map { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) to mod.manifest.version }.toSet()
@@ -538,8 +641,9 @@ class ModManagerViewModel(
                         (ModSelectionPolicy.normalized(update.uniqueID) to update.installedVersion) in versions
                     }
                     if (generation != inventoryGeneration.get()) it else it.copy(projectionPending = true, installedMods = mods, updates = current(it.updates), rawUpdates = current(it.rawUpdates),
-                        ignoredUpdates = current(it.ignoredUpdates), selectedModIds = emptySet(), bulkPreview = null,
-                        selectionMode = false, isLoading = false, compatibilityIssues = ModCompatibility.audit(mods))
+                        ignoredUpdates = current(it.ignoredUpdates), selectedModIds = LocalSelectionIdentity.retain(it.selectedModIds, it.installedMods, mods),
+                        bulkPreview = null, isLoading = false, inventoryReconciling = false, compatibilityIssues = ModCompatibility.audit(mods))
+                        .withFolderInventory(fileManager.verifiedInventoryScope(), fileManager.cachedDisplayInventory()?.categories.orEmpty())
                 }
                 updateDisplayedMods()
                 loadProfiles()
@@ -554,12 +658,14 @@ class ModManagerViewModel(
                 observedRevision = fileManager.inventoryChanges.value.revision
                 _state.update {
                     if (generation == inventoryGeneration.get()) it.copy(isLoading = false,
-                        error = e.message ?: "Failed to load mods", installedMods = emptyList(),
-                        displayedMods = emptyList(), projectionPending = false, updates = emptyMap(), rawUpdates = emptyMap(),
+                        error = e.message ?: "Failed to load mods", inventoryReconciling = false, installedMods = emptyList(),
+                        displayedMods = emptyList(), folderProjection = LocalFolderProjection(), physicalCategories = emptySet(), folderScope = null,
+                        projectionPending = false, updates = emptyMap(), rawUpdates = emptyMap(),
                         ignoredUpdates = emptyMap(), compatibilityIssues = emptyList(),
-                        selectedModIds = emptySet(), selectionMode = false, bulkPreview = null) else it
+                        selectedModIds = emptySet(), selectionMode = false, expandedLocalRows = emptySet(), bulkPreview = null) else it
                 }
             } finally {
+                _state.update { if (generation == inventoryGeneration.get()) it.copy(inventoryReconciling = false) else it }
                 synchronized(inventoryLock) {
                     inventoryRevision = if (epoch == inventoryEpoch) observedRevision else -1L
                     inventoryLoading = false
@@ -662,20 +768,11 @@ class ModManagerViewModel(
         }
     }
 
+    // A backup is an explicit command; removal is authorized only by the simple delete dialog.
     fun reviewLocalModAction(mod: InstalledMod, backup: Boolean) {
-        if (_state.value.localModAction?.busy == true || _state.value.profileRecoveryPending) return
-        val action = LocalModAction(mod, backup)
-        _state.update { it.copy(localModAction = action) }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val review = fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)
-                check(review.version == mod.manifest.version) { "Mod changed; close this review and refresh the library" }
-                _state.update { it.copy(localModAction = action.copy(busy = false, review = review)) }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                _state.update { it.copy(localModAction = action.copy(busy = false, error = reviewProblem(error))) }
-            }
-        }
+        if (_state.value.localModAction != null || _state.value.profileRecoveryPending) return
+        if (backup) executeLocalModAction(LocalModAction(mod, true))
+        else _state.update { it.copy(localModAction = LocalModAction(mod, false, busy = false)) }
     }
 
     fun dismissLocalModAction() {
@@ -684,25 +781,32 @@ class ModManagerViewModel(
 
     fun confirmLocalModAction(stopped: Boolean) {
         val action = _state.value.localModAction ?: return
-        val review = action.review ?: return
-        if (!stopped || action.busy || _state.value.profileRecoveryPending) return
-        _state.update { it.copy(localModAction = action.copy(busy = true, review = null)) }
+        if (!stopped || action.busy || action.backup || _state.value.profileRecoveryPending) return
+        executeLocalModAction(action)
+    }
+
+    private fun executeLocalModAction(action: LocalModAction) {
+        _state.update { it.copy(localModAction = action.copy(busy = true), profileMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                fileManager.requireDirectMutationAllowed()
+                val review = fileManager.previewRemoval(action.mod.folderName, action.mod.manifest.uniqueID)
+                check(review.version == action.mod.manifest.version) { "Mod changed; refresh the library" }
                 val message = if (action.backup) {
-                    val snapshot = fileManager.createReviewedSnapshot(review, stopped)
+                    val snapshot = fileManager.createReviewedSnapshot(review, true)
                     "Backup retained: ${snapshot.id.take(8)}"
                 } else {
-                    check(fileManager.removeReviewed(review, stopped))
+                    fileManager.requireDirectMutationAllowed()
+                    check(fileManager.removeReviewed(review, true))
                     runCatching { dataStore.removeModMetadata(review.uniqueId) }
                     "Mod removed; verified backup retained"
                 }
-                _state.update { it.copy(localModAction = null, profileMessage = message) }
+                _state.update { it.copy(profileMessage = message) }
                 refreshRetainedSnapshots()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
-                _state.update { it.copy(localModAction = action.copy(busy = false, review = null, error = reviewProblem(error))) }
-            }
+                _state.update { it.copy(profileMessage = reviewProblem(error)) }
+            } finally { _state.update { it.copy(localModAction = null) } }
         }
     }
 
@@ -725,6 +829,161 @@ class ModManagerViewModel(
     fun refreshSafetyState() = prepareReview()
 
     fun openPendingReview() = prepareReview(announceEmpty = true)
+
+    fun installPendingArchive() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val receipt = pending.headReceipt() ?: error("No archive ready to install")
+                installPendingArchive(receipt)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { _state.update { it.copy(importMessage = reviewProblem(e)) } }
+        }
+    }
+
+    internal fun installPendingArchive(receipt: ModReviewQueue.Receipt) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Explicit clicks authorize only the exact receipt; batch ASK and legacy
+                // unverified ZIPs retain their explicit review workflow.
+                val scope = fileManager.workspaceDeploymentScope()
+                if (scope == null || batchMembership(receipt) != null ||
+                    !Regex("[a-f0-9]{64}").matches(receipt.sha256)) {
+                    prepareReview(announceEmpty = true, installRequested = true, expectedReceipt = receipt)
+                    return@launch
+                }
+                val authorized = pending.withReceipt(receipt) {
+                    if (receipt.jobId.isNotBlank()) check(ModDownloadJournal(context).list().any {
+                        it.id == receipt.jobId && it.source == receipt.source && it.modId == receipt.modId &&
+                            it.fileId == receipt.fileId && it.status in setOf("REVIEW_REQUIRED", "BLOCKED")
+                    }) { "Archive outcome is uncertain; inspect operation history first" }
+                    // Never redirect an already authorized receipt onto another root.
+                    check(receipt.autoScope == null || receipt.autoScope == scope) { "Restore original Mods storage first" }
+                    pending.authorizeInstall(receipt, scope)
+                }
+                resumeRequestedArchive(expected = authorized)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { _state.update { it.copy(importMessage = reviewProblem(e)) } }
+        }
+    }
+
+    /** Retry only deliberately authorized receipts, never legacy/manual or uncertain receipts.
+     * A blocked head does not prevent a separately authorized dependency in the backlog.
+     * Metadata and queue advancement follow the same lock ordering as manual review.
+     */
+    private suspend fun resumeRequestedArchive(expected: ModReviewQueue.Receipt? = null) {
+        if (_state.value.isPreparingReview || !reviewAction.compareAndSet(false, true)) return
+        var refresh = false
+        try {
+            val candidates = pending.automaticReceipts()
+            autoAttempts.keys.retainAll(candidates.toSet())
+            if (candidates.isEmpty()) return
+            val revision = fileManager.inventoryChanges.value.revision
+            val now = android.os.SystemClock.elapsedRealtime()
+            val journal = ModDownloadJournal(context)
+            val records = journal.list()
+            val receipt = candidates.firstOrNull { candidate ->
+                (expected == null || expected == candidate) &&
+                    (candidate.source == "local" || candidate.explicitInstall || !ModDownloadPreferences.requiresApproval(context)) &&
+                    (candidate.jobId.isBlank() || records.any {
+                        it.id == candidate.jobId && it.source == candidate.source &&
+                            it.modId == candidate.modId && it.fileId == candidate.fileId &&
+                            it.status in setOf("REVIEW_REQUIRED", "BLOCKED")
+                    }) && (expected != null || autoAttempts[candidate]?.let {
+                        it.first != revision || now - it.second >= 60_000
+                    } != false)
+            } ?: return
+            val scope = requireNotNull(receipt.autoScope)
+            // Scope and positive process observation are inexpensive compared with extraction.
+            if (fileManager.workspaceDeploymentScope() != scope) {
+                autoAttempts[receipt] = revision to now
+                return
+            }
+            try { fileManager.requireDirectMutationAllowed() }
+            catch (e: IllegalStateException) {
+                if (expected != null) _state.update { it.copy(importMessage = "Game running; archive queued until closed.") }
+                return
+            }
+            val profile = dataStore.profileSelection.first()
+            if (profile.pending || profile.deployment != null) return
+            autoAttempts[receipt] = revision to now
+            reviewGeneration.incrementAndGet()
+            _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
+            try {
+                val result = pending.withAutomaticReceipt(receipt) { archive ->
+                    check(Regex("[a-f0-9]{64}").matches(receipt.sha256)) { "Missing automatic archive checksum" }
+                    val outcome = fileManager.installRequestedArchive(archive, receipt.source, receipt.modId,
+                        receipt.fileId, scope, receipt.sha256,
+                        mode = ModReplacementChoices.mode(receipt.jobId) ?: ModReplacementMode.CLEAN_REPLACE) {
+                        check(receipt.source == "local" || receipt.explicitInstall || !ModDownloadPreferences.requiresApproval(context)) {
+                            "Download-only preference enabled"
+                        }
+                        try { kotlinx.coroutines.runBlocking { fileManager.requireDirectMutationAllowed() } }
+                        catch (_: IllegalStateException) { throw ArchiveGameDeferred() }
+                        val currentProfile = kotlinx.coroutines.runBlocking { dataStore.profileSelection.first() }
+                        if (currentProfile.pending || currentProfile.deployment != null) throw ArchiveProfileDeferred()
+                        // Consume durable automatic permission before the first live write.
+                        pending.disableAuto(receipt)
+                        if (receipt.jobId.isNotBlank()) check(journal.beginRequestedInstall(receipt)) {
+                            "Archive journal cannot authorize installation"
+                        }
+                    }
+                    when (outcome) {
+                        is RequestedArchiveOutcome.Installed -> {
+                            if (receipt.jobId.isNotBlank()) check(journal.update(receipt.jobId, "INSTALLED",
+                                detail = "Automatically installed staged archive; snapshots retained")) {
+                                "Installation requires manual reconciliation"
+                            }
+                            pending.clearAutomatic(receipt)
+                            ModReplacementChoices.forget(receipt.jobId)
+                        }
+                        is RequestedArchiveOutcome.Deferred -> {
+                            if (!outcome.retryable && receipt in pending.automaticReceipts()) pending.disableAuto(receipt)
+                            if (receipt.jobId.isNotBlank()) journal.update(receipt.jobId, "REVIEW_REQUIRED",
+                                detail = outcome.message)
+                        }
+                        is RequestedArchiveOutcome.Uncertain -> {
+                            if (receipt.jobId.isNotBlank()) journal.update(receipt.jobId, "VERIFY_REQUIRED",
+                                detail = "Outcome uncertain; inspect Mods before retry")
+                        }
+                    }
+                    outcome
+                }
+                when (result) {
+                    is RequestedArchiveOutcome.Installed -> {
+                        try {
+                            dataStore.recordInstalledProfileMods(result.mods)
+                            if (receipt.source != "local") result.mods.forEach { mod ->
+                                dataStore.setModMetadata(mod.manifest.uniqueID, com.sdvsync.mods.ModMetadata(
+                                    installedFrom = "${receipt.source}:${receipt.modId}", installedAt = System.currentTimeMillis()))
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (e: Exception) { AppLogger.e(TAG, "Install succeeded, metadata update failed", e) }
+                        _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null,
+                            pendingReplacement = null, importMessage = "Installed: ${result.mods.joinToString { m -> m.manifest.name }}") }
+                        refresh = true
+                    }
+                    is RequestedArchiveOutcome.Deferred -> {
+                        if (result.enablePrerequisites.isNotEmpty()) try {
+                            dataStore.stageDeployment(scope, requests = result.enablePrerequisites.associateWith { true },
+                                mods = result.inventory, archivePrerequisites = true)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (e: Exception) { AppLogger.e(TAG, "Prerequisite deployment deferred", e) }
+                        _state.update { it.copy(importMessage = result.message) }
+                        refresh = expected != null || !result.retryable
+                    }
+                    is RequestedArchiveOutcome.Uncertain -> {
+                        _state.update { it.copy(importMessage = "Installation needs verification: ${result.message}") }
+                        refresh = true
+                    }
+                }
+            } finally { activity.close() }
+        } finally {
+            _state.update { it.copy(isApplyingReview = false) }
+            reviewAction.set(false)
+            if (refresh) refreshSafetyState()
+        }
+    }
 
     fun chooseReplacementMode(mode: ModReplacementMode, applyToBatch: Boolean) =
         prepareReview(mode = mode, applyToBatch = applyToBatch, explicit = true)
@@ -815,7 +1074,7 @@ class ModManagerViewModel(
 
     private fun prepareReview(mode: ModReplacementMode? = null, category: String? = null,
                               applyToBatch: Boolean = false, explicit: Boolean = false,
-                              policyEdit: Triple<Edit, String?, String?>? = null, announceEmpty: Boolean = false) {
+                              policyEdit: Triple<Edit, String?, String?>? = null, announceEmpty: Boolean = false, installRequested: Boolean = false, expectedReceipt: ModReviewQueue.Receipt? = null) {
         if (reviewAction.get()) return
         val generation = reviewGeneration.incrementAndGet()
         val previous = _state.value
@@ -823,6 +1082,7 @@ class ModManagerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             var captured: ModReviewQueue.Receipt? = null
             try {
+                if (installRequested) fileManager.requireDirectMutationAllowed()
                 val receipt = pending.headReceipt()
                 if (receipt == null) {
                     val hasPending = pending.hasPending()
@@ -832,11 +1092,12 @@ class ModManagerViewModel(
                         pendingPreview = null, pendingReplacement = null, pendingBatchPolicy = null,
                         pendingPolicyReady = false, pendingLabel = "", pendingJobId = "",
                         pendingDigest = "", pendingModId = "", pendingFileId = "", pendingSource = "",
-                        pendingBatchManaged = null,
+                        pendingBatchManaged = null, pendingQueueId = null,
                         pendingReviewError = if (hasPending) "Review receipt is missing; the archive needs recovery." else null
                     ) else it }
                     return@launch
                 }
+                check(expectedReceipt == null || receipt == expectedReceipt) { "Archive changed; select it again" }
                 captured = receipt
                 val same = previous.matchesReceipt(receipt)
                 // Publish receipt before policy lookup, ZIP hashing, recovery or inventory traversal.
@@ -846,7 +1107,7 @@ class ModManagerViewModel(
                     pendingLabel = receipt.name, pendingModId = receipt.modId,
                     pendingFileId = receipt.fileId, pendingDigest = receipt.sha256,
                     pendingJobId = receipt.jobId, pendingSource = receipt.source,
-                    pendingBatchManaged = receipt.batchManaged,
+                    pendingBatchManaged = receipt.batchManaged, pendingQueueId = receipt.queueId,
                     pendingPreview = if (same) it.pendingPreview else null,
                     pendingReplacement = if (same) it.pendingReplacement else null,
                     pendingCategory = if (same) it.pendingCategory else "",
@@ -915,11 +1176,19 @@ class ModManagerViewModel(
                         it.copy(pendingPreview = null, pendingReplacement = null,
                             pendingBatchPolicy = null, pendingPolicyReady = false,
                             pendingReceiptReady = captured?.let { receipt -> it.matchesReceipt(receipt) } == true,
-                            pendingReviewError = reviewProblem(e))
+                            pendingReviewError = reviewProblem(e),
+                            importMessage = if (installRequested) reviewProblem(e) else it.importMessage)
                     else it
                 }
             } finally {
                 _state.update { if (generation == reviewGeneration.get()) it.copy(isPreparingReview = false) else it }
+                val ready = _state.value
+                if (installRequested && generation == reviewGeneration.get() &&
+                    captured?.let { ready.matchesReceipt(it) } == true) {
+                    if (ready.canInstallReviewed) confirmPendingReview(ready, stopped = true)
+                    else _state.update { it.copy(importMessage = ready.pendingReviewError
+                        ?: "Choose a replacement option or resolve the archive conflict.") }
+                }
             }
         }
     }
@@ -928,9 +1197,9 @@ class ModManagerViewModel(
         if (_state.value.isImportingArchive || _state.value.isApplyingReview) return
         _state.update { it.copy(isImportingArchive = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
+            var staged: ModReviewQueue.Receipt? = null
             val temp = File(context.cacheDir, "m5-import-${java.util.UUID.randomUUID()}.zip")
             try {
-                check(!pending.hasPending()) { "A mod is already awaiting review" }
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot read archive")
                 // SAF input is untrusted: enforce the same archive byte budget before staging.
@@ -945,20 +1214,21 @@ class ModManagerViewModel(
                         target.write(buffer, 0, count)
                     }
                 } }
-                pending.enqueue(temp, "Imported mod archive", "local", "")
-                _state.update { it.copy(importMessage = "Review the proposed changes before installing") }
+                staged = pending.enqueue(temp, "Imported mod archive", "local", "",
+                    autoScope = fileManager.workspaceDeploymentScope())
+                _state.update { it.copy(importMessage = "Validating archive…") }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Mod import staging failed", e)
                 _state.update { it.copy(importMessage = "Import failed: ${e.message}") }
             } finally {
                 temp.delete()
-                refreshSafetyState()
                 _state.update { it.copy(isImportingArchive = false) }
+                staged?.let { if (it.autoScope != null) resumeRequestedArchive(expected = it) else installPendingArchive(it) } ?: refreshSafetyState()
             }
         }
     }
 
-    private fun applyInstalledResults(installed: List<InstalledMod>, complete: Boolean = false) {
+    private fun applyInstalledResults(installed: List<InstalledMod>, complete: Boolean = false, warm: ModFileManager.WarmInventory? = null) {
         if (_state.value.isLoading || _state.value.error != null) return
         val folders = installed.map { it.folderName }.toSet()
         _state.update { state ->
@@ -970,8 +1240,10 @@ class ModManagerViewModel(
             }
             state.copy(projectionPending = true, installedMods = mods, updates = current(state.updates),
                 rawUpdates = current(state.rawUpdates), ignoredUpdates = current(state.ignoredUpdates),
-                selectedModIds = state.selectedModIds.intersect(mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()),
+                selectedModIds = LocalSelectionIdentity.retain(state.selectedModIds, state.installedMods, mods),
                 bulkPreview = null, compatibilityIssues = ModCompatibility.audit(mods))
+                .withFolderInventory(warm?.scope ?: fileManager.verifiedInventoryScope(),
+                    warm?.categories ?: fileManager.cachedDisplayInventory()?.categories.orEmpty())
         }
         updateDisplayedMods()
     }
@@ -985,6 +1257,7 @@ class ModManagerViewModel(
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
             try {
                 try {
+                    fileManager.requireDirectMutationAllowed()
                     check(!reviewedState.isPreparingReview) { "Review is still preparing" }
                     val reviewReceipt = requireNotNull(pending.headReceipt()) { "Review receipt is missing" }
                     check(reviewedState.matchesReceipt(reviewReceipt)) {
@@ -1033,6 +1306,8 @@ class ModManagerViewModel(
                                     fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet(), prior.storageProvider) else emptyList(),
                                 reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
                             ) {
+                                // An explicit review consumes any earlier automatic permission before a live write.
+                                if (reviewReceipt.autoScope != null) pending.disableAuto(reviewReceipt)
                                 if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
                                     prior.replacementMode, prior.category, prior.replacementOverrides, prior.storageProvider, stopped)
                                 else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)
@@ -1140,8 +1415,8 @@ class ModManagerViewModel(
             val observed = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
                 else fileManager.installation.observeGameSession(context)
             fileManager.recoverReviewedStorage(stopped, observed)
-            if (dataStore.profileSelection.first().pending)
-                dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(fileManager.observeProfileInventory()))
+            val selected = dataStore.profileSelection.first()
+            if (selected.pending) reconcilePendingProfile(selected)
         }
         refreshRetainedSnapshots()
         if (localInventoryVisible.get()) ensureLocalInventory()
@@ -1149,7 +1424,12 @@ class ModManagerViewModel(
 
     suspend fun previewRetainedSnapshot(id: String) = kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.previewSnapshotRestore(id) }
 
-    fun restoreRetainedSnapshot(review: ModFileManager.SnapshotRestoreReview, stopped: Boolean) {
+    fun restoreRetainedSnapshot(id: String) = restoreRetainedSnapshotCommand(id, null, true)
+
+    fun restoreRetainedSnapshot(review: ModFileManager.SnapshotRestoreReview, stopped: Boolean) =
+        restoreRetainedSnapshotCommand(review.snapshotId, review, stopped)
+
+    private fun restoreRetainedSnapshotCommand(id: String, prior: ModFileManager.SnapshotRestoreReview?, stopped: Boolean) {
         if (_state.value.isRestoringSnapshot) return
         _state.update { it.copy(isRestoringSnapshot = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1161,6 +1441,7 @@ class ModManagerViewModel(
                             else fileManager.installation.observeGameSession(context)
                         check(stopped && observation != GameSessionObservation.RUNNING) { "Close the game before restoring" }
                     }
+                    val review = prior ?: fileManager.previewSnapshotRestore(id)
                     fileManager.restoreReviewedSnapshot(review, stopped)
                 }.onSuccess { restored ->
                     _state.update { it.copy(importMessage = if (restored) "Mod restored from snapshot" else "Snapshot not found") }
@@ -1186,8 +1467,73 @@ class ModManagerViewModel(
         _state.update { it.copy(importMessage = null) }
     }
 
+    private fun folderExpansion(scope: String?, grouping: LocalFolderGrouping): FolderExpansion {
+        if (scope == null) return FolderExpansion()
+        val key = "folder_expansion_:$scope:${grouping.name}"
+        return FolderExpansion(listPrefs.getBoolean("$key:default", true),
+            listPrefs.getStringSet("$key:exceptions", null)?.toSet().orEmpty())
+    }
+
+    private fun ModManagerState.withFolderInventory(scope: String?, categories: Set<String>): ModManagerState {
+        return copy(folderScope = scope, physicalCategories = categories,
+            selectedModIds = if (scope == folderScope) selectedModIds else emptySet(),
+            selectionMode = scope != null && scope == folderScope && selectionMode,
+            expandedLocalRows = if (scope == folderScope) expandedLocalRows else emptySet(),
+            folderExpansion = if (scope == folderScope) folderExpansion else this@ModManagerViewModel.folderExpansion(scope, folderGrouping))
+    }
+
+    fun setFolderGrouping(grouping: LocalFolderGrouping) {
+        _state.update { it.copy(folderGrouping = grouping, groupBySort = grouping == LocalFolderGrouping.SORT,
+            folderExpansion = folderExpansion(it.folderScope, grouping), projectionPending = true) }
+        saveListPreferences()
+        updateDisplayedMods()
+    }
+
+    private fun changeFolderExpansion(transform: (FolderExpansion) -> FolderExpansion) {
+        val state = _state.value
+        if (state.folderScope == null || state.searchQuery.isNotBlank()) return
+        val expansion = transform(state.folderExpansion)
+        val key = "folder_expansion_:${state.folderScope}:${state.folderGrouping.name}"
+        listPrefs.edit().putBoolean("$key:default", expansion.defaultExpanded)
+            .putStringSet("$key:exceptions", expansion.exceptions).apply()
+        _state.update { if (it.folderScope == state.folderScope && it.folderGrouping == state.folderGrouping)
+            it.copy(folderExpansion = expansion, projectionPending = true) else it }
+        updateDisplayedMods()
+    }
+
+    fun toggleFolder(key: String) = changeFolderExpansion { it.toggle(key) }
+    fun expandAllFolders(expand: Boolean) = changeFolderExpansion { FolderExpansion(expand) }
+
+    private fun currentFolder(group: LocalFolderGroup, expectedScope: String?): ModManagerState? {
+        val state = _state.value
+        if (state.projectionPending || state.folderScope == null || state.folderScope != expectedScope ||
+            state.folderScope != fileManager.verifiedInventoryScope() ||
+            state.folderProjection.rows.none { it is LocalFolderRow.Header && it.group == group }) return null
+        return state
+    }
+
+    fun changeFolderMembership(group: LocalFolderGroup, enable: Boolean, expectedScope: String? = _state.value.folderScope) {
+        val state = currentFolder(group, expectedScope) ?: return
+        if (group.eligibleIds.isEmpty()) return
+        val expected = LocalSelectionIdentity.eligible(state.installedMods).filterKeys { it in group.eligibleIds }
+        if (expected.keys != group.eligibleIds) return
+        stageWorkspaceGesture(null, group.eligibleIds.associateWith { enable }, {}, state.folderScope, group.physicalPath,
+            expectedInstances = expected)
+    }
+
+    fun setFolderSelection(group: LocalFolderGroup, select: Boolean, expectedScope: String? = _state.value.folderScope) {
+        val opened = currentFolder(group, expectedScope) ?: return
+        _state.update { state ->
+            if (state.folderScope != opened.folderScope || state.projectionPending ||
+                state.folderProjection.rows.none { it is LocalFolderRow.Header && it.group == group }) return@update state
+            val ids = if (select) state.selectedModIds + group.eligibleIds else state.selectedModIds - group.eligibleIds
+            if (ids.size <= ModSelectionPolicy.MAX_SELECTION) state.copy(selectionMode = true, selectedModIds = ids, bulkPreview = null)
+            else state.copy(profileMessage = "Selection limit reached; clear some selected mods first")
+        }
+    }
+
     fun setFilter(filter: ModFilter) {
-        _state.update { it.copy(filter = filter, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(filter = filter, projectionPending = true, bulkPreview = null) }
         saveListPreferences()
         updateDisplayedMods()
     }
@@ -1195,7 +1541,10 @@ class ModManagerViewModel(
     fun setSortOrder(order: ModSortOrder) {
         _state.update { it.copy(sortOrder = order, sortReversed = if (it.sortOrder == order) it.sortReversed else false,
             groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
-            groupBySort = it.groupBySort && order.canGroup, projectionPending = true) }
+            groupBySort = it.groupBySort && order.canGroup, projectionPending = true,
+            folderGrouping = if (it.folderGrouping == LocalFolderGrouping.SORT && !order.canGroup) LocalFolderGrouping.NONE else it.folderGrouping,
+            folderExpansion = if (it.folderGrouping == LocalFolderGrouping.SORT && !order.canGroup)
+                folderExpansion(it.folderScope, LocalFolderGrouping.NONE) else it.folderExpansion) }
         saveListPreferences()
         updateDisplayedMods()
     }
@@ -1209,25 +1558,27 @@ class ModManagerViewModel(
     fun setGroupBySort(group: Boolean) {
         _state.update { it.copy(groupBySort = group && it.sortOrder.canGroup,
             groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
+            folderGrouping = if (group && it.sortOrder.canGroup) LocalFolderGrouping.SORT else LocalFolderGrouping.NONE,
+            folderExpansion = folderExpansion(it.folderScope, if (group && it.sortOrder.canGroup) LocalFolderGrouping.SORT else LocalFolderGrouping.NONE),
             projectionPending = true) }
         saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setSearchFields(fields: Set<LocalSearchField>) {
-        _state.update { it.copy(searchFields = fields, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(searchFields = fields, projectionPending = true, bulkPreview = null) }
         saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setUpdatableOnly(enabled: Boolean) {
-        _state.update { it.copy(updatableOnly = enabled, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(updatableOnly = enabled, projectionPending = true, bulkPreview = null) }
         saveListPreferences()
         updateDisplayedMods()
     }
 
     fun setSearchQuery(query: String) {
-        _state.update { it.copy(searchQuery = query, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+        _state.update { it.copy(searchQuery = query, projectionPending = true, bulkPreview = null) }
         updateDisplayedMods()
     }
 
@@ -1235,7 +1586,10 @@ class ModManagerViewModel(
     fun setGroupMode(mode: ModGroupMode) {
         _state.update { it.copy(groupMode = if (mode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else mode,
             sortOrder = if (mode == ModGroupMode.BY_AUTHOR) ModSortOrder.AUTHOR else it.sortOrder,
-            groupBySort = if (mode == ModGroupMode.BY_AUTHOR) true else it.groupBySort, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+            groupBySort = if (mode == ModGroupMode.BY_AUTHOR) true else it.groupBySort,
+            folderGrouping = if (mode == ModGroupMode.BY_AUTHOR) LocalFolderGrouping.AUTHOR else it.folderGrouping,
+            folderExpansion = if (mode == ModGroupMode.BY_AUTHOR) folderExpansion(it.folderScope, LocalFolderGrouping.AUTHOR) else it.folderExpansion,
+            projectionPending = true, bulkPreview = null) }
         saveListPreferences()
         updateDisplayedMods()
     }
@@ -1244,15 +1598,26 @@ class ModManagerViewModel(
         _state.update { it.copy(selectionMode = enabled, selectedModIds = emptySet(), bulkPreview = null) }
     }
 
-    fun startModSelection(uniqueId: String) {
-        val id = ModSelectionPolicy.normalized(uniqueId)
-        _state.update { old ->
-            if (old.projectionPending || old.isApplyingBulkSelection || old.profileRecoveryPending ||
-                old.profileTransitionActive || !AdvancedLoadoutPolicy.validId(id) ||
-                old.installedMods.count { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id } != 1 ||
-                old.displayedMods.none { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }) old
-            else old.copy(selectionMode = true, selectedModIds = old.selectedModIds + id, bulkPreview = null)
+    data class LocalViewport(val key: String?, val index: Int, val offset: Int)
+    private val localViewports = LinkedHashMap<Pair<String, String>, LocalViewport>()
+    fun localViewport(scope: String?, surface: String): LocalViewport? =
+        scope?.let { localViewports[it to surface] }
+    fun saveLocalViewport(scope: String, surface: String, viewport: LocalViewport) {
+        if (_state.value.folderScope != scope) return
+        localViewports[scope to surface] = viewport
+        if (localViewports.size > 16) localViewports.remove(localViewports.keys.first())
+    }
+
+    fun toggleLocalRowExpansion(key: String, scope: String?) {
+        _state.update { state ->
+            if (scope == null || state.folderScope != scope) state
+            else state.copy(expandedLocalRows = if (key in state.expandedLocalRows)
+                state.expandedLocalRows - key else state.expandedLocalRows + key)
         }
+    }
+
+    fun startModSelection(uniqueId: String, expectedInstance: String? = null, scope: String? = _state.value.folderScope) {
+        changeRowSelection(uniqueId, expectedInstance, scope, true)
     }
 
     fun clearModSelection() {
@@ -1261,25 +1626,59 @@ class ModManagerViewModel(
 
     fun selectVisibleMods() {
         _state.update { old ->
-            if (old.projectionPending || !old.selectionMode || old.displayedMods.size > ModSelectionPolicy.MAX_SELECTION) old
+            if (!selectionReady(old) || !old.selectionMode) old
             else {
-                val unique = old.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.eachCount()
-                old.copy(selectedModIds = old.displayedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
-                    .filter { unique[it] == 1 && AdvancedLoadoutPolicy.validId(it) }.toSet(), bulkPreview = null)
+                val eligible = LocalSelectionIdentity.eligible(old.installedMods)
+                val visible = old.folderProjection.visibleMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+                    .filter { it in eligible }.toSet()
+                val next = LocalSelectionIdentity.merge(old.selectedModIds, visible)
+                if (next == null) old.copy(profileMessage = "Selection limit reached; clear some selected mods first")
+                else old.copy(selectedModIds = next, bulkPreview = null)
             }
         }
     }
 
-    fun toggleSelectedMod(uniqueId: String) {
+    private fun selectionReady(state: ModManagerState): Boolean =
+        !state.projectionPending && state.error == null && state.folderScope != null &&
+            state.folderScope == fileManager.verifiedInventoryScope()
+
+    fun toggleSelectedMod(uniqueId: String, expectedInstance: String? = null, scope: String? = _state.value.folderScope) {
+        changeRowSelection(uniqueId, expectedInstance, scope, false)
+    }
+
+    private fun changeRowSelection(uniqueId: String, expectedInstance: String?, scope: String?, start: Boolean) {
+        val id = ModSelectionPolicy.normalized(uniqueId)
         _state.update { old ->
-            val id = ModSelectionPolicy.normalized(uniqueId)
-            if (old.projectionPending || !old.selectionMode || old.displayedMods.none {
-                    ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }) return@update old
-            val next = old.selectedModIds.toMutableSet()
-            if (!next.remove(id)) next.add(id)
-            if (next.size > ModSelectionPolicy.MAX_SELECTION) old
-            else old.copy(selectedModIds = next, bulkPreview = null)
+            val actual = LocalSelectionIdentity.eligible(old.installedMods)[id]
+            if (!selectionReady(old) || old.folderScope != scope || (!start && !old.selectionMode) ||
+                actual == null || (expectedInstance != null && expectedInstance != actual) ||
+                old.folderProjection.visibleMods.none { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }) old
+            else {
+                val next = if (!start && id in old.selectedModIds) old.selectedModIds - id
+                    else LocalSelectionIdentity.merge(old.selectedModIds, setOf(id))
+                if (next == null) old.copy(profileMessage = "Selection limit reached; clear some selected mods first")
+                else old.copy(selectionMode = true, selectedModIds = next, bulkPreview = null)
+            }
         }
+    }
+
+    fun changeSelectedWorkspaceMembership(enable: Boolean, scope: String?, expected: Map<String, String>) {
+        val state = _state.value
+        if (!state.selectionMode || !selectionReady(state) || state.folderScope != scope ||
+            expected.isEmpty() || expected.keys != state.selectedModIds ||
+            !LocalSelectionIdentity.eligible(state.installedMods).entries.containsAll(expected.entries)) {
+            _state.update { it.copy(profileMessage = "Selection changed; review the selected mods and retry") }
+            return
+        }
+        stageWorkspaceGesture(null, expected.keys.associateWith { enable }, {}, scope,
+            expectedInstances = expected)
+    }
+
+    fun changeRowWorkspaceMembership(mod: InstalledMod, enable: Boolean, scope: String?) {
+        if (scope == null) return
+        val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
+        stageWorkspaceGesture(null, mapOf(id to enable), {}, scope,
+            expectedInstances = mapOf(id to LocalSelectionIdentity.witness(mod)))
     }
 
     fun previewSelectedMods(enable: Boolean) {
@@ -1357,13 +1756,39 @@ class ModManagerViewModel(
         }
     }
 
+    fun executeOrganization(request: OrganizationRequest) {
+        runOrganizationAction(true) { observation ->
+            check(!dataStore.profileSelection.first().pending) { "Finish profile recovery before organizing folders" }
+            check(observation != GameSessionObservation.RUNNING) { "Close the game before changing mod folders" }
+            val plan = fileManager.previewOrganization(request)
+            fileManager.requireDirectMutationAllowed()
+            fileManager.commitOrganization(plan, true, observation).also { count ->
+                if (count > 0 && request.expectedScope != null) remapFolderExpansion(request.expectedScope, plan.steps)
+            }
+        }
+    }
+
+    private fun remapFolderExpansion(scope: String, steps: List<com.sdvsync.mods.OrganizationStep>) {
+        val old = folderExpansion(scope, LocalFolderGrouping.PHYSICAL)
+        val mapped = old.exceptions.mapNotNull { key ->
+            val path = key.removePrefix("physical:")
+            val move = steps.firstOrNull { it.from.isNotEmpty() && (path == it.from || path.startsWith("${it.from}/")) }
+            if (move == null) key else if (move.to.isEmpty()) null else "physical:" + move.to + path.removePrefix(move.from)
+        }.toSet()
+        val key = "folder_expansion_:$scope:${LocalFolderGrouping.PHYSICAL.name}"
+        listPrefs.edit().putStringSet("$key:exceptions", mapped).apply()
+        _state.update { if (it.folderScope == scope && it.folderGrouping == LocalFolderGrouping.PHYSICAL)
+            it.copy(folderExpansion = old.copy(exceptions = mapped), projectionPending = true) else it }
+        updateDisplayedMods()
+    }
+
     fun dismissOrganizationPreview() {
         if (organizationAction.get()) return
         organizationGeneration.incrementAndGet()
         _organization.update { it.copy(preview = null, loading = false, observation = null) }
     }
 
-    private fun runOrganizationAction(stopped: Boolean, apply: (GameSessionObservation) -> Int) {
+    private fun runOrganizationAction(stopped: Boolean, apply: suspend (GameSessionObservation) -> Int) {
         if (!stopped || !organizationAction.compareAndSet(false, true)) return
         organizationGeneration.incrementAndGet()
         _organization.update { it.copy(committing = true, loading = false, error = null, message = null) }
@@ -1376,7 +1801,7 @@ class ModManagerViewModel(
                 try {
                     val observed = fileManager.installation.observeGameSession(context)
                     observation = observed
-                    count = apply(observed)
+                    count = workspaceProfileLock.withLock { apply(observed) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
                 finally {
@@ -1396,6 +1821,7 @@ class ModManagerViewModel(
     fun confirmOrganization(approved: OrganizationPreview, stopped: Boolean) {
         if (_organization.value.preview !== approved) return
         runOrganizationAction(stopped) { observation ->
+            check(!dataStore.profileSelection.first().pending) { "Finish profile recovery before organizing folders" }
             check(_organization.value.preview === approved) { "Organization review changed" }
             fileManager.commitOrganization(approved, stopped, observation)
         }
@@ -1558,6 +1984,7 @@ class ModManagerViewModel(
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_PROFILE)
             try {
+                check(dataStore.profileSelection.first().deployment == null) { "Finish pending profile deployment first" }
                 if (undo == null) check(dataStore.getProfiles().singleOrNull { it.id == plan.source.id } == plan.source) {
                     "Saved profile changed; review again"
                 }
@@ -1587,19 +2014,31 @@ class ModManagerViewModel(
     suspend fun removeAdvancedConfigBackup(id: String) =
         kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.removeProfileConfigBackup(id) }
 
+    private suspend fun reconcilePendingProfile(selected: ModDataStore.ProfileSelection) {
+        val scope = selected.deployment?.scope
+        val current = if (scope == null) fileManager.observeProfileInventory()
+            else fileManager.observeWorkspaceDeploymentInventory(scope)
+        dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(current), scope)
+    }
+
     private fun loadProfiles() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 workspaceProfileLock.withLock {
                     val displayed = _state.value
-                    val initialIds = if (!displayed.isLoading && displayed.error == null)
+                    val initialIds = if (!displayed.isLoading && !displayed.inventoryReconciling && displayed.error == null)
                         fileManager.cachedDisplayInventory()?.mods?.let { mods ->
                             ProfileWorkspacePolicy.enabled(mods).filter(AdvancedLoadoutPolicy::validId).toSet()
                         } else null
                     val selected = dataStore.ensureDefaultProfile(initialIds)
+                    val priorOverlay = _state.value.pendingMembership
+                    _state.update { it.copy(pendingMembership = deploymentOverlay(selected, it.installedMods)) }
+                    if (priorOverlay != _state.value.pendingMembership) updateDisplayedMods()
                     if (selected.pending) {
-                        val current = fileManager.observeProfileInventory()
-                        dataStore.reconcileWorkspaceProfileTransition(ModCompatibility.fingerprint(current))
+                        check(selected.deployment == null || selected.deployment.scope == fileManager.verifiedInventoryScope()) {
+                            "Restore original Mods storage for profile recovery"
+                        }
+                        reconcilePendingProfile(selected)
                     }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -1618,6 +2057,9 @@ class ModManagerViewModel(
         WorkspaceProfileReview(profile, fileManager.previewLoadout(profile, false, false), state.activeId)
     }
 
+    fun selectWorkspaceProfile(profile: ModProfile, onComplete: () -> Unit = {}) =
+        stageWorkspaceGesture(profile.id, emptyMap(), onComplete)
+
     suspend fun previewWorkspaceMembership(ids: Set<String>, enable: Boolean): WorkspaceProfileReview =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val observed = fileManager.observeProfileInventory()
@@ -1631,41 +2073,171 @@ class ModManagerViewModel(
             WorkspaceProfileReview(source, plan, state.activeId, AdvancedLoadoutPolicy.ids(source) - observed.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet())
         }
 
-    fun changeWorkspaceMembership(ids: Set<String>, enable: Boolean, onComplete: () -> Unit = {}) {
-        if (ids.isEmpty() || _state.value.isApplyingBulkSelection ||
-            (localInventoryVisible.get() && (_state.value.isLoading || _state.value.projectionPending)) ||
-            _state.value.profileRecoveryPending || _state.value.profileTransitionActive) { onComplete(); return }
-        _state.update { it.copy(isApplyingBulkSelection = true, profileMessage = null,
-            pendingMembership = ids.associate { id -> ModSelectionPolicy.normalized(id) to enable }) }
+    /** The durable target is the queue. A newer token supersedes unstarted work; a
+     * verified older physical transaction may finish but cannot clear the newer target. */
+    private fun deploymentOverlay(selection: ModDataStore.ProfileSelection, mods: List<InstalledMod>): Map<String, Boolean> {
+        val pending = selection.deployment ?: return emptyMap()
+        if (pending.scope != fileManager.verifiedInventoryScope()) return emptyMap()
+        val desired = pending.desired.ids(selection.profiles)
+        val closure = com.sdvsync.mods.RequiredDependencyGraph(mods).resolve(desired.associateWith { true })
+        val effective = desired + closure.changes.filterValues { it }.keys + closure.unchangedPrerequisites
+        return mods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+            .filterValues { it.size == 1 }.mapNotNull { (id, copies) ->
+                val enabled = id in effective
+                if (copies.single().enabled == enabled) null else id to enabled
+            }.toMap()
+    }
+
+    private fun stageWorkspaceGesture(profileId: String?, requests: Map<String, Boolean>, onComplete: () -> Unit,
+        expectedScope: String? = fileManager.verifiedInventoryScope(), expectedFolder: String? = null,
+        expectedInstances: Map<String, String>? = null) {
+        val state = _state.value
+        if (state.profileRecoveryPending || state.inventoryReconciling || _organization.value.committing ||
+            (!state.membershipApplying && (state.isApplyingBulkSelection || state.profileTransitionActive || state.isApplyingReview ||
+                state.isImportingArchive)) || state.localModAction != null) { onComplete(); return }
         viewModelScope.launch {
-            var committed = false
             try {
-                val review = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val displayed = fileManager.cachedDisplayInventory()?.mods ?: fileManager.listInstalledModsForDisplay()
-                    val selection = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(displayed).filter(AdvancedLoadoutPolicy::validId).toSet())
-                    check(selection.seeded && !selection.pending) { "Profile is not ready; refresh storage" }
-                    val source = selection.profiles.single { it.id == selection.activeId }
-                    val (plan, current) = fileManager.previewMembership(source, ids.map(ModSelectionPolicy::normalized).toSet(), enable)
-                    check(plan.canSwitch) { (plan.preview.blockers.map { it.message } + plan.issues).joinToString("; ").ifBlank { "Mod requirements or folder identities block this change" } }
-                    WorkspaceProfileReview(source, plan, selection.activeId,
-                        AdvancedLoadoutPolicy.ids(source) - current.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet(), current)
+                LocalLibraryTrace.async(if (profileId == null) "CBUX08:stageMembership" else "CBUX08:stageProfile") {
+                    // Enqueue on Main in gesture order; only the work inside the lock moves off Main.
+                    deploymentGestures.withLock {
+                        kotlinx.coroutines.withContext(Dispatchers.Default) {
+                            val scope = requireNotNull(fileManager.verifiedInventoryScope()) { "Verify Mods storage with Refresh before retrying" }
+                            check(expectedScope == scope) { "Mods storage changed; refresh before retrying" }
+                            val mods = requireNotNull(fileManager.cachedDisplayInventory()) { "Refresh local inventory before changing desired state" }.mods
+                            if (expectedInstances != null) {
+                                check(expectedInstances.keys == requests.keys && LocalSelectionIdentity.eligible(mods).entries.containsAll(expectedInstances.entries)) {
+                                    "Selected mod instances changed; refresh and select again"
+                                }
+                            }
+                            if (expectedFolder != null) {
+                                val eligible = mods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filterValues { it.size == 1 }
+                                    .filter { (id, copies) -> AdvancedLoadoutPolicy.validId(id) && copies.single().folderName.startsWith("$expectedFolder/") }.keys
+                                check(eligible == requests.keys) { "Folder membership changed; refresh and retry" }
+                            }
+                            val selected = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(mods).filter(AdvancedLoadoutPolicy::validId).toSet())
+                            check(selected.seeded)
+                            dataStore.stageDeployment(scope, profileId, requests, mods)
+                            _state.update { it.copy(membershipErrors = it.membershipErrors - requests.keys, profileMessage = null) }
+                        }
+                    }
                 }
-                // The explicitly labelled toggle action is the user's request to change
-                // membership. A detected running game is still refused by applyWorkspaceProfile.
-                val count = applyWorkspaceProfile(review, stopped = true)
-                committed = true
-                kotlinx.coroutines.withContext(Dispatchers.Default) {
-                    reconcileInventoryChange(fileManager.inventoryChanges.value)
-                    ensureLocalInventory()
-                }
-                _state.update { it.copy(profileMessage = if (count == 0) "Already in requested state" else "$count mod(s) " + if (enable) "enabled" else "disabled") }
+                startDeploymentWorker()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                _state.update { it.copy(profileMessage = error.message ?: "Could not change mod state") }
-            } finally {
-                _state.update { it.copy(isApplyingBulkSelection = false,
-                    pendingMembership = if (committed && it.projectionPending) it.pendingMembership else emptyMap()) }
-                onComplete()
+            catch (failure: Exception) { _state.update { it.copy(profileMessage = failure.message,
+                membershipErrors = it.membershipErrors + requests.mapValues { (_, enabled) -> enabled to (failure.message ?: "Desired state refused") }) } }
+            finally { onComplete() }
+        }
+    }
+
+    fun changeWorkspaceMembership(ids: Set<String>, enable: Boolean, onComplete: () -> Unit = {}) {
+        if (ids.isEmpty()) { onComplete(); return }
+        stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, onComplete)
+    }
+
+    fun changeScopedWorkspaceMembership(ids: Set<String>, enable: Boolean, scope: String?) {
+        if (scope == null || ids.isEmpty()) return
+        stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, {}, scope)
+    }
+
+    fun setAutomaticDeployment(value: Boolean) = deploymentAction { dataStore.setDeploymentAutomatic(value) }
+    fun applyPendingDeployment() = deploymentAction { dataStore.requestDeployment() }
+    fun discardPendingDeployment() = deploymentAction { dataStore.discardDeployment() }
+    fun undoDesiredDeployment() = deploymentAction {
+        dataStore.undoDeployment(requireNotNull(fileManager.verifiedInventoryScope()) { "Refresh local inventory first" })
+    }
+
+    private fun deploymentAction(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                deploymentGestures.withLock { action() }
+                startDeploymentWorker()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { _state.update { it.copy(profileMessage = failure.message) } }
+        }
+    }
+
+    private fun startDeploymentWorker() {
+        if (deploymentWorker?.isActive == true) return
+        deploymentWorker = viewModelScope.launch {
+            try {
+                // Short coalescing window for rapid profile/row gestures.
+                kotlinx.coroutines.delay(120)
+                while (true) {
+                    val selected = dataStore.profileSelection.first()
+                    val draft = selected.deployment ?: break
+                    val state = _state.value
+                    if (!draft.applyRequested || selected.pending || state.inventoryReconciling || state.isLoading ||
+                        state.isApplyingReview || state.isImportingArchive || state.localModAction != null ||
+                        (state.isApplyingBulkSelection && !state.membershipApplying)) break
+                    if (draft.error != null && draft.error !in setOf("Waiting for game to close", "Waiting for original Mods storage")) break
+                    if (workspaceProfileActive.value || _organization.value.committing) break
+                    if (fileManager.verifiedInventoryScope() != draft.scope || fileManager.cachedDisplayInventory() == null ||
+                        kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.workspaceDeploymentScope() } != draft.scope) {
+                        // A disconnected root is deferred, never redirected to another root.
+                        if (draft.error != "Waiting for original Mods storage")
+                            dataStore.failDeployment(draft.token, "Waiting for original Mods storage")
+                        break
+                    }
+                    val gameRunning = try {
+                        !com.sdvsync.BuildConfig.CBNX_LAB && kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            fileManager.installation.observeGameSession(context) == GameSessionObservation.RUNNING
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                    if (gameRunning) {
+                        if (draft.error != "Waiting for game to close") dataStore.failDeployment(draft.token, "Waiting for game to close")
+                        break
+                    }
+                    _state.update { it.copy(membershipApplying = true, isApplyingBulkSelection = true) }
+                    try {
+                        val review = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            fileManager.requireDirectMutationAllowed()
+                            val source = selected.profiles.single { it.id == draft.desired.profileId }
+                            val desired = draft.desired.ids(selected.profiles)
+                            val (plan, current) = fileManager.previewWorkspaceDeployment(source, desired, draft.scope)
+                            check(plan.canSwitch) { plan.preview.blockers.joinToString("; ") { it.message }.ifBlank { "Folder identities block deployment" } }
+                            val closure = com.sdvsync.mods.RequiredDependencyGraph(current).resolve(desired.associateWith { true })
+                            WorkspaceProfileReview(source, plan, selected.activeId, observed = current, deployment = draft,
+                                logicalIds = desired + closure.changes.filterValues { it }.keys + closure.unchangedPrerequisites)
+                        }
+                        val count = LocalLibraryTrace.async("CBUX08:physicalDeployment") { applyWorkspaceProfile(review, stopped = true) }
+                        kotlinx.coroutines.withContext(Dispatchers.Default) {
+                            reconcileInventoryChange(fileManager.inventoryChanges.value)
+                            ensureLocalInventory()
+                        }
+                        val failures = review.plan.membershipErrors
+                        if (failures.isNotEmpty()) dataStore.failDeployment(draft.token, failures.entries.joinToString("; ") { "${it.key}: ${it.value}" }, failures)
+                        val latest = dataStore.profileSelection.first()
+                        if (latest.deployment?.token == draft.token || latest.deployment == null) {
+                            _state.update { it.copy(membershipErrors = failures.mapValues { (id, message) ->
+                                (id in draft.desired.ids(selected.profiles)) to message
+                            }, profileMessage = if (failures.isEmpty()) "$count mod folder(s) changed" else "${failures.size} mod(s) need attention") }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        val running = try {
+                            !com.sdvsync.BuildConfig.CBNX_LAB && kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                fileManager.installation.observeGameSession(context) == GameSessionObservation.RUNNING
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { false }
+                        val sameScope = kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.workspaceDeploymentScope() } == draft.scope
+                        val message = if (running) "Waiting for game to close" else if (!sameScope)
+                            "Waiting for original Mods storage" else failure.message ?: "Deployment failed"
+                        dataStore.failDeployment(draft.token, message)
+                        if (dataStore.profileSelection.first().deployment?.token == draft.token)
+                            _state.update { it.copy(profileMessage = message) }
+                    } finally {
+                        _state.update { it.copy(membershipApplying = false, isApplyingBulkSelection = false) }
+                    }
+                    // Stop on this generation's error, but do not suppress a newer gesture.
+                    val now = dataStore.profileSelection.first().deployment
+                    if (now == null || now.token == draft.token) break
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                AppLogger.e(TAG, "Deployment state unavailable", failure)
+                _state.update { it.copy(profileMessage = "Deployment state unavailable: ${failure.message}") }
             }
         }
     }
@@ -1679,6 +2251,7 @@ class ModManagerViewModel(
                     check(!selection.pending && selection.activeId == review.activeId)
                     check(selection.profiles.singleOrNull { it.id == review.source.id } == review.source)
                     val plan = review.plan
+                    check(review.deployment == null || review.deployment.scope == fileManager.verifiedInventoryScope()) { "Mods storage changed" }
                     check(plan.canSwitch)
                     val (current, revision) = review.observed?.let { it to plan.displayRevision }
                         ?: synchronized(fileManager) { fileManager.observeProfileInventory() to fileManager.inventoryChanges.value.revision }
@@ -1688,15 +2261,15 @@ class ModManagerViewModel(
                     val observation = if (com.sdvsync.BuildConfig.CBNX_LAB) GameSessionObservation.UNKNOWN
                         else fileManager.installation.observeGameSession(context)
                     check(com.sdvsync.mods.ModOrganization.permitsReviewedWrite(stopped, observation)) { "Fully close the game before changing mods" }
-                    val target = review.source.copy(enabledModIds = plan.target.enabledModIds + review.retainedMissingIds, modifiedAt = System.currentTimeMillis())
+                    val target = review.source.copy(enabledModIds = review.logicalIds ?: (plan.target.enabledModIds + review.retainedMissingIds), modifiedAt = System.currentTimeMillis())
                     try {
-                        dataStore.beginWorkspaceProfileTransition(review.source, target, before, after)
+                        dataStore.beginWorkspaceProfileTransition(review.source, target, before, after, review.deployment, plan.membershipErrors.isEmpty())
                         val (count, postimage) = fileManager.switchReviewedLoadoutWithInventory(plan, stopped, observation, current, revision)
                         val actual = ModCompatibility.fingerprint(postimage)
                         check(actual == after) { "Profile postimage changed; inspect recovery" }
                         // A cancelled UI must not leave a successfully committed switch pending.
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            dataStore.reconcileWorkspaceProfileTransition(actual)
+                            dataStore.reconcileWorkspaceProfileTransition(actual, review.deployment?.scope)
                         }
                         count
                     } catch (failure: Exception) {
@@ -1704,9 +2277,8 @@ class ModManagerViewModel(
                         // intent on a guessed outcome, or let cancellation skip reconciliation.
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                             try {
-                                if (dataStore.profileSelection.first().pending)
-                                    dataStore.reconcileWorkspaceProfileTransition(
-                                        ModCompatibility.fingerprint(fileManager.observeProfileInventory()))
+                                val pending = dataStore.profileSelection.first()
+                                if (pending.pending) reconcilePendingProfile(pending)
                             } catch (recovery: Exception) {
                                 AppLogger.e(TAG, "Profile transition recovery remains pending", recovery)
                             }
@@ -1724,6 +2296,15 @@ class ModManagerViewModel(
             else dataStore.duplicateProfile(copyFrom, profile)
             profile
         }
+
+    suspend fun deleteWorkspaceProfile(profile: ModProfile) {
+        val selected = dataStore.profileSelection.first()
+        if (selected.activeId == profile.id) {
+            val scope = requireNotNull(fileManager.verifiedInventoryScope()) { "Refresh local inventory first" }
+            dataStore.stageActiveProfileDeletion(profile, scope)
+            startDeploymentWorker()
+        } else deleteAdvancedLoadout(profile)
+    }
 
     suspend fun renameWorkspaceProfile(profile: ModProfile, title: String) =
         kotlinx.coroutines.withContext(Dispatchers.IO) { dataStore.renameWorkspaceProfile(profile, title) }
@@ -1786,6 +2367,11 @@ class ModManagerViewModel(
                 val preview = ModCompatibility.preview(installed, imported)
                 val existing = dataStore.getProfiles().any {
                     it.name.equals(imported.name, ignoreCase = true)
+                }
+                if (!existing && !imported.name.equals("Default", true)) {
+                    saveAdvancedImported(imported, imported.name)
+                    _state.update { it.copy(profileMessage = "Profile imported; no mods changed", pendingPortableProfile = null) }
+                    return@launch
                 }
                 _state.update { it.copy(
                     pendingPortableProfile = PortableProfileReview(
@@ -1882,7 +2468,8 @@ class ModManagerViewModel(
     }
 
     private fun projectionInputs(state: ModManagerState) = listOf(
-        state.installedMods, state.updates, state.compatibilityIssues, state.filter,
+        state.installedMods, state.pendingMembership, state.updates, state.compatibilityIssues, state.filter,
+        state.folderGrouping, state.folderScope, state.physicalCategories, state.folderExpansion,
         state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.sortReversed, state.groupBySort,
         state.recordedInstallDates.takeIf { state.sortOrder == ModSortOrder.INSTALLED }, state.error
     )
@@ -1890,44 +2477,37 @@ class ModManagerViewModel(
     @Synchronized
     private fun updateDisplayedMods() {
         val generation = projectionGeneration.incrementAndGet()
+        projectionJob?.cancel()
         _state.update { it.copy(projectionPending = true) }
         val state = _state.value
-        viewModelScope.launch(Dispatchers.Default) {
+        projectionJob = viewModelScope.launch(Dispatchers.Default) {
             if (generation != projectionGeneration.get()) return@launch
 
-            var mods = state.installedMods
-
-            val attention = state.updates.keys.map(ModSelectionPolicy::normalized).toSet()
-            // Filter
-            mods = when (state.filter) {
-                ModFilter.ALL -> mods
-                ModFilter.ENABLED -> mods.filter { it.enabled }
-                ModFilter.DISABLED -> mods.filter { !it.enabled }
-                ModFilter.HAS_UPDATE -> mods.filter { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) in attention }
-                ModFilter.HAS_CONFIG -> mods.filter { it.hasConfig == true }
+            val context = kotlinx.coroutines.currentCoroutineContext()
+            val result = try {
+                android.os.Trace.beginSection("CBUX08:libraryProjection")
+                try { LocalLibraryProjection.project(state) { context.ensureActive() } }
+                finally { android.os.Trace.endSection() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AppLogger.e(TAG, "Local library projection failed", failure)
+                _state.update { current ->
+                    if (generation == projectionGeneration.get() && projectionInputs(current) == projectionInputs(state))
+                        current.copy(projectionPending = false, displayedMods = emptyList(),
+                            folderProjection = LocalFolderProjection(), sectionStarts = emptyMap(),
+                            profileMessage = "Local list could not be projected; refresh to retry")
+                    else current
+                }
+                return@launch
             }
-
-            // Independent column selection and update filter, matching Stardrop's OR search.
-            if (state.updatableOnly) mods = mods.filter { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) in attention }
-            val search = LocalModSearch.Index(state.installedMods, state.searchQuery, state.searchFields)
-            mods = mods.filter(search::matches)
-
-            // M25-03 R1 group/filter remains read-only and deterministic.
-            val issues = state.compatibilityIssues.mapNotNull { it.uniqueId?.let(ModSelectionPolicy::normalized) }.toSet()
-            mods = mods.filter { ModSelectionPolicy.matches(it, state.groupMode, attention, issues) }
-
-            val order = if (state.groupMode == ModGroupMode.BY_AUTHOR) ModSortOrder.AUTHOR else state.sortOrder
-            val result = LocalModSortPolicy.project(mods, state.installedMods, order,
-                state.sortReversed, state.groupBySort || state.groupMode == ModGroupMode.BY_AUTHOR,
-                state.compatibilityIssues, attention, state.recordedInstallDates)
-            mods = result.mods
-            val visibleIds = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
+            val selectableIds = result.selectableIds
             _state.update { current ->
                 if (generation != projectionGeneration.get() || projectionInputs(current) != projectionInputs(state)) current
                 else {
-                    val remainingSelected = current.selectedModIds.intersect(visibleIds)
-                    current.copy(displayedMods = mods, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
-                        pendingMembership = if (!current.isApplyingBulkSelection) emptyMap() else current.pendingMembership,
+                    val remainingSelected = current.selectedModIds.intersect(selectableIds)
+                    current.copy(displayedMods = result.mods, folderProjection = result.folderProjection, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
+                        pendingMembership = if (current.deployment == null && !current.isApplyingBulkSelection) emptyMap() else current.pendingMembership,
                         bulkPreview = if (remainingSelected != current.selectedModIds) null else current.bulkPreview)
                 }
             }

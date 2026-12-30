@@ -14,7 +14,8 @@ import java.util.Locale
 import java.util.Properties
 import java.util.UUID
 
-internal enum class BulkMoveKind { TOGGLE, PROFILE_TOGGLE, RELOCATE, CATEGORY_RENAME, CATEGORY_CREATE, CATEGORY_REMOVE;
+internal enum class BulkMoveKind { TOGGLE, PROFILE_TOGGLE, PROFILE_MEMBERSHIP, RELOCATE, CATEGORY_RENAME, CATEGORY_CREATE, CATEGORY_REMOVE;
+    val profileRename: Boolean get() = this == PROFILE_TOGGLE || this == PROFILE_MEMBERSHIP
     fun reverse(): BulkMoveKind = when (this) {
         CATEGORY_CREATE -> CATEGORY_REMOVE
         CATEGORY_REMOVE -> CATEGORY_CREATE
@@ -53,6 +54,7 @@ internal interface FolderTransactionBackend {
     fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind)
     fun commit(review: BulkFolderReview)
     fun rollback(moves: List<ProfileFolderMove>, hashes: List<String>, kind: BulkMoveKind, rootKey: String): Boolean
+    fun manifestFingerprints(paths: List<String>): List<String> = error("Provider does not support scoped manifest observation")
     fun inventory(): OrganizationInventory
 }
 
@@ -141,6 +143,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
                 BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE -> require(
                     ModTreePaths.toggle(move.from, move.from.substringAfterLast('/').startsWith(".")) == move.to
                 ) { "Only exact SMAPI dot toggles are allowed" }
+                BulkMoveKind.PROFILE_MEMBERSHIP -> require(ModTreePaths.membershipPair(move.from, move.to)) { "Only exact membership toggles are allowed" }
                 BulkMoveKind.RELOCATE -> require(
                     move.from.substringAfterLast('/') == move.to.substringAfterLast('/') &&
                     !ModTreePaths.hiddenParent(move.from) && !ModTreePaths.hiddenParent(move.to)
@@ -159,7 +162,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     private fun validatePresent(file: File, kind: BulkMoveKind) {
         require(file.isDirectory && !Files.isSymbolicLink(file.toPath())) { "Source missing or not a directory" }
         when (kind) {
-            BulkMoveKind.RELOCATE, BulkMoveKind.PROFILE_TOGGLE -> require(File(file, "manifest.json").isFile &&
+            BulkMoveKind.RELOCATE, BulkMoveKind.PROFILE_TOGGLE, BulkMoveKind.PROFILE_MEMBERSHIP -> require(File(file, "manifest.json").isFile &&
                 !Files.isSymbolicLink(File(file, "manifest.json").toPath())) { "Not a mod folder" }
             BulkMoveKind.CATEGORY_RENAME -> require(requireNotNull(file.listFiles()).none {
                 it.name.equals("manifest.json", true)
@@ -267,7 +270,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     /** Rename-only operations never copy/delete asset bytes. Bind the directory inode and bounded
      * exact manifest bytes instead. On storage without an inode witness, retain the original
      * full-content witness. Recovery still refuses a different folder/manifest or occupied target. */
-    private fun profileIdentity(directory: File, aggregate: LongArray? = null): Pair<String, com.sdvsync.mods.models.ModManifest> {
+    private fun profileIdentity(directory: File, aggregate: LongArray? = null, scoped: Boolean = false): Pair<String, com.sdvsync.mods.models.ModManifest> {
         validatePresent(directory, BulkMoveKind.PROFILE_TOGGLE)
         val before = attrs(directory)
         require(before.isDirectory && !before.isSymbolicLink)
@@ -285,14 +288,25 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             a.fileKey() == after.fileKey() && before.fileKey() == folderAfter.fileKey()) { "Mod identity changed during review" }
         val parsed = requireNotNull(manifestParser(bytes.toString(Charsets.UTF_8))) { "Unreadable mod manifest" }
         val key = before.fileKey()?.toString()?.takeIf { it.isNotBlank() }
-        val hash = if (key == null) treeHash(directory, aggregate) else hex(sha().apply {
-            text("profile-rename-v1"); text(key); update(bytes)
+        val hash = if (key == null && !scoped) treeHash(directory, aggregate) else hex(sha().apply {
+            text(if (scoped) "profile-membership-v1" else "profile-rename-v1")
+            text(key.orEmpty())
+            if (scoped && key == null) {
+                text(before.creationTime().toString()); text(before.lastModifiedTime().toString())
+                text(a.creationTime().toString()); text(a.lastModifiedTime().toString()); text(a.size().toString())
+                check(before.creationTime() == folderAfter.creationTime() && before.lastModifiedTime() == folderAfter.lastModifiedTime())
+            }
+            update(bytes)
         }.digest())
         return hash to parsed
     }
 
     private fun folderWitness(directory: File, kind: BulkMoveKind, aggregate: LongArray? = null): String =
-        if (kind == BulkMoveKind.PROFILE_TOGGLE) profileIdentity(directory, aggregate).first else treeHash(directory, aggregate)
+        when (kind) {
+            BulkMoveKind.PROFILE_TOGGLE -> profileIdentity(directory, aggregate).first
+            BulkMoveKind.PROFILE_MEMBERSHIP -> profileIdentity(directory, aggregate, scoped = true).first
+            else -> treeHash(directory, aggregate)
+        }
 
     private fun profileRootWitness(canonical: File, sources: List<File>): String = hex(sha().apply {
         text(canonical.path); text(attrs(modsDir).fileKey()?.toString().orEmpty())
@@ -316,11 +330,11 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
 
     internal fun physicalReview(moves: List<ProfileFolderMove>, kind: BulkMoveKind): FolderPhysicalReview {
         val canonical = root()
-        val cache = if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
+        val cache = if (kind.profileRename) ModTreePaths.ResolveCache() else null
         val sources = validateMoves(moves, canonical, kind, cache)
-        if (kind == BulkMoveKind.PROFILE_TOGGLE) {
+        if (kind.profileRename) {
             val aggregate = longArrayOf(0L, 0L)
-            val identities = sources.map { profileIdentity(it, aggregate) }
+            val identities = sources.map { profileIdentity(it, aggregate, scoped = kind == BulkMoveKind.PROFILE_MEMBERSHIP) }
             val manifests = identities.mapIndexed { i, (_, manifest) ->
                 val path = moves[i].from
                 ModCompatibility.fingerprint(listOf(com.sdvsync.mods.models.InstalledMod(manifest, path,
@@ -334,8 +348,24 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
             rootWitness(canonical), hashes)
     }
 
+    /** Read only the unchanged prerequisites of this operation, never their assets. */
+    internal fun physicalManifestFingerprints(paths: List<String>): List<String> {
+        require(paths.size in 1..MAX_STEPS && ModTreePaths.disjoint(paths))
+        val canonical = root()
+        val cache = ModTreePaths.ResolveCache()
+        return paths.map { path ->
+            val folder = child(path, canonical, cache)
+            val (_, manifest) = profileIdentity(folder, scoped = true)
+            ModCompatibility.fingerprint(listOf(com.sdvsync.mods.models.InstalledMod(manifest, path, folder.absolutePath,
+                !ModTreePaths.disabled(path) && !path.endsWith(".disabled"))))
+        }
+    }
+
+    fun manifestFingerprints(paths: List<String>): List<String> =
+        if (paths.isEmpty()) emptyList() else backend?.manifestFingerprints(paths) ?: physicalManifestFingerprints(paths)
+
     internal fun physicalValidate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
-        validateShape(moves, root(), kind, if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null)
+        validateShape(moves, root(), kind, if (kind.profileRename) ModTreePaths.ResolveCache() else null)
 
     private fun identity() = backend?.rootIdentity() ?: physicalRootIdentity()
     private fun observe(moves: List<ProfileFolderMove>, kind: BulkMoveKind) =
@@ -459,6 +489,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     /** Only a private journal can choose a provider for recovery; never switch providers mid-commit. */
     fun pendingProvider(): String? = storedProvider(journal)
     fun undoProvider(): String? = storedProvider(undoReceipt)
+    fun undoKind(): BulkMoveKind? = synchronized(processLock) { readJournal(undoReceipt)?.kind }
     private fun storedProvider(file: File): String? = synchronized(processLock) {
         if (!exists(file)) return@synchronized null
         if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() !in 1..MAX_JOURNAL_BYTES)
@@ -476,9 +507,10 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
     /** The inverse is reviewed against current inventory and original byte hashes. */
     fun reviewUndo(inventoryFingerprint: String): BulkFolderReview = synchronized(processLock) {
         val previous = requireNotNull(readJournal(undoReceipt)) { "No valid organization undo receipt" }
-        val inverse = previous.moves.map { ProfileFolderMove(it.to, it.from) }
+        val inverse = (if (previous.kind == BulkMoveKind.PROFILE_MEMBERSHIP) previous.moves.asReversed() else previous.moves)
+            .map { ProfileFolderMove(it.to, it.from) }
         val reversed = review(inverse, inventoryFingerprint, previous.kind.reverse())
-        check(reversed.sourceHashes == previous.hashes) { "Folders changed since the operation; undo refused" }
+        check(reversed.sourceHashes == if (previous.kind == BulkMoveKind.PROFILE_MEMBERSHIP) previous.hashes.asReversed() else previous.hashes) { "Folders changed since the operation; undo refused" }
         reversed.copy(undoReceiptDigest = receiptDigest())
     }
 
@@ -507,7 +539,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         if (moves.size != hashes.size || runCatching { physicalValidate(moves, kind) }.isFailure) return false
         if (rootKey != null && runCatching { physicalRootIdentity().second }.getOrNull() != rootKey) return false
         val canonicalRoot = runCatching { root() }.getOrNull() ?: return false
-        val cache = if (kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
+        val cache = if (kind.profileRename) ModTreePaths.ResolveCache() else null
         if (kind == BulkMoveKind.CATEGORY_CREATE || kind == BulkMoveKind.CATEGORY_REMOVE) {
             val move = moves.single()
             val path = if (kind == BulkMoveKind.CATEGORY_CREATE) move.to else move.from
@@ -576,7 +608,7 @@ internal class ModBulkTransaction(private val privateRoot: File, private val mod
         check(actual.witness == review.rootWitness && actual.hashes == review.sourceHashes &&
             (review.rootKey == null || actual.rootKey == review.rootKey)) { "Filesystem changed since review" }
         val canonicalRoot = root()
-        val cache = if (review.kind == BulkMoveKind.PROFILE_TOGGLE) ModTreePaths.ResolveCache() else null
+        val cache = if (review.kind.profileRename) ModTreePaths.ResolveCache() else null
         review.moves.forEachIndexed { i, move ->
             when (review.kind) {
                 BulkMoveKind.CATEGORY_CREATE -> {

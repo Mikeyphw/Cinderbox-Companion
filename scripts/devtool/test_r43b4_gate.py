@@ -29,7 +29,7 @@ class ConsolidatedR43B4Contracts(unittest.TestCase):
   for name in ('rollbackProtectedUpdate()', 'reconcileProtectedUpdate()', 'protectedUpdateStatus()'):
    self.assertIn(name,manager)
   screen=r43b4_gate.read('app/src/main/java/com/sdvsync/ui/screens/GameDownloadScreen.kt')
-  for name in ('confirmProtectedRollback','confirmProtectedRecovery'):
+  for name in ('viewModel.rollbackProtectedUpdateConfirmed()','viewModel.recoverProtectedUpdateConfirmed()'):
    self.assertIn(name,screen)
  def test_service_always_stages_before_choosing_commit_path(self):
   s=r43b4_gate.read('app/src/main/java/com/sdvsync/download/GameDownloadService.kt')

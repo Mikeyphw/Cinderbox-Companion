@@ -13,7 +13,7 @@ engine = source('app/src/main/java/com/sdvsync/mods/ModBulkTransaction.kt')
 manager = source('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
 probe = source('app/src/main/java/com/sdvsync/mods/GameSessionSafety.kt')
 vm = source('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-ui = source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + source('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
+ui = source('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + source('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt') + source('app/src/main/java/com/sdvsync/ui/screens/LocalSelectionBar.kt')
 tests = source('app/src/test/java/com/sdvsync/mods/GameSessionSafetyTest.kt')
 release = json.loads(source('docs/security/M3_RELEASE_POLICY.json'))
 
@@ -30,9 +30,9 @@ assert 'fun checkGameStatusForBulk()' in vm
 assert 'fileManager.installation.observeGameSession(context)' in vm
 assert 'OrganizationGameProbe.observe(context)' in (ROOT/'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt').read_text()
 assert 'bulkPreview !== opened' in vm
-assert 'Text("Check game status")' in ui
-assert 'No folders were changed during preview.' in ui
-assert 'Bulk preview only' in ui
+assert 'model.changeSelectedWorkspaceMembership(' in ui
+assert 'model.executeOrganization(' in ui
+assert 'fileManager.commitOrganization(plan, true, observation)' in vm
 assert 'GameSessionSafety.permitsLiveBulkWrite' not in manager
 assert 'commitIsolatedBulkFixture' in manager
 assert 'bulkTransactions.apply(' not in vm

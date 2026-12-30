@@ -19,6 +19,7 @@ import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.util.ZipBudget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.nio.file.Files
@@ -64,6 +65,9 @@ class ModFileManager(
     }
 
     private val displayManifestCache = LocalManifestCache()
+    private val inventoryWork = InventoryWorkCounters()
+    internal fun inventoryWorkSnapshot() = inventoryWork.snapshot()
+
     private val safety = ModSafety(context.filesDir, modsDir)
     private val profileTransactions = ModProfileTransaction(context.filesDir, modsDir)
     private val batchTransactions = ModBatchTransaction(context.filesDir, modsDir)
@@ -115,31 +119,202 @@ class ModFileManager(
     private val _inventoryChanges = MutableStateFlow(InventoryChange(0))
     val inventoryChanges = _inventoryChanges.asStateFlow()
 
-    data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>)
-    @Volatile private var displaySnapshot: DisplaySnapshot? = null
-
-    /** Shared display state survives navigation/ViewModel recreation. Never a write witness. */
-    fun cachedDisplayInventory(): DisplaySnapshot? = displaySnapshot?.takeIf {
-        it.revision == _inventoryChanges.value.revision
+    data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>, val categories: Set<String> =
+        InventoryIndexPolicy.parentCategories(mods.map { it.folderName })) {
+        internal val requiredGraph by lazy { RequiredDependencyGraph(mods) }
     }
+    @Volatile private var displaySnapshot: DisplaySnapshot? = null
+    @Volatile private var displayBinding: InventoryBinding? = null
+    private val inventoryIndex by lazy { LocalInventoryIndex(context) }
+    private var indexImage: InventoryImage? = null
+    private var indexDurable = false
+    private var forceIndexRewrite = false
+    @Volatile private var lastInventoryScan = 0L
+    private val inventoryDirty = java.util.concurrent.atomic.AtomicBoolean(true)
+    private val inventoryEventGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val _inventoryInvalidations = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val inventoryInvalidations = _inventoryInvalidations.asSharedFlow()
+    private val dirtyInventoryPaths = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val recentInventoryMutations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inventoryWatcher = LocalInventoryWatcher { path ->
+        val generation = inventoryEventGeneration.incrementAndGet()
+        val affected = if (dirtyInventoryPaths.size >= 4096) "" else path
+        dirtyInventoryPaths[affected] = generation
+        inventoryDirty.set(true)
+        // A late observer notification from an exact app-owned folder move is
+        // reconciled on the next foreground pass, not by an immediate extra scan.
+        val recent = recentInventoryMutations[path] ?: 0L
+        if (recent < android.os.SystemClock.elapsedRealtime()) _inventoryInvalidations.tryEmit(Unit)
+    }
+
+    private fun updateInventoryWatches() {
+        val snapshot = displaySnapshot
+        if (displayBinding?.provider == "DIRECT" && snapshot != null)
+            inventoryWatcher.update(modsDir, snapshot.mods.map { it.folderName }, snapshot.categories)
+        else inventoryWatcher.clear()
+    }
+
+    private fun providerPreference(): String =
+        if (privilegedOrganizationAllowed()) com.sdvsync.fileaccess.FileAccessDetector(context)
+            .getPreferredStrategy()?.uppercase(Locale.ROOT).orEmpty() else ""
+
+    private fun bindingFor(backend: BatchPhysicalBackend): InventoryBinding? = runCatching {
+        val root = backend.rootIdentity()
+        require(root.key.isNotBlank() && root.key != "ABSENT")
+        InventoryBinding(installation.id, root.canonicalPath, root.key, backend.id, providerPreference())
+    }.getOrNull()
+
+    private fun readIndex(binding: InventoryBinding): InventoryImage? {
+        indexImage?.takeIf { it.binding == binding }?.let { return it }
+        return runCatching { inventoryIndex.read(binding, parser) }.onFailure {
+            AppLogger.e(TAG, "Local inventory cache unreadable; rebuilding", it)
+        }.getOrNull().also { indexImage = it; indexDurable = it != null }
+    }
+
+    private fun persistIndex(binding: InventoryBinding, rows: List<InventoryRecord>,
+                             renames: Map<String, String> = emptyMap(), categories: Set<String>? = null): InventoryImage {
+        val previous = readIndex(binding)
+        val image = InventoryIndexPolicy.reconcile(previous, binding, rows, renames, categories)
+        val durable = if (indexDurable) previous else runCatching { inventoryIndex.read(binding, parser) }.getOrNull()
+        val result = runCatching {
+            // An explicitly requested rebuild may discard a malformed cache scope.
+            // Ordinary reads never delete a competing writer's generation.
+            if (forceIndexRewrite && durable == null) inventoryIndex.forget(binding)
+            inventoryIndex.write(durable, image, rewrite = forceIndexRewrite || !indexDurable)
+        }.onFailure { AppLogger.e(TAG, "Local inventory cache write failed; metadata will reconcile", it) }.getOrNull()
+        indexDurable = result != null
+        if (indexDurable) forceIndexRewrite = false
+        val updated = image.copy(generation = result?.generation ?: image.generation)
+        indexImage = updated
+        return updated
+    }
+
+    /** Only confirmed in-process display state can inform the scoped toggle path.
+     * Persisted startup rows are returned separately and never promote themselves. */
+    fun cachedDisplayInventory(): DisplaySnapshot? = displaySnapshot?.takeIf {
+        it.revision == _inventoryChanges.value.revision &&
+            (displayBinding == null || displayBinding?.preference == providerPreference())
+    }
+
+    /** Background read of the cache scope, with fresh root/provider identity.
+     * This does not publish an InventoryChange, seed a profile or authorize a write. */
+    data class WarmInventory(val scope: String, val mods: List<InstalledMod>, val categories: Set<String>)
+
+    @Synchronized fun warmDisplayInventory(): WarmInventory? {
+        val backend = runCatching { archiveBackend() }.getOrNull()
+            ?: DirectBatchPhysicalBackend(modsDir).takeIf { LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE }
+        val binding = backend?.let(::bindingFor)
+        if (displayBinding != binding) {
+            displaySnapshot = null
+            displayBinding = null
+            inventoryDirty.set(true)
+            inventoryWatcher.clear()
+            dirtyInventoryPaths.clear()
+            recentInventoryMutations.clear()
+        }
+        if (binding == null) return null
+        cachedDisplayInventory()?.let { return WarmInventory(binding.key,it.mods,it.categories) }
+        return readIndex(binding)?.let { WarmInventory(binding.key,it.mods,it.categories) }
+    }
+
+    fun verifiedInventoryScope(): String? = displayBinding?.key
+
+    @Synchronized internal fun closeFixtureInventory() {
+        check(modsDir.canonicalFile.toPath().startsWith(context.cacheDir.canonicalFile.toPath()))
+        inventoryWatcher.clear()
+        inventoryIndex.close()
+    }
+
+    @Synchronized internal fun workspaceDeploymentScope(): String? =
+        runCatching { bindingFor(archiveBackend())?.key }.getOrNull()
+
+    @Synchronized internal fun observeWorkspaceDeploymentInventory(scope: String): List<InstalledMod> {
+        check(bindingFor(archiveBackend())?.key == scope) { "Original Mods scope unavailable" }
+        val current = observeProfileInventory()
+        check(bindingFor(archiveBackend())?.key == scope) { "Mods scope changed during recovery" }
+        return current
+    }
+    fun hasInventoryInvalidation(): Boolean = dirtyInventoryPaths.isNotEmpty()
+
+    fun needsInventoryReconciliation(): Boolean = inventoryDirty.get() || displaySnapshot == null ||
+        displayBinding?.preference != providerPreference() ||
+        android.os.SystemClock.elapsedRealtime() - lastInventoryScan >= 30_000L
 
     @Synchronized fun invalidateDisplayInventory() = publishInventoryChange()
 
-    private fun publishInventoryChange(installed: List<InstalledMod>? = null, complete: Boolean = false) {
+    /** Explicit maintenance: full manifest verification and rewrite of this cache scope only. */
+    @Synchronized fun requestInventoryIndexRebuild() {
+        forceIndexRewrite = true
+        inventoryDirty.set(true)
+    }
+
+    private fun publishInventoryChange(installed: List<InstalledMod>? = null, complete: Boolean = false,
+                                       removed: Set<String> = emptySet(), renames: Map<String, String> = emptyMap(),
+                                       provider: String? = null, observed: InventoryImage? = null, categoryPostimage: Set<String>? = null) {
         val previous = _inventoryChanges.value
         val revision = previous.revision + 1
         val cached = displaySnapshot?.takeIf { it.revision == previous.revision }
-        displaySnapshot = when {
-            installed == null -> null
-            complete -> DisplaySnapshot(revision, installed.toList())
+        val binding = observed?.binding ?: displayBinding?.takeIf { old ->
+            provider != null && provider == old.provider &&
+                runCatching { bindingFor(archiveBackend(provider)) == old }.getOrDefault(false)
+        }
+        val next = when {
+            installed == null || displayBinding != null && binding == null -> null
+            complete -> installed.toList()
             cached != null -> {
-                val folders = installed.map { it.folderName }.toSet()
-                DisplaySnapshot(revision, (cached.mods.filterNot { it.folderName in folders } + installed)
-                    .sortedBy { it.manifest.name.lowercase(Locale.ROOT) })
+                val folders = installed.map { it.folderName }.toSet() + removed + renames.keys
+                (cached.mods.filterNot { it.folderName in folders } + installed)
+                    .sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
             }
             else -> null
         }
-        _inventoryChanges.value = InventoryChange(revision, installed, complete)
+        val categories = if (next == null) emptySet() else InventoryIndexPolicy.validCategories(
+            (categoryPostimage ?: observed?.categories ?: cached?.categories.orEmpty()) +
+                InventoryIndexPolicy.parentCategories(next.map { it.folderName }), next.map { it.folderName }.toSet())
+        val indexed = if (next != null && binding != null) runCatching {
+            val old = indexImage?.takeIf { it.binding == binding }?.records.orEmpty().associateBy { it.mod.folderName }
+            val reverse = renames.entries.associate { it.value to it.key }
+            val touched = installed.orEmpty().map { it.folderName }.toSet()
+            val observedByPath = observed?.records?.associateBy { it.mod.folderName }.orEmpty()
+            val rows = next.map { mod ->
+                observedByPath[mod.folderName] ?: InventoryRecord(mod,
+                    if (mod.folderName in reverse) old[reverse[mod.folderName]]?.evidence
+                    else if (mod.folderName !in touched || complete && old[mod.folderName]?.mod == mod) old[mod.folderName]?.evidence
+                    else null)
+            }
+            persistIndex(binding, rows, renames, categories).mods
+        }.onFailure { AppLogger.e(TAG, "Inventory index delta refused; using observed display", it) }.getOrNull() else null
+
+        // Unknown outcome or changed binding must invalidate the previous durable scope.
+        if (next == null || binding == null && displayBinding != null) {
+            (displayBinding ?: indexImage?.binding)?.let { old -> runCatching { inventoryIndex.forget(old) } }
+            indexImage = null; indexDurable = false
+            inventoryDirty.set(true)
+        }
+        displaySnapshot = next?.let { DisplaySnapshot(revision, indexed ?: it, categories) }
+        displayBinding = binding.takeIf { next != null }
+        if (next != null && binding != null) {
+            val affected = installed.orEmpty().map { it.folderName }.toSet() + removed + renames.keys
+            val now = android.os.SystemClock.elapsedRealtime()
+            recentInventoryMutations.entries.removeIf { it.value < now }
+            // A complete profile postimage contains unchanged rows as well. Only
+            // the explicit moved/removed paths are known controlled changes.
+            val controlled = if (complete) removed + renames.keys + renames.values else affected
+            controlled.forEach { path -> recentInventoryMutations[path] = now + 750 }
+            dirtyInventoryPaths.entries.forEach { entry ->
+                if (controlled.any { entry.key == it || entry.key.startsWith("$it/") })
+                    dirtyInventoryPaths.remove(entry.key,entry.value)
+            }
+            inventoryDirty.set(dirtyInventoryPaths.isNotEmpty())
+        }
+        updateInventoryWatches()
+        // Send a complete confirmed postimage for removals/renames as well as full refreshes.
+        val full = complete || removed.isNotEmpty() || renames.isNotEmpty()
+        val delta = if (next == null || full) displaySnapshot?.mods else installed?.let { rows ->
+            val ids = rows.map { it.folderName }.toSet()
+            displaySnapshot?.mods?.filter { it.folderName in ids } ?: rows
+        }
+        _inventoryChanges.value = InventoryChange(revision, delta, full && next != null)
     }
 
     fun directModsState(): LocalFolderState = LocalFolderReadPolicy.state(modsDir)
@@ -169,7 +344,8 @@ class ModFileManager(
         check(inventory.none { it.folderName == snapshot.folder && !it.manifest.uniqueID.equals(manifest.uniqueID, true) }) { "Snapshot target belongs to another mod" }
         val target = safeFolder(snapshot.folder)
         check(!target.exists() || inventory.any { it.folderName == snapshot.folder }) { "Snapshot target is not a mod" }
-        return safety.restore(id).also { if (it) publishInventoryChange() }
+        return safety.restore(id).also { if (it) publishInventoryChange(
+            runCatching { parseMod(target, withSize = false) }.getOrNull()?.let(::listOf), provider = "DIRECT") }
     }
 
     /** A read-only review of all destination changes. ZIP extraction uses existing budgets. */
@@ -183,7 +359,8 @@ class ModFileManager(
     }
 
     private data class ArchivePlan(val preview: ModArchivePreview, val entries: List<BatchModEntry>,
-                                   val backend: BatchPhysicalBackend, val transaction: ModBatchTransaction)
+                                   val backend: BatchPhysicalBackend, val transaction: ModBatchTransaction,
+                                   val inventory: List<InstalledMod>, val invalidIds: Set<String>)
 
     /** One extraction and one identity lookup per review or commit, with the same staged sources. */
     private fun prepareArchivePlan(zipFile: File, temporary: File, mode: ModReplacementMode,
@@ -232,12 +409,13 @@ class ModFileManager(
             throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
         }
         val currentMods = inventory.mods
+        val byIdentity = currentMods.groupBy { it.manifest.uniqueID.lowercase(Locale.ROOT) }
         val destinationCategory = remote?.category(category) ?: ModTreePaths.category(modsDir, category)
         val changes = incomingManifests.map { (manifestFile, manifest) ->
             val source = requireNotNull(manifestFile.parentFile)
             val name = source.name.takeIf { it != temporary.name }
                 ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
-            val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
+            val matches = byIdentity[manifest.uniqueID.lowercase(Locale.ROOT)].orEmpty()
             require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
             val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
             val relative = matches.singleOrNull()?.folderName ?: if (ProfileInstallPreference.autoEnable(context)) newName else ModTreePaths.toggle(newName, false)
@@ -289,7 +467,7 @@ class ModFileManager(
         val entries = changes.zip(sourceFolders).map { (change, source) ->
             BatchModEntry(change.folder, source, overrides[change.uniqueId.lowercase(Locale.ROOT)] ?: mode)
         }
-        return ArchivePlan(preview, entries, backend, transaction)
+        return ArchivePlan(preview, entries, backend, transaction, currentMods, inventory.invalidIds)
     }
 
     /**
@@ -329,22 +507,29 @@ class ModFileManager(
     /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
     @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
 
-    private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
-        ModTreePaths.manifests(modsDir).map { folder ->
+    private fun scanInventory(withSize: Boolean = true): List<InstalledMod> {
+        inventoryWork.catalogStart()
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
+        return ModTreePaths.manifests(modsDir).map { folder ->
             requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest: ${ModTreePaths.relative(modsDir, folder)}/manifest.json" }
         }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+    }
 
-    private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?)
+    private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?, val categories: Set<String> = emptySet(), val invalidIds: Set<String> = emptySet())
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
     private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false, displayCache: Boolean = false): ReviewInventory {
+        inventoryWork.strictStart()
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
         val mods = mutableListOf<InstalledMod>()
         val problems = mutableListOf<String>()
         val invalidIds = mutableSetOf<String>()
-        val rows = remote?.reviewManifests() ?: ModTreePaths.reviewManifests(modsDir).map { candidate ->
+        val display = if (displayCache) remote?.displayInventory() else null
+        val rows = display?.first ?: remote?.reviewManifests() ?: ModTreePaths.reviewManifests(modsDir).map { candidate ->
             ArchiveWire.ManifestRow(candidate.file.relativeTo(modsDir).invariantSeparatorsPath,
                 candidate.validLayout, candidate.file.readText(), ModConfigBytes.present(candidate.file.parentFile!!))
         }
+        inventoryWork.strictRows(rows.size)
         for (candidate in rows) {
             val relative = candidate.path
             val text = candidate.text
@@ -372,7 +557,7 @@ class ModFileManager(
             "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
                 "Check Mod health: " + it.sorted().take(3).joinToString()
         }
-        return ReviewInventory(mods, warning)
+        return ReviewInventory(mods, warning, display?.second.orEmpty(), invalidIds)
     }
 
     /** Queue ordering and exact update identity need manifests, not asset validation. */
@@ -383,6 +568,7 @@ class ModFileManager(
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
         if (!manifestFile.exists()) return null
+        inventoryWork.folderRead()
         val manifest = parser.parse(manifestFile.readText()) ?: return null
         val relative = ModTreePaths.relative(modsDir, folder)
         val enabled = !ModTreePaths.disabled(relative) && !folder.name.endsWith(DISABLED_SUFFIX)
@@ -436,18 +622,37 @@ class ModFileManager(
         val engine = profileFolderEngine(provider).first
         val moves = plan.preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
         val physical = if (undo) engine.reviewUndo(plan.preview.fingerprint)
-            else engine.review(moves, plan.preview.fingerprint, BulkMoveKind.PROFILE_TOGGLE)
+            else engine.review(moves, plan.preview.fingerprint, if (plan.membershipChanges != null) BulkMoveKind.PROFILE_MEMBERSHIP else BulkMoveKind.PROFILE_TOGGLE)
         check(physical.moves.toSet() == moves.toSet() &&
-            physical.kind in setOf(BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE)) {
+            physical.kind in setOf(BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE, BulkMoveKind.PROFILE_MEMBERSHIP)) {
             "Previous profile operation does not match the reviewed inverse"
         }
-        if (physical.kind == BulkMoveKind.PROFILE_TOGGLE) {
+        if (physical.kind.profileRename) {
+            inventoryWork.scopedWitness(physical.moves.size)
+            LocalLibraryTrace.counters(inventoryWork.snapshot())
             val byFolder = current.associateBy { it.folderName }
             check(physical.manifestFingerprints == physical.moves.map { move ->
                 ModCompatibility.fingerprint(listOf(requireNotNull(byFolder[move.from])))
             }) { "Selected mod manifest changed; refresh the library before retrying" }
         }
         return physical
+    }
+
+    /** Membership inverses restore exact old paths (including legacy suffixes), not
+     * a newly computed dot rename or normalization of duplicate copies. */
+    private fun membershipUndoPlan(profile: ModProfile, current: List<InstalledMod>,
+                                   provider: String, receipt: ProfileSwitchReceipt): LoadoutPlan {
+        val inverse = profileFolderEngine(provider).first.reviewUndo(ModCompatibility.fingerprint(current))
+        check(inverse.kind == BulkMoveKind.PROFILE_MEMBERSHIP)
+        val byFolder = current.associateBy { it.folderName }
+        val steps = inverse.moves.map { move ->
+            val mod = requireNotNull(byFolder[move.from])
+            ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, move.from, move.to, !mod.enabled)
+        }
+        val preview = ModProfilePreview(ModCompatibility.fingerprint(current), steps, emptyList())
+        check(AdvancedLoadoutPolicy.afterFingerprint(current, preview) == receipt.before) { "Previous folder image changed" }
+        return LoadoutPlan(profile, profile.copy(enabledModIds = receipt.oldIds), emptySet(), emptySet(),
+            emptySet(), emptySet(), emptyList(), preview)
     }
 
     /** Fresh complete inventory and physical byte witness. No mutation until confirm. */
@@ -459,27 +664,67 @@ class ModFileManager(
         val observed = profileInventoryReview(provider)
         val current = observed.mods
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE")
-        val proposed = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
+        val proposed = if (undo != null && profileFolderEngine(provider).first.undoKind() == BulkMoveKind.PROFILE_MEMBERSHIP)
+            membershipUndoPlan(profile, current, provider, undo)
+        else AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
         val plan = proposed.copy(issues = proposed.issues + listOfNotNull(observed.warning))
         val physical = physicalProfileReview(plan, provider, undo != null, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
     }
 
+    private fun verifyMembershipGuards(plan: LoadoutPlan, current: List<InstalledMod>, provider: String) {
+        if (plan.membershipGuardIds.isEmpty()) return
+        val byId = current.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
+        val guards = plan.membershipGuardIds.sorted().map { id ->
+            requireNotNull(byId[id]?.singleOrNull()).also { check(it.enabled) }
+        }
+        inventoryWork.prerequisiteWitness(guards.size)
+        val actual = profileFolderEngine(provider).first.manifestFingerprints(guards.map { it.folderName })
+        check(actual == guards.map { ModCompatibility.fingerprint(listOf(it)) }) {
+            "A required enabled mod changed; refresh the inventory and retry"
+        }
+    }
+
     /** Catalog rows choose the paths only; every changed manifest and rename is physically
      * verified by the selected provider. Explicit refresh discovers external additions. */
-    @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean): Pair<LoadoutPlan, List<InstalledMod>> {
+    @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean,
+                                      requests: Map<String, Boolean> = ids.associateWith { enabled }): Pair<LoadoutPlan, List<InstalledMod>> {
         recoverBeforeOrganization()
-        val provider = archiveBackend().id
-        val snapshot = cachedDisplayInventory()
+        val backend = archiveBackend()
+        val provider = backend.id
+        val cached = cachedDisplayInventory()
+        val snapshot = cached?.takeIf {
+            displayBinding != null && bindingFor(backend) == displayBinding
+        }
+        check(displaySnapshot == null || snapshot != null) { "Mods storage identity changed; refresh inventory before retrying" }
         val current = snapshot?.mods?.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
             ?: profileInventoryReview(provider, ids).mods
-        val byId = current.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
-        require(ids.isNotEmpty() && ids.all { byId[it]?.size == 1 }) { "Selected mod is missing, duplicated or has an invalid ID" }
-        val target = ProfileWorkspacePolicy.membership(source, current, ids, enabled)
-        val plan = AdvancedLoadoutPolicy.plan(target, current, false, false)
+        val result = (snapshot?.requiredGraph ?: RequiredDependencyGraph(current)).resolve(requests)
+        val plan = RequiredDependencyGraph.plan(source, current, result.changes).copy(membershipErrors = result.errors, issues = result.warnings,
+            membershipGuardIds = result.unchangedPrerequisites)
+        verifyMembershipGuards(plan, current, provider)
         val physical = physicalProfileReview(plan, provider, false, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness),
             displayRevision = snapshot?.revision) to current
+    }
+
+    /** Durable profile deployment is pinned to the verified scope and cached generation. */
+    @Synchronized internal fun previewWorkspaceDeployment(source: ModProfile, desired: Set<String>,
+        scope: String): Pair<LoadoutPlan, List<InstalledMod>> {
+        recoverBeforeOrganization()
+        val backend = archiveBackend()
+        val snapshot = requireNotNull(cachedDisplayInventory()) { "Refresh local inventory before deployment" }
+        check(displayBinding?.key == scope && bindingFor(backend) == displayBinding) {
+            "Mods storage changed; restore the original scope before retrying"
+        }
+        val current = snapshot.mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
+        val result = WorkspaceDeploymentPolicy.difference(current, desired)
+        val plan = RequiredDependencyGraph.plan(source, current, result.changes).copy(
+            membershipErrors = result.errors, issues = result.warnings, membershipGuardIds = result.unchangedPrerequisites)
+        verifyMembershipGuards(plan, current, backend.id)
+        val physical = physicalProfileReview(plan, backend.id, false, current)
+        return plan.copy(provider = backend.id, filesystemWitness = physical?.let(::physicalWitness),
+            displayRevision = snapshot.revision) to current
     }
 
     private fun commitLoadout(plan: LoadoutPlan, stopped: Boolean, observation: GameSessionObservation,
@@ -493,7 +738,8 @@ class ModFileManager(
         }
         val current = if (plan.displayRevision != null) {
             val cached = cachedDisplayInventory()
-            check(cached?.revision == plan.displayRevision) { "Local mod inventory changed; retry the toggle" }
+            check(cached?.revision == plan.displayRevision && displayBinding != null &&
+                bindingFor(archiveBackend(provider)) == displayBinding) { "Local mod inventory changed; retry the toggle" }
             requireNotNull(cached).mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
         } else if (observed != null && observedRevision != null) {
             check(observedRevision == inventoryChanges.value.revision) { "Local inventory changed; review again" }
@@ -501,8 +747,12 @@ class ModFileManager(
         } else profileInventory(provider)
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE" &&
             AdvancedLoadoutPolicy.ids(plan.target) == undo.oldIds) { "Previous switch changed" }
-        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
+        val fresh = if (undo != null && profileFolderEngine(provider).first.undoKind() == BulkMoveKind.PROFILE_MEMBERSHIP)
+            membershipUndoPlan(plan.source, current, provider, undo)
+        else plan.membershipChanges?.let { RequiredDependencyGraph.plan(plan.source, current, it) }
+            ?: AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
         check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
+        verifyMembershipGuards(plan, current, provider)
         if (fresh.preview.steps.isEmpty()) return 0 to current
         val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null, current))
         check(physicalWitness(physical) == plan.filesystemWitness) { "Reviewed folder contents changed" }
@@ -524,7 +774,8 @@ class ModFileManager(
         // Profile inventory excludes invalid IDs; retain those display-only rows from the
         // previous full snapshot, if known, rather than losing them from the library.
         val extra = displaySnapshot?.mods?.filterNot { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }.orEmpty()
-        if (displaySnapshot != null) publishInventoryChange((postimage + extra).sortedBy { it.manifest.name.lowercase(Locale.ROOT) }, complete = true)
+        if (displaySnapshot != null) publishInventoryChange((postimage + extra).sortedBy { it.manifest.name.lowercase(Locale.ROOT) }, complete = true,
+            renames = fresh.preview.steps.associate { it.fromFolder to it.toFolder }, provider = provider)
         else {
             // No complete display image exists (e.g. a detail-only caller). Do not hide invalid
             // rows by presenting a profile-only list as a complete library.
@@ -602,7 +853,8 @@ class ModFileManager(
             val hash = DirectBatchPhysicalBackend(modsDir).treeHash(source)
             check(tx.install(listOf(BatchModEntry(review.folder, source, exactSourceHash = hash)),
                 snapshot = { safety.snapshot(it) }, expectedExistingDigest = digest, expectedStorageBinding = binding) == 1)
-            publishInventoryChange()
+            publishInventoryChange(listOfNotNull(displaySnapshot?.mods?.singleOrNull { it.folderName == review.folder }
+                ?.copy(hasConfig = true)).takeIf { it.isNotEmpty() }, provider = backend.id)
         } finally { temp.deleteRecursively() }
     }
 
@@ -778,7 +1030,8 @@ class ModFileManager(
         recoverBeforeOrganization()
         val inventory = selectOrganization().third
         val previous = bulkTransactions.undoProvider()
-        return inventory.copy(hasUndo = inventory.hasUndo ||
+        val scope = runCatching { bindingFor(archiveBackend(inventory.provider))?.key }.getOrNull()
+        return inventory.copy(scope = scope, hasUndo = inventory.hasUndo ||
             (privilegedOrganizationAllowed() && previous != null && previous in PrivilegedFolderBackend.candidates(context)))
     }
 
@@ -806,7 +1059,10 @@ class ModFileManager(
             requireNotNull(bulkTransactions.undoProvider()) { "No valid undo receipt" } else null
         val (engine, backend, inventory) = selectOrganization(provider)
         val current = inventory.installed
-        ModOrganization.validateInventory(current)
+        ModOrganization.validatePaths(current)
+        if (request.expectedScope != null) check(bindingFor(archiveBackend(inventory.provider))?.key == request.expectedScope) {
+            "Mods storage changed; refresh folders before retrying"
+        }
         val fingerprint = ModCompatibility.fingerprint(current)
         val physical = if (request.action == OrganizationAction.UNDO) engine.reviewUndo(fingerprint)
             else {
@@ -848,7 +1104,10 @@ class ModFileManager(
         recoverBeforeOrganization()
         val inventory = inventoryFor(engine, backend)
         val current = inventory.installed
-        ModOrganization.validateInventory(current)
+        ModOrganization.validatePaths(current)
+        if (approved.request.expectedScope != null) check(bindingFor(archiveBackend(inventory.provider))?.key == approved.request.expectedScope) {
+            "Mods storage changed; refresh folders before retrying"
+        }
         val fingerprint = ModCompatibility.fingerprint(current)
         check(fingerprint == approved.inventoryFingerprint && physicalWitness(held.second) == approved.filesystemWitness) {
             "Inventory changed; review again"
@@ -859,7 +1118,7 @@ class ModFileManager(
         }
         if (approved.request.action == OrganizationAction.UNDO)
             ModOrganization.validateUndo(held.second.kind, held.second.moves, current)
-        return engine.applyOrganization(held.second, fingerprint).also { if (it > 0) publishInventoryChange() }
+        return engine.applyOrganization(held.second, fingerprint).also { if (it > 0) publishFolderMoves(held.second.moves, held.second.provider) }
     }
 
     @Synchronized fun commitReviewedSelection(approved: ModBulkPreview, stopped: Boolean,
@@ -878,7 +1137,7 @@ class ModFileManager(
             held.second.moves == now.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }) {
             "Mod inventory or intended operation changed since review"
         }
-        return bulkTransactions.applyOrganization(held.second, now.inventoryFingerprint).also { if (it > 0) publishInventoryChange() }
+        return bulkTransactions.applyOrganization(held.second, now.inventoryFingerprint).also { if (it > 0) publishFolderMoves(held.second.moves, "DIRECT") }
     }
 
     @Synchronized fun enableMod(folderName: String): Boolean {
@@ -904,55 +1163,136 @@ class ModFileManager(
     /** Resolve a validated Mods-relative path, never a caller-supplied absolute path. */
     private fun safeFolder(name: String): File = ModTreePaths.resolve(modsDir, name)
 
+    /** Known physical move receipts update only paths under the moved folder/category. */
+    private fun publishFolderMoves(moves: List<ProfileFolderMove>, provider: String) {
+        val snapshot = cachedDisplayInventory() ?: run { publishInventoryChange(); return }
+        val cached = snapshot.mods
+        val renames = linkedMapOf<String,String>()
+        val changed = cached.mapNotNull { mod ->
+            val move = moves.firstOrNull { it.from.isNotEmpty() && it.to.isNotEmpty() &&
+                (mod.folderName == it.from || mod.folderName.startsWith(it.from + "/")) } ?: return@mapNotNull null
+            val path = move.to + mod.folderName.removePrefix(move.from)
+            renames[mod.folderName] = path
+            mod.copy(folderName = path, folderPath = File(modsDir,path).absolutePath,
+                enabled = !ModTreePaths.disabled(path) && !path.endsWith(DISABLED_SUFFIX))
+        }
+        val categories = InventoryIndexPolicy.categoryPostimage(snapshot.categories, moves)
+        // Category-only mutations also publish a new generation. The existing
+        // receipt proves the exact path changes; retain all unaffected rows.
+        if (changed.isNotEmpty()) publishInventoryChange(changed, renames = renames, provider = provider, categoryPostimage = categories)
+        else publishInventoryChange(cached, complete = true, provider = provider, categoryPostimage = categories)
+    }
+
     private fun renameMod(from: String, to: String): Boolean {
         val target = safeFolder(to)
         if (target.exists()) return false
         val source = safeFolder(from)
         check(File(source, "manifest.json").isFile) { "Not a mod folder" }
-        return source.renameTo(target).also { if (it) publishInventoryChange() }
+        return source.renameTo(target).also { if (it) publishFolderMoves(listOf(ProfileFolderMove(from,to)), "DIRECT") }
     }
 
     data class RemovalReview internal constructor(val folder: String, val uniqueId: String,
         val version: String, val provider: String, val storageBinding: String, val existingDigest: String)
 
-    /** Display-only privileged inventory; never feed it into direct-only bulk/profile transactions. */
-    @Synchronized fun listInstalledModsForDisplay(): List<InstalledMod> {
+    /** Display-only inventory; the database is never a physical transaction witness. */
+    @Synchronized fun listInstalledModsForDisplay(): List<InstalledMod> = listInstalledModsForDisplay(forceManifestRead = true)
+
+    @Synchronized fun listInstalledModsForDisplay(forceManifestRead: Boolean, scoped: Boolean = false): List<InstalledMod> {
         val previous = cachedDisplayInventory()
+        val eventGeneration = inventoryEventGeneration.get()
         return try {
-            readInstalledModsForDisplay().also {
-                if (previous?.mods != it) publishInventoryChange(it, complete = true)
-                else displaySnapshot = DisplaySnapshot(_inventoryChanges.value.revision, it.toList())
+            val changedPaths = if (scoped && !forceManifestRead) dirtyInventoryPaths.entries
+                .filter { it.value <= eventGeneration }.map { it.key }.toSet() else emptySet()
+            val observation = readInstalledModsForDisplay(forceManifestRead, changedPaths)
+            val mods = observation.records.map { it.mod }
+            val binding = observation.binding
+            val indexed = binding?.let {
+                runCatching { persistIndex(it, observation.records, categories = observation.categories) }
+                    .onFailure { error -> AppLogger.e(TAG, "Inventory index unavailable", error) }.getOrNull()
             }
+            val rows = indexed?.mods ?: mods.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+            val categories = indexed?.categories ?: InventoryIndexPolicy.validCategories(observation.categories +
+                InventoryIndexPolicy.parentCategories(rows.map { it.folderName }), rows.map { it.folderName }.toSet())
+            if (previous?.mods != rows || previous?.categories != categories || displayBinding != binding) {
+                val revision = _inventoryChanges.value.revision + 1
+                displaySnapshot = DisplaySnapshot(revision, rows, categories)
+                displayBinding = binding
+                _inventoryChanges.value = InventoryChange(revision, rows, true)
+            } else displaySnapshot = DisplaySnapshot(_inventoryChanges.value.revision, rows, categories)
+            displayBinding = binding
+            lastInventoryScan = android.os.SystemClock.elapsedRealtime()
+            dirtyInventoryPaths.entries.forEach { entry ->
+                if (entry.value <= eventGeneration) dirtyInventoryPaths.remove(entry.key,entry.value)
+            }
+            inventoryDirty.set(dirtyInventoryPaths.isNotEmpty() || inventoryEventGeneration.get() != eventGeneration)
+            updateInventoryWatches()
+            rows
         } catch (failure: Exception) {
-            publishInventoryChange()
+            // Failed observation is not an empty inventory. Keep disk cache for later
+            // same-scope recovery, but revoke the in-process confirmed view.
+            displaySnapshot = null
+            displayBinding = null
+            inventoryDirty.set(true)
+            inventoryWatcher.clear()
+            _inventoryChanges.value = InventoryChange(_inventoryChanges.value.revision + 1)
             throw failure
         }
     }
 
-    private fun readInstalledModsForDisplay(): List<InstalledMod> {
+    private data class DisplayObservation(val binding: InventoryBinding?, val records: List<InventoryRecord>, val categories: Set<String> = emptySet())
+
+    private fun readInstalledModsForDisplay(forceManifestRead: Boolean, changedPaths: Set<String>): DisplayObservation {
         check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
         val backend = runCatching { archiveBackend() }.getOrElse { failure ->
-            // Reading a known accessible folder does not require write authority.
-            if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE)
-                return scanInventoryForReview(emptySet(), displayCache = true).mods.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+            // Readable storage need not grant write authority.
+            if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE) {
+                check(pendingStorageRecovery().isEmpty()) { "Storage recovery requires the original provider" }
+                return observeDirectDisplay(DirectBatchPhysicalBackend(modsDir), forceManifestRead, changedPaths)
+            }
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.MISSING &&
                 !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
-                !safety.hasPendingRecovery()) return emptyList()
+                !safety.hasPendingRecovery()) return DisplayObservation(null, emptyList())
             throw failure
         }
         return if (backend is PrivilegedArchiveBackend) {
             check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
-            scanInventoryForReview(emptySet(), backend, displayCache = true).mods.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+            val binding = bindingFor(backend)
+            val display = scanInventoryForReview(emptySet(), backend, displayCache = true)
+            val rows = display.mods.map { InventoryRecord(it) }
+            check(bindingFor(backend) == binding) { "Mods provider changed during observation" }
+            DisplayObservation(binding, rows, display.categories)
         } else {
             check(bulkTransactions.recover() && recoverProfileTransactions() && safety.recover()) {
                 "Mod transaction recovery requires manual inspection"
             }
-            // Only manifest boundaries; never recurse through mod assets for listing.
-            val rows = scanInventoryForReview(emptySet(), displayCache = true).mods
-            // Retain the legacy migration only when an old disabled suffix actually exists.
-            if (rows.any { it.folderName.substringAfterLast('/').endsWith(DISABLED_SUFFIX) &&
-                    !it.folderName.substringAfterLast('/').startsWith(".") }) listInstalledMods()
-            else rows.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+            observeDirectDisplay(backend, forceManifestRead, changedPaths)
+        }
+    }
+
+    private fun observeDirectDisplay(backend: BatchPhysicalBackend, forceManifestRead: Boolean, changedPaths: Set<String>): DisplayObservation {
+        val binding = bindingFor(backend)
+        val prior = binding?.let(::readIndex)
+        val scopedPaths = changedPaths.takeIf {
+            binding != null && displayBinding == binding && prior != null && cachedDisplayInventory()?.mods == prior.mods
+        } ?: emptySet()
+        val observation = DirectInventoryObservation.observe(modsDir, prior, forceManifestRead, scopedPaths) {
+            displayManifestCache.parse(it, parser::parse)
+        }
+        inventoryWork.directDisplay(observation.scoped, observation.manifestsRead, observation.reused, observation.manifestReadBytes)
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
+        check(bindingFor(backend) == binding) { "Mods root changed during observation" }
+        // Legacy suffix folders remain disabled; display never migrates/renames them.
+        return DisplayObservation(binding, observation.records, observation.categories)
+    }
+
+    /** Direct command authorization is separate from process observation.
+     * A positive game observation blocks writes; absence is not a lock on game launch.
+     */
+    suspend fun requireDirectMutationAllowed() {
+        if (!com.sdvsync.BuildConfig.CBNX_LAB) {
+            check(installation.observeGameSession(context) != GameSessionObservation.RUNNING) {
+                "Close Cinderbox and Stardew Valley before changing game files."
+            }
         }
     }
 
@@ -1010,7 +1350,11 @@ class ModFileManager(
         check(tx.install(listOf(BatchModEntry(review.folder, source.files, exactSourceHash = review.sourceHash)),
             snapshot = { safety.snapshot(it) }, expectedExistingDigest = review.existingDigest,
             expectedStorageBinding = review.storageBinding) == 1)
-        publishInventoryChange()
+        val parsed = runCatching { parser.parse(File(source.files, "manifest.json").readText()) }.getOrNull()
+        val restored = if (backend.id == "DIRECT") runCatching { parseMod(safeFolder(review.folder), withSize = false) }.getOrNull()
+            else parsed?.let { InstalledMod(it, review.folder, File(modsDir,review.folder).absolutePath,
+                !ModTreePaths.disabled(review.folder) && !review.folder.endsWith(DISABLED_SUFFIX)) }
+        publishInventoryChange(restored?.let(::listOf), provider = backend.id)
         return true
     }
 
@@ -1031,7 +1375,7 @@ class ModFileManager(
         val transaction = ModBatchTransaction(context.filesDir, modsDir, backend)
         check(transaction.remove(review.folder, { source -> safety.snapshot(source) },
             review.existingDigest, review.storageBinding) == 1)
-        publishInventoryChange()
+        publishInventoryChange(emptyList(), removed = setOf(review.folder), provider = backend.id)
         return true
     }
 
@@ -1052,7 +1396,7 @@ class ModFileManager(
             check(folder.renameTo(held)) { "Cannot stage mod removal" }
             check(held.deleteRecursively()) { "Could not finish mod removal" }
             safety.complete()
-            publishInventoryChange()
+            publishInventoryChange(emptyList(), removed = setOf(folderName), provider = "DIRECT")
             AppLogger.i(TAG, "Removed $folderName; retained snapshot ${snapshot.id}")
             return true
         } catch (failure: Exception) {
@@ -1083,6 +1427,17 @@ class ModFileManager(
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
+            return InstallResult.Success(commitArchivePlan(plan, stopped))
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Atomic mod archive installation rejected", e)
+            return InstallResult.Error(e.message ?: "Batch installation failed")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun commitArchivePlan(plan: ArchivePlan, stopped: Boolean): List<InstalledMod> {
+        val currentReview = plan.preview
             // Commit exactly the sources and destinations resolved in the fresh plan.
             val entries = plan.entries
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
@@ -1097,7 +1452,7 @@ class ModFileManager(
             val installed = try {
                 check(count == entries.size) { "Incomplete mod batch installation" }
                 val remote = plan.backend as? PrivilegedArchiveBackend
-                if (remote == null) entries.mapNotNull { parseMod(safeFolder(it.targetName)) }
+                if (remote == null) entries.mapNotNull { parseMod(safeFolder(it.targetName), withSize = false) }
                 else {
                     // The worker verified the complete physical postimage before acknowledging commit.
                     currentReview.manifests.zip(currentReview.changes).map { (manifest, change) ->
@@ -1109,15 +1464,48 @@ class ModFileManager(
                 publishInventoryChange()
                 throw failure
             }
-            publishInventoryChange(installed.takeIf { it.size == entries.size })
+            publishInventoryChange(installed.takeIf { it.size == entries.size }, provider = plan.backend.id)
+            check(installed.size == entries.size) { "Committed mods require inventory verification" }
             AppLogger.i(TAG, "Installed mod archive as an atomic batch ($count mods)")
-            return InstallResult.Success(installed)
+            return installed
+    }
+
+    /** The exact fresh plan is both the evidence and the commit input; no second extraction. */
+    @Synchronized internal fun installRequestedArchive(zipFile: File, source: String, modId: String,
+        fileId: String, expectedScope: String, expectedDigest: String? = null,
+        mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+        beforeCommit: () -> Unit): RequestedArchiveOutcome {
+        var committing = false
+        val temporary = Files.createTempDirectory(context.cacheDir.toPath(), "mod_requested_").toFile()
+        try {
+            if (workspaceDeploymentScope() != expectedScope)
+                return RequestedArchiveOutcome.Deferred("Original Mods storage is unavailable.", true)
+            val plan = prepareArchivePlan(zipFile, temporary, mode, "", emptyMap())
+            val preview = plan.preview
+            check(expectedDigest == null || preview.sha256 == expectedDigest) { "Archive checksum changed" }
+            val updates = AdvancedUpdateStore(context)
+            val dependencies = DependencyQueue(context)
+            return updates.withRequestedBinding(source, modId, fileId, plan.inventory) { exactUpdate, waiting, pins ->
+                if (waiting) return@withRequestedBinding RequestedArchiveOutcome.Deferred("Finish earlier update queue entries first.", true)
+                dependencies.withExactBinding(source, modId, fileId) { dependency, previous ->
+                    val block = AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,
+                        exactUpdate, dependency, previous, pins, plan.invalidIds)
+                    if (block != null) RequestedArchiveOutcome.Deferred(block.message, block.retryable, block.enablePrerequisites, plan.inventory)
+                    else {
+                        updates.verify(plan.inventory, source, modId, fileId, preview)
+                        check(workspaceDeploymentScope() == expectedScope) { "Mods storage changed during install" }
+                        beforeCommit()
+                        committing = true
+                        RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))
+                    }
+                }
+            }
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Atomic mod archive installation rejected", e)
-            return InstallResult.Error(e.message ?: "Batch installation failed")
-        } finally {
-            tempDir.deleteRecursively()
-        }
+            AppLogger.e(TAG, "Requested mod archive rejected", e)
+            val message = e.message?.replace(Regex("[\\r\\n]+"), " ")?.take(260) ?: "Archive installation failed"
+            return if (committing) RequestedArchiveOutcome.Uncertain(message)
+                else RequestedArchiveOutcome.Deferred(message, e is ArchiveGameDeferred || e is ArchiveProfileDeferred)
+        } finally { temporary.deleteRecursively() }
     }
 
     private fun extractZip(zipFile: File, destDir: File): String {

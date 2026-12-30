@@ -35,7 +35,7 @@ def check(root:Path=ROOT)->dict:
     for key in ('My saves','Local saves','Cloud saves','Cloud · Locked',
                 'Local saves are always available','Cloud saves are optional',
                 'No local saves found','No cloud saves loaded','Steam Cloud unavailable',
-                'View farm','Backups','Review sync','Sync history','Import & manage saves'):
+                'View farm','Backups','Sync options','Sync history','Import & manage saves'):
         assert key in src, 'UX04_MISSING_APPROVED_COPY:'+key
     for key in ('state.saves.distinctBy { it.folderName }.filter','save.hasCloud else save.hasLocal','DashboardViewModel = koinViewModel()',
                 'onOpenSave(save.folderName)','onOpenBackups(save.folderName)',
@@ -46,7 +46,7 @@ def check(root:Path=ROOT)->dict:
         assert key in src, 'UX04_NOT_LOCAL_FIRST:'+key
     assert 'hasLocal = folderName in localMap' in vm, 'UX04_UNPARSABLE_LOCAL_SAVE_HIDDEN'
     assert 'saveFileManager.listLocalSaves()' in vm, 'UX04_REAL_LOCAL_DISCOVERY_MISSING'
-    assert 'onSaveClick:' in legacy and 'confirmImport()' in legacy, 'UX04_LEGACY_IMPORT_LOST'
+    assert 'onSaveClick:' in legacy and 'viewModel.importSelectedBundle(' in legacy, 'UX04_LEGACY_IMPORT_LOST'
     assert 'Triple(WorkspaceTab.SAVES, "My saves", "saves")' in r48
     assert 'rule.onNodeWithText("My saves").assertExists()' in r48
     for code in ('File(', 'deleteRecursively(', 'startDownload(', 'startSync(',

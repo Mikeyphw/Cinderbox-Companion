@@ -258,7 +258,7 @@ internal fun UserscriptBatchControls(probe: UserscriptProbe, directory: File, ru
     if (current.optInt("unverified") > 0)
         Text("${current.optInt("unverified")} legacy completions are not confirmed installations.", style = MaterialTheme.typography.bodySmall)
     if (counts.optInt("REVIEW") > 0 && onReview != null)
-        TextButton(onClick = onReview) { Text("Review next archive (global queue)") }
+        TextButton(onClick = onReview) { Text("Install next archive (global queue)") }
     if (counts.optInt("BLOCKED") + counts.optInt("FAILED") > 0 && onOperations != null)
         TextButton(onClick = onOperations) { Text("Inspect operation history") }
     Text(listOf("READY", "SUBMITTING", "ADMITTED", "PAUSED", "REVIEW", "COMPLETE", "BLOCKED", "FAILED", "CANCELLED")

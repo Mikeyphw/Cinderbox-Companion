@@ -43,6 +43,9 @@ class ModDataStore(private val context: Context) {
         private val PROFILES_KEY = stringPreferencesKey("mod_profiles")
         private val ACTIVE_PROFILE_KEY = stringPreferencesKey("active_mod_profile_v1")
         private val DEFAULT_SEEDED_KEY = stringPreferencesKey("default_profile_seeded_v1")
+        private val DEPLOYMENT_KEY = stringPreferencesKey("workspace_deployment_v1")
+        private val DEPLOYMENT_UNDO_KEY = stringPreferencesKey("workspace_deployment_undo_v1")
+        private val DEPLOYMENT_MODE_KEY = stringPreferencesKey("workspace_deployment_mode_v1")
         private val PROFILE_INTENT_KEY = stringPreferencesKey("profile_transition_v1")
         private val SAVE_PROFILE_KEY = stringPreferencesKey("cbmod14_save_profiles_v1")
         private val NEX_R1_FILTERS_KEY = stringPreferencesKey("nex_r1_catalog_filters")
@@ -220,7 +223,10 @@ class ModDataStore(private val context: Context) {
     suspend fun getAllModMetadata(): Map<String, ModMetadata> = modMetadata.first()
 
     // ── M25-01 versioned, fail-closed mod profiles ──────────────────
-    data class ProfileSelection(val profiles: List<ModProfile>, val activeId: String, val pending: Boolean, val seeded: Boolean)
+    data class ProfileSelection(val profiles: List<ModProfile>, val activeId: String, val pending: Boolean, val seeded: Boolean,
+        val deployment: WorkspaceDeployment? = null, val automatic: Boolean = true, val canUndo: Boolean = false) {
+        val desired: WorkspaceDesired get() = deployment?.desired ?: WorkspaceDesired(activeId, emptyMap())
+    }
 
     private fun decodedProfiles(prefs: Preferences): List<ModProfile> =
         prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
@@ -231,10 +237,119 @@ class ModDataStore(private val context: Context) {
             ?: ProfileWorkspacePolicy.defaultProfile()
         val all = listOf(default) + profiles.filter { it.id != default.id }
         val active = all.singleOrNull { it.id == prefs[ACTIVE_PROFILE_KEY] } ?: default
-        return ProfileSelection(all, active.id, prefs[PROFILE_INTENT_KEY] != null, prefs[DEFAULT_SEEDED_KEY] == "yes")
+        return ProfileSelection(all, active.id, prefs[PROFILE_INTENT_KEY] != null, prefs[DEFAULT_SEEDED_KEY] == "yes",
+            prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode), prefs[DEPLOYMENT_MODE_KEY] != "manual",
+            prefs[DEPLOYMENT_UNDO_KEY] != null || prefs[DEPLOYMENT_KEY] != null)
     }
 
-    val profileSelection = context.modDataStore.data.map(::selection)
+    val profileSelection = context.modDataStore.data.map(::selection).distinctUntilChanged()
+
+    /** Serialize logical gestures in the same preferences transaction as selection. */
+    internal suspend fun stageDeployment(scope: String, profileId: String? = null,
+        requests: Map<String, Boolean> = emptyMap(), mods: List<com.sdvsync.mods.models.InstalledMod> = emptyList(),
+        archivePrerequisites: Boolean = false) {
+        context.modDataStore.edit { prefs ->
+            val state = selection(prefs)
+            check(state.seeded && (!state.pending || state.deployment != null)) { "Profile recovery required" }
+            if (archivePrerequisites) {
+                // Never overwrite a concurrent profile switch, manual workflow or pending intent.
+                if (!state.automatic || state.pending || state.deployment != null || state.desired.profileId != state.activeId)
+                    return@edit
+                check(requests.isNotEmpty() && requests.values.all { it }) { "Archive prerequisite request must enable only" }
+            }
+            check(state.deployment == null || state.deployment.scope == scope) { "Mods storage changed; restore the original scope or discard pending changes" }
+            require(requests.keys.all(AdvancedLoadoutPolicy::validId)) { "Invalid mod identity" }
+            val prior = state.desired
+            val id = profileId ?: prior.profileId
+            require(state.profiles.any { it.id == id })
+            val original = prior.copy(profileId = id)
+            val desired = if (requests.isEmpty()) original else original.copy(overrides = original.overrides +
+                (id to WorkspaceDeploymentPolicy.gesture(mods, original.ids(state.profiles), requests)))
+            if (desired == prior) {
+                if (state.deployment?.error != null) prefs[DEPLOYMENT_KEY] = state.deployment.copy(
+                    token = java.util.UUID.randomUUID().toString(), error = null, applyRequested = true, rowErrors = emptyMap()).encode()
+                return@edit
+            }
+            // Freeze the previous membership for logical undo, including the entire cascade.
+            val undo = prior.copy(overrides = prior.overrides + (prior.profileId to prior.ids(state.profiles)))
+            prefs[DEPLOYMENT_KEY] = WorkspaceDeployment(java.util.UUID.randomUUID().toString(), scope,
+                desired, undo, state.automatic, requiresReconcile = state.deployment?.requiresReconcile == true).encode()
+        }
+    }
+
+    /** Deleting the deployed profile is a confirmed switch to protected Default,
+     * with metadata removal only after the fallback has fully settled. */
+    suspend fun stageActiveProfileDeletion(source: ModProfile, scope: String) {
+        context.modDataStore.edit { prefs ->
+            val state = selection(prefs)
+            check(state.seeded && !state.pending && state.deployment == null)
+            require(state.activeId == source.id && state.profiles.singleOrNull { it.id == source.id } == source)
+            require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source))
+            val fallback = state.profiles.single { ProfileWorkspacePolicy.isDefault(it) }
+            prefs[DEPLOYMENT_KEY] = WorkspaceDeployment(java.util.UUID.randomUUID().toString(), scope,
+                WorkspaceDesired(fallback.id, emptyMap()), WorkspaceDesired(source.id, mapOf(source.id to AdvancedLoadoutPolicy.ids(source))),
+                applyRequested = true, deleteProfileId = source.id).encode()
+        }
+    }
+
+    suspend fun setDeploymentAutomatic(automatic: Boolean) {
+        context.modDataStore.edit { prefs ->
+            prefs[DEPLOYMENT_MODE_KEY] = if (automatic) "automatic" else "manual"
+            prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode)?.let {
+                // Do not start pending work in manual mode. Changing modes also
+                // supersedes any unstarted review of the prior generation.
+                prefs[DEPLOYMENT_KEY] = it.copy(applyRequested = automatic,
+                    token = java.util.UUID.randomUUID().toString(),
+                    error = if (automatic) null else it.error,
+                    rowErrors = if (automatic) emptyMap() else it.rowErrors).encode()
+            }
+        }
+    }
+
+    suspend fun requestDeployment() {
+        context.modDataStore.edit { prefs ->
+            prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode)?.let {
+                prefs[DEPLOYMENT_KEY] = it.copy(applyRequested = true, error = null, rowErrors = emptyMap(),
+                    token = java.util.UUID.randomUUID().toString()).encode()
+            }
+        }
+    }
+
+    suspend fun discardDeployment() {
+        context.modDataStore.edit { prefs ->
+            check(prefs[PROFILE_INTENT_KEY] == null) { "Wait for deployment recovery" }
+            val draft = prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode) ?: return@edit
+            // If a partial deployment succeeded, returning to the last confirmed profile
+            // also requires physical reconciliation, not simply forgetting the command.
+            if (!draft.requiresReconcile) {
+                prefs.remove(DEPLOYMENT_KEY)
+                return@edit
+            }
+            val state = selection(prefs)
+            prefs[DEPLOYMENT_KEY] = WorkspaceDeployment(java.util.UUID.randomUUID().toString(), draft.scope,
+                WorkspaceDesired(state.activeId, emptyMap()), draft.undo, true, requiresReconcile = true).encode()
+        }
+    }
+
+    suspend fun undoDeployment(scope: String) {
+        context.modDataStore.edit { prefs ->
+            val state = selection(prefs)
+            check(!state.pending && (state.deployment == null || state.deployment.scope == scope))
+            val saved = prefs[DEPLOYMENT_UNDO_KEY]?.let(WorkspaceDeployment::decode)
+            val undo = state.deployment?.undo ?: saved?.takeIf { it.scope == scope }?.undo ?: return@edit
+            require(state.profiles.any { it.id == undo.profileId } && undo.overrides.keys.all { id -> state.profiles.any { it.id == id } }) { "Undo profile no longer exists" }
+            val prior = state.desired
+            prefs[DEPLOYMENT_KEY] = WorkspaceDeployment(java.util.UUID.randomUUID().toString(), scope, undo,
+                prior.copy(overrides = prior.overrides + (prior.profileId to prior.ids(state.profiles))), state.automatic, requiresReconcile = state.deployment?.requiresReconcile == true).encode()
+        }
+    }
+
+    suspend fun failDeployment(token: String, error: String, rows: Map<String, String> = emptyMap()) {
+        context.modDataStore.edit { prefs ->
+            val draft = prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode) ?: return@edit
+            if (draft.token == token) prefs[DEPLOYMENT_KEY] = draft.copy(error = error, rowErrors = rows).encode()
+        }
+    }
 
     /** Bootstrap without touching the Mods tree. Seed once from a readable inventory, never from a failed scan. */
     suspend fun ensureDefaultProfile(enabled: Set<String>? = null): ProfileSelection {
@@ -264,6 +379,7 @@ class ModDataStore(private val context: Context) {
     suspend fun renameWorkspaceProfile(source: ModProfile, title: String) {
         val name = PortableProfileCodec.checkedName(title)
         context.modDataStore.edit { prefs ->
+            check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             check(prefs[PROFILE_INTENT_KEY] == null)
             val profiles = decodedProfiles(prefs)
             require(profiles.singleOrNull { it.id == source.id } == source)
@@ -276,32 +392,61 @@ class ModDataStore(private val context: Context) {
     }
 
     /** Persist intent before the folder transaction; selection advances only after verified postimage. */
-    suspend fun beginWorkspaceProfileTransition(source: ModProfile, target: ModProfile, before: String, after: String) {
+    suspend fun beginWorkspaceProfileTransition(source: ModProfile, target: ModProfile, before: String, after: String,
+        deployment: WorkspaceDeployment? = null, settled: Boolean = true) {
         context.modDataStore.edit { prefs ->
             check(prefs[PROFILE_INTENT_KEY] == null) { "Resolve interrupted profile selection first" }
             require(decodedProfiles(prefs).singleOrNull { it.id == source.id } == source) { "Profile changed; review again" }
             require(target.id == source.id && target.name == source.name && target.isProtected == source.isProtected)
+            if (deployment != null) check(selection(prefs).deployment?.token == deployment.token) { "Desired state superseded" }
+            else check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             val encoded = PortableProfileCodec.encodeStored(listOf(target))
             require(listOf(before, after).all { it.matches(Regex("[0-9a-f]{64}")) })
             prefs[PROFILE_INTENT_KEY] = JSONObject().put("source", PortableProfileCodec.encodeStored(listOf(source)))
-                .put("target", encoded).put("before", before).put("after", after).toString()
+                .put("target", encoded).put("before", before).put("after", after)
+                .put("deployment", deployment?.encode() ?: JSONObject.NULL).put("settled", settled).toString()
         }
     }
 
     /** Called only with fresh strict inventory after provider-bound filesystem recovery. */
-    suspend fun reconcileWorkspaceProfileTransition(fingerprint: String) {
+    suspend fun reconcileWorkspaceProfileTransition(fingerprint: String, scope: String? = null) {
         context.modDataStore.edit { prefs ->
             val raw = prefs[PROFILE_INTENT_KEY] ?: return@edit
             val pending = JSONObject(JsonText.comments(raw))
+            if (!pending.isNull("deployment")) check(WorkspaceDeployment.decode(pending.getString("deployment")).scope == scope) {
+                "Profile deployment recovery requires original Mods scope"
+            }
             val source = PortableProfileCodec.decodeStored(pending.getString("source")).single()
             val target = PortableProfileCodec.decodeStored(pending.getString("target")).single()
             val profiles = decodedProfiles(prefs)
             check(profiles.singleOrNull { it.id == source.id } == source) { "Pending profile changed; inspect recovery" }
             when (fingerprint) {
                 pending.getString("after") -> {
-                    prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles.map { if (it.id == target.id) target else it })
-                    prefs[ACTIVE_PROFILE_KEY] = target.id
-                    prefs[DEFAULT_SEEDED_KEY] = "yes"
+                    val completed = if (pending.isNull("deployment")) null else WorkspaceDeployment.decode(pending.getString("deployment"))
+                    val latest = prefs[DEPLOYMENT_KEY]?.let(WorkspaceDeployment::decode)
+                    if (completed != null && latest != null && latest.scope == completed.scope)
+                        prefs[DEPLOYMENT_KEY] = latest.copy(requiresReconcile = !pending.optBoolean("settled", true) &&
+                            (latest.requiresReconcile || pending.getString("before") != pending.getString("after"))).encode()
+                    if (pending.optBoolean("settled", true)) {
+                        val same = completed != null && latest?.token == completed.token
+                        val removed = completed?.deleteProfileId?.takeIf { same }
+                        if (removed != null) require(removed != target.id && profiles.any {
+                            it.id == removed && !it.isProtected && !ProfileWorkspacePolicy.isDefault(it)
+                        })
+                        prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(profiles.filterNot { it.id == removed }.map {
+                            if (it.id == target.id) target
+                            else if (same && completed != null && it.id in completed.desired.overrides)
+                                it.copy(enabledModIds = completed.desired.overrides.getValue(it.id), modifiedAt = target.modifiedAt)
+                            else it
+                        })
+                        prefs[ACTIVE_PROFILE_KEY] = target.id
+                        prefs[DEFAULT_SEEDED_KEY] = "yes"
+                        if (same && completed != null) {
+                            if (removed == null) prefs[DEPLOYMENT_UNDO_KEY] = completed.encode()
+                            else prefs.remove(DEPLOYMENT_UNDO_KEY)
+                            prefs.remove(DEPLOYMENT_KEY)
+                        }
+                    }
                 }
                 pending.getString("before") -> Unit // files were rolled back; retain previous active profile
                 else -> error("Profile transition inventory changed; inspect recovery")
@@ -316,6 +461,7 @@ class ModDataStore(private val context: Context) {
         context.modDataStore.edit { prefs ->
             check(prefs[PROFILE_INTENT_KEY] == null) { "Pending profile transition" }
             val state = selection(prefs)
+            if (state.deployment != null) return@edit
             val profile = state.profiles.single { it.id == state.activeId }
             val ids = profile.enabledModIds.toMutableSet()
             mods.forEach { mod ->
@@ -328,9 +474,29 @@ class ModDataStore(private val context: Context) {
         }
     }
 
+    /** Only same-scope observed external differences may reach the active profile.
+     * A pending transition or changed selection/profile wins over a stale observation. */
+    internal suspend fun reconcileExternalInventory(expected: ProfileSelection,
+        before: List<com.sdvsync.mods.models.InstalledMod>, after: List<com.sdvsync.mods.models.InstalledMod>) {
+        if (expected.pending || expected.deployment != null || !expected.seeded) return
+        val prior = expected.profiles.single { it.id == expected.activeId }
+        val desired = AdvancedLoadoutPolicy.ids(prior)
+        val updated = InventoryIndexPolicy.externalMembership(before, after, desired)
+        if (updated == desired) return
+        context.modDataStore.edit { prefs ->
+            val current = selection(prefs)
+            if (current.pending || current.deployment != null || !current.seeded || current.activeId != expected.activeId ||
+                current.profiles.singleOrNull { it.id == prior.id } != prior) return@edit
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(decodedProfiles(prefs).map {
+                if (it.id == prior.id) it.copy(enabledModIds = updated, modifiedAt = System.currentTimeMillis()) else it
+            })
+        }
+    }
+
     /** Entire read/modify/write is one DataStore edit. Invalid old data is never erased. */
     suspend fun saveProfile(profile: ModProfile) {
         context.modDataStore.edit { prefs ->
+            check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             val profiles = prefs[PROFILES_KEY]?.let {
                 PortableProfileCodec.decodeStored(it)
             }?.toMutableList() ?: mutableListOf()
@@ -355,6 +521,7 @@ class ModDataStore(private val context: Context) {
 
     suspend fun deleteProfile(name: String) {
         context.modDataStore.edit { prefs ->
+            check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             val profiles = prefs[PROFILES_KEY]?.let {
                 PortableProfileCodec.decodeStored(it)
             } ?: emptyList()
@@ -371,6 +538,7 @@ class ModDataStore(private val context: Context) {
     /** Reviewed metadata edits compare the complete stored record in the same atomic edit. */
     suspend fun editReviewedProfile(source: ModProfile, replacement: ModProfile?) {
         context.modDataStore.edit { prefs ->
+            check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
             require(profiles.singleOrNull { it.id == source.id } == source) { "Profile changed; review again" }
             require(!source.isProtected && !ProfileWorkspacePolicy.isDefault(source)) { "Protected profile cannot be changed" }
@@ -389,6 +557,7 @@ class ModDataStore(private val context: Context) {
     /** Metadata only; a copied identity never overwrites its source or an existing name. */
     suspend fun duplicateProfile(source: ModProfile, copy: ModProfile) {
         context.modDataStore.edit { prefs ->
+            check(prefs[DEPLOYMENT_KEY] == null) { "Finish pending profile deployment first" }
             val profiles = prefs[PROFILES_KEY]?.let(PortableProfileCodec::decodeStored) ?: emptyList()
             require(profiles.singleOrNull { it.id == source.id } == source) { "Source profile changed; review again" }
             check(prefs[PROFILE_INTENT_KEY] == null)

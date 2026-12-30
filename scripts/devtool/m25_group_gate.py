@@ -9,7 +9,7 @@ def read(p):
     return file.read_text(encoding='utf-8')
 policy=read('app/src/main/java/com/sdvsync/mods/ModSelectionPolicy.kt')
 vm=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + read('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt')
+ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt') + read('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt') + read('app/src/main/java/com/sdvsync/ui/screens/LocalSelectionBar.kt')
 config=tomllib.loads(read('.devtool.toml'))
 workflow=read('.github/workflows/m25-group-source.yml')
 for name in ('ALL','BY_AUTHOR','FRAMEWORK','CONTENT_PACK','UPDATE_ATTENTION',
@@ -23,11 +23,12 @@ for forbidden in ('renameTo(', 'enableMod(', 'disableMod(', 'applyProfileSafely(
 for name in ('selectionMode:', 'selectedModIds:', 'bulkPreview:', 'setGroupMode(',
              'selectVisibleMods(', 'clearModSelection(', 'toggleSelectedMod(',
              'previewSelectedMods(', 'dismissBulkPreview(',
-             'ModSelectionPolicy.matches(', 'selectedModIds = emptySet()'):
+             'selectedModIds = emptySet()'):
     assert name in vm, name
+assert 'ModSelectionPolicy.matches(' in read('app/src/main/java/com/sdvsync/ui/viewmodels/LocalLibraryProjection.kt')
 for name in ('Group mods:', 'Select visible', 'Clear selection', 'Enable selected',
-             'Disable selected', 'Bulk preview only', 'No folders were changed',
-             'viewModel.toggleSelectedMod(', 'state.selectedModIds.size'):
+             'Disable selected', 'model.changeSelectedWorkspaceMembership(', 'model.executeOrganization(',
+             'viewModel.toggleSelectedMod(', 'selected.size'):
     assert name in ui, name
 # Group preview must remain non-mutating. The legacy profile shortcut was
 # replaced by FINAL06's reviewed, provider-bound profile transaction.

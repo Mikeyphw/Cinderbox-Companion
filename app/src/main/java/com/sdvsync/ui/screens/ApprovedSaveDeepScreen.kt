@@ -86,7 +86,7 @@ fun ApprovedSaveDeepScreen(
             !cloudRequested -> "Check Steam Cloud before sync"
             dashboard.offlineMode -> "Cloud unavailable · no sync started"
             !dashboard.localInventoryKnown || !dashboard.cloudInventoryKnown -> "Inventory incomplete; retry before sync"
-            else -> "Available for explicit review"
+            else -> "Ready for sync"
         },
         hasLocal = dashboard.localInventoryKnown && save?.hasLocal == true,
         hasCloud = dashboard.cloudInventoryKnown && save?.hasCloud == true,
@@ -177,17 +177,17 @@ fun ApprovedSaveDeepContent(
                 }
                 if (onOpenLoadout != null) OutlinedButton(onClick = onOpenLoadout,
                     modifier = Modifier.fillMaxWidth().testTag("cbmod14.save-loadout"), border = null) {
-                    Text("Review mod loadout")
+                    Text("Mod loadout")
                 }
             }
             OutlinedButton(onClick = onOpenBackupReview, modifier = Modifier.fillMaxWidth()
                 .testTag("cinderbox.save-deep.backup-review"), border = null) {
-                Text("Review local backups")
+                Text("Local backups")
             }
             if (snapshot.syncReviewReady && (snapshot.hasCloud || snapshot.hasLocal)) {
                 OutlinedButton(onClick = { onReviewSync(snapshot.hasCloud, snapshot.hasLocal) },
                     modifier = Modifier.fillMaxWidth().testTag("cinderbox.save-deep.sync-review"), border = null) {
-                    Text("Review sync options")
+                    Text("Sync options")
                 }
             }
         } else {

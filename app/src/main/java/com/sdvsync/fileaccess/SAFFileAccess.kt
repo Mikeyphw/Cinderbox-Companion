@@ -25,6 +25,9 @@ class SAFFileAccess(
     val basePath: String = SaveFileManager.SDV_SAVE_PATH
 ) : FileAccessStrategy {
 
+    /** Internal identity of the granted tree; never put this URI in UI or logs. */
+    internal val saveTreeIdentity: String get() = treeUri.toString()
+
     override val name: String
         get() = if (basePath == STAGING_BASE_PATH) "SAF (Staging)" else "SAF"
 

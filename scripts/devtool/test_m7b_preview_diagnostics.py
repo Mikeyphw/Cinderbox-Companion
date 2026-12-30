@@ -8,22 +8,24 @@ class M7BSafety(unittest.TestCase):
     def test_preview_is_read_only_and_approval_rechecks_staleness(self):
         engine = read("app/src/main/java/com/sdvsync/sync/SyncEngine.kt")
         preview = engine.split("suspend fun previewChanges(",1)[1].split("suspend fun executeReviewedSync(",1)[0]
-        self.assertIn("listCloudSaves()",preview)
-        self.assertIn("readLocalSave",preview)
+        self.assertIn("exactSaveFiles(",preview)
+        self.assertIn("captureTarget(",preview)
         for word in ("uploadSave(","writeLocalSave(","backupSaveData("):
             self.assertNotIn(word,preview)
-        execute = engine.split("suspend fun executeReviewedSync(",1)[1].split("private fun categorizeException(",1)[0]
-        self.assertIn("live.fingerprint != preview.fingerprint",execute)
+        execute = engine.split("suspend fun executeRequestedSync(",1)[1].split("suspend fun previewChanges(",1)[0]
+        self.assertIn("approvedPreview.fingerprint != preview.fingerprint",execute)
         self.assertIn("SyncResult.Error",execute)
-    def test_manual_ui_routes_all_force_and_normal_to_preview(self):
+    def test_manual_ui_routes_direct_commands_and_exact_conflict(self):
         screen=read("app/src/main/java/com/sdvsync/ui/screens/SyncDetailScreen.kt")
-        self.assertIn("viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PULL",screen)
-        self.assertIn("viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PUSH",screen)
+        self.assertIn("viewModel.requestSync(saveFolderName, SyncPreviewDirection.PULL",screen)
+        self.assertIn("viewModel.requestSync(saveFolderName, SyncPreviewDirection.PUSH",screen)
         self.assertNotIn("viewModel.pullSave(saveFolderName",screen)
         self.assertNotIn("viewModel.pushSave(saveFolderName",screen)
-        self.assertIn("viewModel.approveSyncPreview()",screen)
+        self.assertNotIn("viewModel.approveSyncPreview()",screen)
+        self.assertIn("viewModel.resolveConflict(saveFolderName, SyncPreviewDirection.PULL, result)",screen)
         vm=read("app/src/main/java/com/sdvsync/ui/viewmodels/SyncDetailViewModel.kt")
-        self.assertIn("engine.executeReviewedSync(approvedPreview, progress)",vm)
+        self.assertIn("engine.executeRequestedSync(folder, direction, force = conflict != null,",vm)
+        self.assertIn("shown.witness", vm)
         self.assertIn("SyncOperationDiagnostics.record",vm)
     def test_export_has_only_allowlisted_fields(self):
         report=read("app/src/main/java/com/sdvsync/diagnostics/SanitizedBugReport.kt")

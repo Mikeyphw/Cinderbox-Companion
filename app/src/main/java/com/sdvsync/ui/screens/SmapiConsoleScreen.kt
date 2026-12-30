@@ -329,7 +329,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
                                         queue.enqueue(temp, "Cinderbox Console Bridge", "local", "")
                                     } finally { temp.delete() }
                                 }
-                                bridgeInstallMessage = "Bridge staged. Open Mods to review and install, then restart the game."
+                                bridgeInstallMessage = "Bridge staged. Open Mods to install, then restart the game."
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (error: Exception) { bridgeInstallMessage = error.message ?: "Unable to stage bridge" }
                             finally { stagingBridge = false }

@@ -242,10 +242,11 @@ internal class ModReviewQueue(private val root: File) {
     private val backlog get() = File(root, "mod-review-backlog")
 
     data class Receipt(val name: String, val source: String, val modId: String,
-        val fileId: String, val sha256: String, val jobId: String, val batchManaged: Boolean? = null)
+        val fileId: String, val sha256: String, val jobId: String, val batchManaged: Boolean? = null,
+        val autoScope: String? = null, val queueId: String? = null, val explicitInstall: Boolean = false)
 
     private fun next(): File? = backlog.listFiles()?.filter {
-        it.isFile && it.name.endsWith(".zip") && File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile
+        it.isFile && it.name.startsWith("item-") && it.name.endsWith(".zip") && File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile
     }?.minByOrNull { it.name }
 
     private fun promoteIfNeeded() {
@@ -264,7 +265,7 @@ internal class ModReviewQueue(private val root: File) {
     fun pendingCount(): Int = synchronized(queueLock) {
         promoteIfNeeded()
         (if (pending.exists() || metadata.exists()) 1 else 0) +
-            (backlog.listFiles()?.count { it.isFile && it.name.endsWith(".zip") &&
+            (backlog.listFiles()?.count { it.isFile && it.name.startsWith("item-") && it.name.endsWith(".zip") &&
                 File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile } ?: 0)
     }
 
@@ -302,11 +303,10 @@ internal class ModReviewQueue(private val root: File) {
         file.takeIf { actual == expected }
     }
 
-    fun receipt(): Receipt = synchronized(queueLock) {
-        promoteIfNeeded()
+    private fun readReceipt(data: File): Receipt {
         val props = Properties()
-        if (metadata.isFile) metadata.inputStream().use { props.load(it) }
-        Receipt(props.getProperty("name") ?: "Mod archive",
+        if (data.isFile) data.inputStream().use { props.load(it) }
+        return Receipt(props.getProperty("name") ?: "Mod archive",
             props.getProperty("source") ?: "local",
             props.getProperty("mod_id") ?: "",
             props.getProperty("file_id") ?: "",
@@ -314,7 +314,44 @@ internal class ModReviewQueue(private val root: File) {
             props.getProperty("job_id") ?: "",
             props.getProperty("batch_managed")?.let { value ->
                 when (value) { "true" -> true; "false" -> false; else -> error("Invalid review origin") }
-            })
+            }, props.getProperty("auto_scope")?.also { require(Regex("[a-f0-9]{64}").matches(it)) },
+            props.getProperty("queue_id")?.also { require(UUID.fromString(it).toString() == it) },
+            props.getProperty("explicit_install") == "true")
+    }
+
+    fun receipt(): Receipt = synchronized(queueLock) {
+        promoteIfNeeded()
+        readReceipt(metadata)
+    }
+
+    private fun automaticEntries(): List<Pair<File, File>> {
+        promoteIfNeeded()
+        return listOf(pending to metadata).filter { (zip, props) -> zip.isFile && props.isFile } +
+            backlog.listFiles().orEmpty().filter { it.isFile && it.name.startsWith("item-") && it.name.endsWith(".zip") }.sortedBy { it.name }
+                .map { it to File(backlog, it.name.removeSuffix(".zip") + ".properties") }
+                .filter { it.second.isFile }
+    }
+
+    fun automaticReceipts(): List<Receipt> = synchronized(queueLock) {
+        automaticEntries().mapNotNull { (_, data) ->
+            runCatching { readReceipt(data) }.getOrNull()?.takeIf { it.autoScope != null && it.queueId != null && it.batchManaged != true }
+        }
+    }
+
+    private fun exactEntry(expected: Receipt): Pair<File, File> =
+        automaticEntries().filter { (_, data) -> runCatching { readReceipt(data) == expected }.getOrDefault(false) }
+            .singleOrNull() ?: error("Exact queued archive missing or ambiguous")
+
+    fun <T> withAutomaticReceipt(expected: Receipt, action: (File) -> T): T = synchronized(queueLock) {
+        check(expected.autoScope != null && expected.queueId != null && expected.batchManaged != true) { "Archive was not authorized for automatic installation" }
+        action(exactEntry(expected).first)
+    }
+
+    fun clearAutomatic(expected: Receipt) = synchronized(queueLock) {
+        // Automatic permission has already been consumed before commit.
+        val (zip, props) = exactEntry(expected.copy(autoScope = null, explicitInstall = false))
+        check(zip.delete() && props.delete()) { "Cannot remove committed archive receipt" }
+        promoteIfNeeded()
     }
 
     /** Identity is retained even when ZIP bytes or previewing fail. Missing metadata is not authority. */
@@ -332,7 +369,9 @@ internal class ModReviewQueue(private val root: File) {
     fun source(): Pair<String, String> = receipt().let { it.source to it.modId }
 
     fun enqueue(file: File, name: String, source: String, modId: String,
-                fileId: String = "", jobId: String = "", batchManaged: Boolean? = null) = synchronized(queueLock) {
+                fileId: String = "", jobId: String = "", batchManaged: Boolean? = null,
+                autoScope: String? = null) = synchronized(queueLock) {
+        require(autoScope == null || (batchManaged != true && Regex("[a-f0-9]{64}").matches(autoScope)))
         require(file.isFile && file.length() in 1..1_073_741_824L) { "Invalid mod archive size" }
         require(fileId.isEmpty() || Regex("[1-9][0-9]{0,11}").matches(fileId)) {
             "Invalid Nexus file identifier"
@@ -351,6 +390,7 @@ internal class ModReviewQueue(private val root: File) {
         val stageProps = File(directory, ".$base.staging.properties")
         check(!archive.exists() && !data.exists()) { "Review destination occupied" }
         val digest = MessageDigest.getInstance("SHA-256")
+        val queueId = UUID.randomUUID().toString()
         try {
             file.inputStream().buffered().use { input ->
                 stage.outputStream().buffered().use { output ->
@@ -370,14 +410,52 @@ internal class ModReviewQueue(private val root: File) {
                 setProperty("mod_id", modId.take(100)); setProperty("file_id", fileId)
                 setProperty("sha256", digestHex); setProperty("job_id", jobId.take(64))
                 batchManaged?.let { setProperty("batch_managed", it.toString()) }
+                autoScope?.let { setProperty("auto_scope", it) }
+                setProperty("queue_id", queueId)
             }
             stageProps.outputStream().use { props.store(it, "Redacted mod download receipt") }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }
             check(stageProps.renameTo(data)) { "Cannot publish review receipt" }
+            Receipt(name.take(150), source.take(50), modId.take(100), fileId, digestHex, jobId.take(64), batchManaged, autoScope, queueId)
         } finally {
             if (stage.exists()) stage.delete()
             if (stageProps.exists()) stageProps.delete()
         }
+    }
+
+    private fun writeReceiptProperties(data: File, props: Properties) {
+        val staged = File(data.parentFile, ".${data.name}.auto")
+        try {
+            staged.outputStream().use { props.store(it, "Redacted mod download receipt") }
+            Files.move(staged.toPath(), data.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally { staged.delete() }
+    }
+
+    /** Explicit Install can authorize a current, non-batch receipt even in download-only mode. */
+    fun authorizeInstall(expected: Receipt, scope: String): Receipt = synchronized(queueLock) {
+        require(expected.batchManaged != true && Regex("[a-f0-9]{64}").matches(expected.sha256) &&
+            Regex("[a-f0-9]{64}").matches(scope))
+        val (_, data) = exactEntry(expected)
+        val props = Properties()
+        data.inputStream().use { props.load(it) }
+        val id = expected.queueId ?: UUID.randomUUID().toString()
+        props.setProperty("queue_id", id)
+        props.setProperty("auto_scope", scope)
+        props.setProperty("explicit_install", "true")
+        writeReceiptProperties(data, props)
+        expected.copy(autoScope = scope, queueId = id, explicitInstall = true)
+    }
+
+    /** Consume automatic permission before committing, or when specific review is required. */
+    fun disableAuto(expected: Receipt) = synchronized(queueLock) {
+        if (expected.autoScope == null) return@synchronized
+        val (_, data) = exactEntry(expected)
+        val props = Properties()
+        data.inputStream().use { props.load(it) }
+        props.remove("auto_scope")
+        props.remove("explicit_install")
+        writeReceiptProperties(data, props)
     }
 
     fun clear() = synchronized(queueLock) {

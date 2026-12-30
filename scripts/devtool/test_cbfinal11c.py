@@ -17,7 +17,9 @@ class Final11C(unittest.TestCase):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         self.assertIn("getAndSet(visible)", vm)
         reentry = vm.split("fun setLocalInventoryVisible", 1)[1].split("private fun reconcileInventoryChange", 1)[0]
-        self.assertIn("cachedDisplayInventory()", reentry)
+        self.assertIn("loadInstalledMods(forceManifestRead = false, skipFresh = true)", reentry)
+        self.assertIn("fileManager.warmDisplayInventory()", vm)
+        self.assertIn("skipFresh && fileManager.cachedDisplayInventory()", vm)
         self.assertNotIn("inventoryEpoch++", reentry)
         self.assertNotIn("directModsState()", reentry)
         self.assertNotIn("inventoryRevision = -1L", reentry)
@@ -36,7 +38,7 @@ class Final11C(unittest.TestCase):
             self.assertNotIn("selectedModIds = emptySet()", body)
         projection = vm.split("private fun updateDisplayedMods()", 1)[1]
         self.assertIn("Dispatchers.Default", projection)
-        self.assertIn("LocalModSortPolicy.project(mods, state.installedMods", projection)
+        self.assertIn("LocalModSortPolicy.project(mods, state.installedMods", read("ui/viewmodels/LocalLibraryProjection.kt"))
         self.assertIn("sectionStarts = result.sectionStarts", projection)
         self.assertNotIn("fileManager", projection)
         for forbidden in ("java.io.File", "walk(", "listFiles(", "ModFileManager", "dataStore", "http"):
@@ -44,7 +46,7 @@ class Final11C(unittest.TestCase):
         for screen in ("MyModsScreen", "ModManagerScreen"):
             ui = read("ui/screens/" + screen + ".kt")
             self.assertIn("LocalModSortControls(state, viewModel)", ui)
-            self.assertIn("state.sectionStarts[mod.folderName]", ui)
+            self.assertIn("state.folderProjection.rows", ui)
         self.assertIn('Text("Filter & sort")', read("ui/screens/MyModsScreen.kt"))
 
     def test_fast_membership_and_recovery(self):
@@ -67,7 +69,7 @@ class Final11C(unittest.TestCase):
         self.assertIn("profileRecoveryPending = selected.pending && !live", vm)
         self.assertIn("kotlinx.coroutines.NonCancellable", vm)
         self.assertIn("Profile selection metadata", vm)
-        self.assertIn("model.recoverReviewedStorage(stopped)", control)
+        self.assertIn("model.recoverReviewedStorage(true)", control)
         self.assertIn("combinedClickable", read("ui/screens/LocalModInlineRow.kt"))
         self.assertIn("startModSelection", vm)
         self.assertIn("state.pendingMembership[id] ?: mod.enabled", read("ui/screens/LocalModInlineRow.kt"))
