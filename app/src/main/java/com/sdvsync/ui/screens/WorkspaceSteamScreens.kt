@@ -50,7 +50,8 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
     val group = index.groups.singleOrNull { it.name == name }
     val matches = name != null && detail.saveFolderName == name
     val mayWrite = matches && !detail.isLoading && !detail.isRestoring && detail.error == null &&
-        !index.loading && index.error == null && index.localKnown && group?.localPresent == true
+        !index.loading && index.error == null && index.localKnown && group != null
+    val mayBackup = mayWrite && group?.localPresent == true
     LazyColumn(Modifier.fillMaxSize().background(Dark.Background).testTag("cbwork06.save-backups"),
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -75,10 +76,10 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                     TextButton(onClick = model::clearRestoreResult) { Text("Dismiss") }
                 }
                 detail.currentMetadata?.let { Text("${it.farmerName} · ${it.displayDate}", color = Dark.Muted) }
-                Button(enabled = mayWrite, onClick = { if (name != null && mayWrite) model.createWorkspaceBackup(name, true) },
+                Button(enabled = mayBackup, onClick = { if (name != null && mayBackup) model.createWorkspaceBackup(name) },
                     modifier = Modifier.testTag("cbwork06.backups.create")) { Text("Create backup") }
                 if (group?.localPresent != true && !index.loading)
-                    Text("A readable current local save is required for safe restoration. Retained backups remain available for inspection.", color = Dark.Warn)
+                    Text("No current local save listed. Restore can recreate it after checking the configured storage.", color = Dark.Warn)
             }
         }
         if (name == null) {
@@ -87,19 +88,19 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                 item { ModsPanel("No saves or retained backups listed", "Check local access or refresh.") }
             items(visible, key = { it.name }) { row ->
                 WorkspaceActionRow(Icons.Outlined.Folder, row.name, "${row.retainedCount} retained snapshots · " +
-                    if (row.localPresent) "Local save listed" else "Current save not confirmed",
+                    if (row.localPresent) "Local save listed" else if (index.localKnown) "No local save listed" else "Current save not confirmed",
                     onClick = { selected = row.name })
             }
         } else if (matches) {
             if (detail.backups.isEmpty() && !detail.isLoading && detail.error == null)
-                item { ModsPanel("No retained snapshots", "Create a backup of the local save or review sync.") }
+                item { ModsPanel("No retained snapshots", "Create a backup of the local save or sync from Steam Cloud.") }
             items(detail.backups, key = { it.backupDir.name }) { backup ->
                 WorkspaceSection {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(backup.timestamp, style = MaterialTheme.typography.titleMedium)
                         Text("${backup.fileCount} files · ${android.text.format.Formatter.formatFileSize(androidx.compose.ui.platform.LocalContext.current, backup.totalSize)}")
                         backup.metadata?.let { Text("${it.farmerName} · ${it.displayDate}") }
-                        TextButton(enabled = mayWrite, onClick = { if (mayWrite && detail.backups.any { it.backupDir == backup.backupDir }) model.restoreBackup(backup.backupDir, true) },
+                        TextButton(enabled = mayWrite, onClick = { if (mayWrite && detail.backups.any { it.backupDir == backup.backupDir }) model.restoreBackup(backup.backupDir) },
                             modifier = Modifier.testTag("cbwork06.backups.restore")) { Text("Restore") }
                     }
                 }

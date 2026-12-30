@@ -67,6 +67,17 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                        viewModel: GameDownloadViewModel = koinViewModel()) {
     val state by viewModel.state.collectAsState()
     val wizardState by viewModel.wizardState.collectAsState()
+    var discardRecord by remember { mutableStateOf<com.sdvsync.download.GameDownloadCheckpoint?>(null) }
+    discardRecord?.let { record ->
+        AlertDialog(onDismissRequest = { discardRecord = null },
+            title = { Text("Discard interrupted download record?") },
+            text = { Text("Build: ${record.steamBuildId} · ${record.branch}\n${record.directory}\nGame files remain. The current download can no longer resume from this record.") },
+            confirmButton = { TextButton(onClick = {
+                discardRecord = null
+                viewModel.discardInterruptedDownload(record)
+            }) { Text("Discard record") } },
+            dismissButton = { TextButton(onClick = { discardRecord = null }) { Text("Cancel") } })
+    }
     val directoryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -676,7 +687,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
                         WorkspaceSecondaryButton(
-                            onClick = { viewModel.discardInterruptedDownload() },
+                            onClick = { discardRecord = viewModel.recoveryRecordForDiscard() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
                     }
@@ -707,7 +718,7 @@ fun GameDownloadScreen(onBack: () -> Unit, onOpenInstallationHealth: () -> Unit,
                     if (state.hasRecoverableDownload) {
                         Spacer(Modifier.height(8.dp))
                         WorkspaceSecondaryButton(
-                            onClick = { viewModel.discardInterruptedDownload() },
+                            onClick = { discardRecord = viewModel.recoveryRecordForDiscard() },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Discard recovery record — Keep game files") }
                     }

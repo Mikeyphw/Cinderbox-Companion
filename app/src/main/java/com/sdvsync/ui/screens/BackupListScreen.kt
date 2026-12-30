@@ -116,7 +116,7 @@ fun BackupListScreen(saveFolderName: String, onBack: () -> Unit, viewModel: Back
                                 backup = backup,
                                 currentMetadata = state.currentMetadata,
                                 isRestoring = state.isRestoring,
-                                onRestore = { if (state.saveFolderName == saveFolderName && !state.isRestoring && state.backups.any { it.backupDir == backup.backupDir }) viewModel.restoreBackup(backup.backupDir, true) }
+                                onRestore = { if (state.saveFolderName == saveFolderName && !state.isRestoring && state.backups.any { it.backupDir == backup.backupDir }) viewModel.restoreBackup(backup.backupDir) }
                             )
                         }
                     }

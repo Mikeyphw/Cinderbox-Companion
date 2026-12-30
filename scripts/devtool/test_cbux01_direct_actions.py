@@ -51,9 +51,11 @@ class DirectActionPolicy(unittest.TestCase):
 
     def test_sync_validation_and_snapshot_recovery_not_removed(self):
         sync = read("ui/viewmodels/SyncDetailViewModel.kt")
-        self.assertIn("val preview = engine.previewChanges", sync)
-        self.assertIn("approveSyncPreview()", sync)
-        self.assertIn("engine.executeReviewedSync(approvedPreview, progress)", sync)
+        self.assertIn("engine.executeRequestedSync(folder, direction", sync)
+        self.assertIn("shown.witness", sync)
+        engine = read("sync/SyncEngine.kt")
+        self.assertIn("conflict != witness", engine)
+        self.assertIn("saveFileManager.writeRecoverable", engine)
         self.assertNotIn("Approve reviewed sync", read("ui/screens/SyncDetailScreen.kt"))
         mod = read("ui/viewmodels/ModManagerViewModel.kt")
         self.assertIn("prior ?: fileManager.previewSnapshotRestore(id)", mod)

@@ -168,6 +168,10 @@ class SteamClientManager(context: Context, sessionStore: SteamSessionStore) {
     val isLoggedIn: Boolean
         get() = _connectionState.value == ConnectionState.LOGGED_IN
 
+    internal fun requireCloudAccount(): Long = sessionStore.steamId.also {
+        check(isLoggedIn && it != 0L) { "Steam account unavailable" }
+    }
+
     init {
         val serverListFile = File(context.filesDir, "steam_server_list.bin")
         val savedCellId = sessionStore.cellId

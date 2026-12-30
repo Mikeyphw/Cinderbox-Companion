@@ -23,6 +23,19 @@ class SaveRestoreTransactionTest {
         assertEquals("keep", File(target, "user_config").readText())
         assertTrue(tx.recover())
     }
+    @Test fun exactWriteRejectsChangedPreimageAndPreservesExtras() = fixture { _, backup, target, tx ->
+        File(backup, "SaveGameInfo").writeText("new")
+        File(target, "SaveGameInfo").writeText("live")
+        File(target, "extra").writeText("keep")
+        val incoming = mapOf("SaveGameInfo" to "new".toByteArray())
+        val wrong = mapOf("SaveGameInfo" to "old".toByteArray(), "extra" to "keep".toByteArray())
+        assertTrue(runCatching { tx.restore(backup, target, wrong, true, incoming) }.isFailure)
+        assertEquals("live", File(target, "SaveGameInfo").readText())
+        val original = wrong + ("SaveGameInfo" to "live".toByteArray())
+        assertTrue(tx.restore(backup, target, original, true, incoming))
+        assertEquals("new", File(target, "SaveGameInfo").readText())
+        assertEquals("keep", File(target, "extra").readText())
+    }
     @Test fun unsafeBackupNeverTouchesTarget() = fixture { _, backup, target, tx ->
         File(target, "SaveGameInfo").writeText("live")
         val foreign = File(target.parentFile, "foreign").apply { writeText("data") }

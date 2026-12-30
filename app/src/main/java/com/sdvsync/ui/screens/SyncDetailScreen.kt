@@ -132,15 +132,6 @@ fun SyncDetailScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
-            if (state.isPreviewLoading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Checking local and cloud files…")
-            }
-            state.previewError?.let { message ->
-                Text(message, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = viewModel::retrySync) { Text("Retry") }
-            }
-
             // Action buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -148,11 +139,11 @@ fun SyncDetailScreen(
             ) {
                 StardewButton(
                     onClick = {
-                        viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PULL)
+                        viewModel.requestSync(saveFolderName, SyncPreviewDirection.PULL)
                     },
                     modifier = Modifier.weight(1f),
                     variant = StardewButtonVariant.Primary,
-                    enabled = !state.isSyncing && !state.isPreviewLoading
+                    enabled = !state.isSyncing
                 ) {
                     PixelSyncIcon(direction = SyncDirection.PULL, size = 18.dp)
                     Spacer(Modifier.width(8.dp))
@@ -161,11 +152,11 @@ fun SyncDetailScreen(
 
                 StardewButton(
                     onClick = {
-                        viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PUSH)
+                        viewModel.requestSync(saveFolderName, SyncPreviewDirection.PUSH)
                     },
                     modifier = Modifier.weight(1f),
                     variant = StardewButtonVariant.Action,
-                    enabled = !state.isSyncing && !state.isPreviewLoading
+                    enabled = !state.isSyncing
                 ) {
                     PixelSyncIcon(direction = SyncDirection.PUSH, size = 18.dp)
                     Spacer(Modifier.width(8.dp))
@@ -185,7 +176,7 @@ fun SyncDetailScreen(
                         onClick = onViewSaveClick,
                         modifier = Modifier.weight(1f),
                         variant = StardewButtonVariant.Gold,
-                        enabled = !state.isSyncing && !state.isPreviewLoading
+                        enabled = !state.isSyncing
                     ) {
                         Text(stringResource(R.string.save_viewer_button))
                     }
@@ -193,7 +184,7 @@ fun SyncDetailScreen(
                     StardewOutlinedButton(
                         onClick = onBackupsClick,
                         modifier = Modifier.weight(1f),
-                        enabled = !state.isSyncing && !state.isPreviewLoading
+                        enabled = !state.isSyncing
                     ) {
                         Text(stringResource(R.string.backups_view))
                     }
@@ -204,7 +195,7 @@ fun SyncDetailScreen(
                 StardewOutlinedButton(
                     onClick = { viewModel.exportSave(saveFolderName) },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.isSyncing && !state.isPreviewLoading && !state.isExporting
+                    enabled = !state.isSyncing && !state.isExporting
                 ) {
                     if (state.isExporting) {
                         CircularProgressIndicator(
@@ -372,16 +363,14 @@ fun SyncDetailScreen(
                                 ) {
                                     StardewOutlinedButton(
                                         onClick = {
-                                            viewModel.clearResult()
-                                            viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PULL, force = true)
+                                            viewModel.resolveConflict(saveFolderName, SyncPreviewDirection.PULL, result)
                                         }
                                     ) {
                                         Text(stringResource(R.string.sync_keep_cloud))
                                     }
                                     StardewButton(
                                         onClick = {
-                                            viewModel.clearResult()
-                                            viewModel.requestSyncPreview(saveFolderName, SyncPreviewDirection.PUSH, force = true)
+                                            viewModel.resolveConflict(saveFolderName, SyncPreviewDirection.PUSH, result)
                                         },
                                         variant = StardewButtonVariant.Action
                                     ) {

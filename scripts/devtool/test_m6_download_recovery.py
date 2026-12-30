@@ -13,7 +13,7 @@ class M6DownloadRecoveryTest(unittest.TestCase):
         self.assertIn('recovery.beginStaged(', manager)
         self.assertIn('recovery.requireMatching(', manager)
         self.assertIn('fun pendingDownload()', manager)
-        self.assertIn('fun discardPendingDownload()', manager)
+        self.assertIn('fun discardPendingDownload(expected: GameDownloadCheckpoint)', manager)
     def test_service_never_bypasses_session(self):
         src = read('app/src/main/java/com/sdvsync/download/GameDownloadService.kt')
         # The R43 service reuses a single recovery journal instance.
@@ -31,7 +31,7 @@ class M6DownloadRecoveryTest(unittest.TestCase):
         vm = read('app/src/main/java/com/sdvsync/ui/viewmodels/GameDownloadViewModel.kt')
         screen = read('app/src/main/java/com/sdvsync/ui/screens/GameDownloadScreen.kt')
         self.assertIn('hasRecoverableDownload',vm)
-        self.assertIn('fun discardInterruptedDownload()',vm)
+        self.assertIn('fun discardInterruptedDownload(expected: com.sdvsync.download.GameDownloadCheckpoint)',vm)
         self.assertIn('Resume interrupted download',screen)
         self.assertIn('Keep game files',screen)
     def test_verification_is_not_misrepresented(self):

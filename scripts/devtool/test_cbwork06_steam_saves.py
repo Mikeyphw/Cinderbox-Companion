@@ -46,21 +46,22 @@ class SteamSavesWorkspace(unittest.TestCase):
         self.assertIn("syncReviewReady = dashboard.localInventoryKnown && dashboard.cloudInventoryKnown", detail)
 
     def test_backup_index_no_writes_and_restore_existing_guards(self):
-        manager = self.read("saves/SaveBackupManager.kt").split("fun listRetainedSaveGroups", 1)[1].split("fun restoreBackup", 1)[0]
+        manager = self.read("saves/SaveBackupManager.kt").split("fun listRetainedSaveGroups", 1)[1].split("internal fun writeDirectSave", 1)[0]
         self.assertIn("!Files.isSymbolicLink", manager)
         self.assertIn("listBackups(it.name).size", manager)
         for forbidden in ("mkdirs()", "deleteRecursively(", "backupSaveData("):
             self.assertNotIn(forbidden, manager)
         vm = self.read("ui/viewmodels/BackupListViewModel.kt")
-        for marker in ("requireStopped(stopped)", "observation != GameSessionObservation.RUNNING",
-                       "backupManager.backupSaveData(saveFolderName, current)", "backupManager.backupSaveData(saveFolderName, currentFiles)",
-                       "readBack[name]?.contentEquals(data)", "Original save recovery did not verify",
+        for marker in ("requireStopped()", "observation != GameSessionObservation.RUNNING",
+                       "backupManager.backupSaveData(saveFolderName, current.files)", "saveFileManager.writeRecoverable(target, backupFiles, backupManager)",
+                       "backupManager.listBackups(saveFolderName)", "saveFileManager.checkTarget(current)",
                        "loadGeneration.get()"):
             self.assertIn(marker, vm)
         ui = self.read("ui/screens/WorkspaceSteamScreens.kt")
-        self.assertIn("enabled = mayWrite", ui)
-        self.assertIn("model.restoreBackup(backup.backupDir, true)", ui)
-        self.assertIn("index.localKnown && group?.localPresent == true", ui)
+        self.assertIn("enabled = mayBackup", ui)
+        self.assertIn("val mayBackup = mayWrite && group?.localPresent == true", ui)
+        self.assertIn("model.restoreBackup(backup.backupDir)", ui)
+        self.assertIn("index.localKnown && group != null", ui)
 
     def test_account_uses_explicit_auth_and_never_displays_tokens(self):
         src = self.read("ui/screens/WorkspaceSteamScreens.kt").split("fun WorkspaceSteamAccountScreen",1)[1]

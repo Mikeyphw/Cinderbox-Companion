@@ -469,8 +469,9 @@ class GameDownloadRecovery(private val privateRoot: File) {
     }
 
     /** Explicit user discard; forgets the checkpoint but keeps game bytes. */
-    @Synchronized fun discard() {
+    @Synchronized fun discard(expected: GameDownloadCheckpoint? = null) {
         val current = pending()
+        check(expected == null || current == expected) { "Recovery record changed; select discard again" }
         if (current != null) {
             check(current.deploymentDigest == null) { "Verified privileged deployment requires recovery before discard" }
             check(!current.updateMode ||

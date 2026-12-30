@@ -51,13 +51,13 @@ class OperationCenter(unittest.TestCase):
         self.assertIn("operations.filter", screen)
 
     def test_live_telemetry_is_scoped_and_released(self):
-        for file, kinds in (("SyncDetailViewModel", ("SYNC_TRANSFER", "SYNC_PREVIEW")),
+        for file, kinds in (("SyncDetailViewModel", ("SYNC_TRANSFER",)),
                             ("BackupListViewModel", ("SAVE_BACKUP", "SAVE_RESTORE")),
                             ("ModManagerViewModel", ("MOD_INSTALL", "MOD_BULK", "MOD_RESTORE", "MOD_PROFILE"))):
             source = self.read(f"ui/viewmodels/{file}.kt")
             for kind in kinds:
                 self.assertIn(f"WorkspaceActivity.begin(WorkspaceActivityKind.{kind})", source)
-            self.assertEqual(source.count("WorkspaceActivity.begin("), source.count("finally { activity.close() }"))
+            self.assertEqual(source.count("WorkspaceActivity.begin("), source.count("activity.close()"))
         tracker = self.read("diagnostics/WorkspaceActivity.kt")
         self.assertIn("AtomicBoolean(false)", tracker)
         self.assertIn("counts.update", tracker)

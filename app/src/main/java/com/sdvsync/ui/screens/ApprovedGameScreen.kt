@@ -118,7 +118,7 @@ fun ApprovedGameScreen(
             Button(onClick = if (isSteamConnected) onOpenGameSetup else onConnectSteam,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cinderbox.game.download-action")) {
                 Icon(Icons.Outlined.FileDownload, null); Spacer(Modifier.width(8.dp))
-                Text(if (isSteamConnected) "Review download requirements" else "Connect Steam to download")
+                Text(if (isSteamConnected) "Download setup" else "Connect Steam to download")
             }
             Text(if (isSteamConnected) "Game entitlement, access and storage still require verification."
                 else "Steam is optional for local saves and mods.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)

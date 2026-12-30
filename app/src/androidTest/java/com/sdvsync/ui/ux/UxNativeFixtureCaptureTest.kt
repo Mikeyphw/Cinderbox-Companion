@@ -162,7 +162,7 @@ class UxNativeFixtureCaptureTest {
             }
         }
         rule.onNodeWithTag("cinderbox.screen.game").assertExists()
-        rule.onNodeWithText("Review download requirements").assertExists()
+        rule.onNodeWithText("Download setup").assertExists()
         capture("game-steam-connected", isSteamUiPreview = true)
     }
 

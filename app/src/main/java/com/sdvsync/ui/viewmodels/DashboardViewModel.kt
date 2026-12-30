@@ -341,8 +341,12 @@ class DashboardViewModel(
                             importUri = null,
                             importResult = context.getString(R.string.import_success)
                         )
-                        // Refresh saves list
-                        refresh()
+                        // Keep native local/cloud workspace routing and avoid an implicit Steam login.
+                        when (workspaceMode) {
+                            "local" -> refreshWorkspaceSaves(includeCloud = false)
+                            "cloud" -> refreshWorkspaceSaves(includeCloud = true)
+                            else -> refresh()
+                        }
                     }
                     is ImportResult.Error -> {
                         _state.value = _state.value.copy(
@@ -352,6 +356,9 @@ class DashboardViewModel(
                         )
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isImporting = false, importUri = null) }
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Import failed", e)
                 _state.value = _state.value.copy(

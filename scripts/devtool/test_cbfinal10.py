@@ -58,10 +58,10 @@ class Final10Contracts(unittest.TestCase):
         self.assertIn("detail.saveFolderName == name", native)
         self.assertIn("items(detail.backups", native)
         self.assertIn("if (mayWrite && detail.backups.any", native)
-        self.assertIn("model.restoreBackup(backup.backupDir, true)", native)
+        self.assertIn("model.restoreBackup(backup.backupDir)", native)
         legacy = read("ui/screens/BackupListScreen.kt")
         self.assertIn("state.saveFolderName == saveFolderName", legacy)
-        self.assertIn("viewModel.restoreBackup(backup.backupDir, true)", legacy)
+        self.assertIn("viewModel.restoreBackup(backup.backupDir)", legacy)
 
     def test_setup_actual_actions_still_explicit(self):
         setup = read("ui/screens/GameDownloadScreen.kt")

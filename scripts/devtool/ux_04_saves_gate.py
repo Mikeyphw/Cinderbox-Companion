@@ -35,7 +35,7 @@ def check(root:Path=ROOT)->dict:
     for key in ('My saves','Local saves','Cloud saves','Cloud · Locked',
                 'Local saves are always available','Cloud saves are optional',
                 'No local saves found','No cloud saves loaded','Steam Cloud unavailable',
-                'View farm','Backups','Review sync','Sync history','Import & manage saves'):
+                'View farm','Backups','Sync options','Sync history','Import & manage saves'):
         assert key in src, 'UX04_MISSING_APPROVED_COPY:'+key
     for key in ('state.saves.distinctBy { it.folderName }.filter','save.hasCloud else save.hasLocal','DashboardViewModel = koinViewModel()',
                 'onOpenSave(save.folderName)','onOpenBackups(save.folderName)',
