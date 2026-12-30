@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
 using System.Xml;
 using CinderboxPerformance;
 
@@ -10,12 +12,30 @@ internal static class Alpha11Tests
     private sealed class ConstructorFixture
     {
         private readonly Part[] Parts;
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public ConstructorFixture(IEnumerable<Lex> lex, string context, string path)
         {
             this.Parts = (from token in lex
                           let input = token.Children == null ? null : Build(token.Children, context, path + "/" + token.Name)
                           select new Part(token, input, path)).ToArray();
         }
+    }
+    private static bool useCompiled;
+    private static int executed;
+    private static Part[]? BuildOrNull(IEnumerable<Lex> source, string context, string path)
+    {
+        if (!useCompiled) return null;
+        executed++;
+        return Build(source, context, path);
+    }
+    private static IEnumerable<CodeInstruction> PartTranspiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+    {
+        var list = instructions.Select(i => new CodeInstruction(i)).ToList();
+        var field = typeof(ConstructorFixture).GetField("Parts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var helper = typeof(Alpha11Tests).GetMethod(nameof(BuildOrNull), BindingFlags.Static | BindingFlags.NonPublic)!;
+        if (!CpEvaluationTransforms.PatchPartConstruction(list, generator, field, helper))
+            throw new InvalidOperationException("actual constructor detour refused");
+        return list;
     }
     private static Part[] Build(IEnumerable<Lex> source, string context, string path) =>
         ScoPartPlan.Build(source, context, path, (token, ctx, current) =>
@@ -44,6 +64,24 @@ internal static class Alpha11Tests
             typeof(Alpha11Tests).GetMethod(nameof(Build), BindingFlags.Static | BindingFlags.NonPublic)!), "actual compiler two-Select construction shape");
         Check(!CpEvaluationTransforms.PatchPartConstruction([], gen, target,
             typeof(Alpha11Tests).GetMethod(nameof(Build), BindingFlags.Static | BindingFlags.NonPublic)!), "unknown IL refused");
+
+        // Execute both paths of the actual constructor detour, including the
+        // branch to the original native selector pipeline.
+        var harmony = new Harmony("cbperf.alpha11.constructor.fixture");
+        try
+        {
+            harmony.Patch(fixture, transpiler: new HarmonyMethod(typeof(Alpha11Tests), nameof(PartTranspiler)));
+            useCompiled = false;
+            var native = (Part[])target.GetValue(new ConstructorFixture(roots, "context", "root"))!;
+            Check(executed == 0, "unqualified constructor stays native");
+            useCompiled = true;
+            var compiled = (Part[])target.GetValue(new ConstructorFixture(roots, "context", "root"))!;
+            Check(executed == 1 && compiled.Length == native.Length &&
+                compiled.Select(p => p.Path).SequenceEqual(native.Select(p => p.Path)) &&
+                compiled[0].Nested![0].Nested![0].Path == native[0].Nested![0].Nested![0].Path &&
+                !ReferenceEquals(compiled[0], native[0]), "actual compiled constructor branch parity");
+        }
+        finally { useCompiled = false; harmony.Unpatch(fixture, HarmonyPatchType.All, harmony.Id); }
 
         var memo = new ScoResolutionMemo(2);
         var context = new object(); var other = new object(); var value = new object();
