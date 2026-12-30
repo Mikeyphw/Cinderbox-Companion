@@ -12,6 +12,8 @@ The cumulative CP timing counters represent all four loads, not one load.
   and long signature allocations on recurring branches; fresh copies are
   still built by the native constructor. Qualified unchanged original rows
   avoid redundant assignment; small alias checks avoid allocating sets.
+  Exact qualified LoadPatch action and UpdateRate parsing reuse bounded
+  positive enum results, retaining native invalid-value diagnostics.
 * SCO11: context selection reads the current native changed-token/pending
   graph; previously admitted identities avoid duplicate type qualification
   and per-row atomic increments are aggregated. No cached token values.

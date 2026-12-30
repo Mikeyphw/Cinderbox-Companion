@@ -14,7 +14,11 @@ internal sealed class CpIncludeRuntime
     private ScoFlatIncludeRuntime? flat;
     private static ScoFlatIncludeRuntime? flatFallback;
     private string flatReason = "disabled", literalPlanReason = "disabled";
-    private MethodInfo? literalParser;
+    private MethodInfo? literalParser, actionParser, rateParser;
+    private Type? actionEnum, rateEnum;
+    private MethodBase[] enumGuards = [];
+    private string enumReason = "disabled";
+    [ThreadStatic] private static bool enumScope;
     private MethodBase[] literalGuards = [];
     private Func<object, bool>? noMigrations;
     private Func<string, object, object>? makeLiteralPlan;
@@ -127,6 +131,7 @@ internal sealed class CpIncludeRuntime
                 adapter.InstallConditionOrder(loader);
                 adapter.InstallLexicalArrays(loader, Need);
                 adapter.InstallLiteralPlan(Need);
+                adapter.InstallEnumPlans(loader, Need);
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -246,6 +251,60 @@ internal sealed class CpIncludeRuntime
             Interlocked.Increment(ref r.literalPlanHits); return true;
         }
         catch { Interlocked.Increment(ref r.literalPlanBypasses); return false; }
+    }
+
+    private void InstallEnumPlans(Type loader, Func<string, Type> need)
+    {
+        try
+        {
+            actionEnum = need("Constants.PatchType");
+            actionParser = loader.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic).Single(m => m.Name == "LoadPatch");
+            rateParser = loader.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "TryParseUpdateRate");
+            var args = rateParser.GetParameters();
+            rateEnum = args.Length == 3 ? args[1].ParameterType.GetElementType() : null;
+            if (rateEnum == null || !actionEnum.IsEnum || !rateEnum.IsEnum || Enum.GetUnderlyingType(rateEnum) != typeof(int) ||
+                rateParser.ReturnType != typeof(bool) || args[0].ParameterType != typeof(string) ||
+                !args[1].IsOut || args[2].ParameterType != typeof(string).MakeByRefType() || !args[2].IsOut ||
+                actionParser.GetParameters().Length != 9 || actionParser.GetParameters()[1].ParameterType != need("ConfigModels.PatchConfig"))
+            { enumReason = "unsupported signatures"; return; }
+            var parse = typeof(Enum).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Single(m => m.Name == "TryParse" && m.IsGenericMethodDefinition && m.GetParameters().Length == 3 &&
+                    m.GetParameters()[0].ParameterType == typeof(string) && m.GetParameters()[1].ParameterType == typeof(bool));
+            enumGuards = [actionParser, rateParser, parse.MakeGenericMethod(actionEnum), parse.MakeGenericMethod(rateEnum)];
+            if (enumGuards.Any(Foreign)) { enumReason = "foreign owner"; return; }
+            enumReason = "installed";
+            harmony.Patch(actionParser, transpiler: Hook(nameof(EnumActionTranspiler)));
+            harmony.Patch(rateParser, transpiler: Hook(nameof(EnumRateTranspiler)));
+        }
+        catch (Exception ex) { enumReason = "refused: " + ex.GetType().Name; }
+    }
+
+    private static IEnumerable<CodeInstruction> EnumActionTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r?.actionEnum == null || Foreign(__originalMethod)) return original;
+        var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+        if (!CpEvaluationTransforms.PatchActionEnum(candidate, r.actionEnum, typeof(CpIncludeRuntime).GetMethod(nameof(ParseAction), BindingFlags.Static | BindingFlags.NonPublic)!))
+        { r.enumReason = "action IL mismatch"; return original; }
+        return candidate;
+    }
+    private static IEnumerable<CodeInstruction> EnumRateTranspiler(IEnumerable<CodeInstruction> instructions, System.Reflection.Emit.ILGenerator generator, MethodBase __originalMethod)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r?.rateEnum == null || Foreign(__originalMethod)) return original;
+        var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+        if (!CpEvaluationTransforms.PatchRateEnum(candidate, generator, r.rateEnum, typeof(CpIncludeRuntime).GetMethod(nameof(ParseRate), BindingFlags.Static | BindingFlags.NonPublic)!))
+        { r.enumReason = "rate IL mismatch"; return original; }
+        return candidate;
+    }
+    private static bool ParseAction<T>(string? source, bool ignoreCase, out T value) where T : struct, Enum
+        => ScoEnumPlan.Action(source, ignoreCase, out value, enumScope);
+    private static bool ParseRate<T>(string? source, ref T value, ref string? error) where T : struct, Enum
+    {
+        try { return ScoEnumPlan.Rate(source, ref value, ref error, enumScope); }
+        catch { return false; }
     }
 
     private void InstallLexicalArrays(Type loader, Func<string, Type> need)
@@ -554,10 +613,10 @@ internal sealed class CpIncludeRuntime
         }
     }
 
-    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal)? __state)
+    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum)? __state)
     {
-        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope, flatScope, literalPlanScope);
-        includeScope = expressionScope = constantsScope = hasModScope = pathScope = flatScope = literalPlanScope = false;
+        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope, flatScope, literalPlanScope, enumScope);
+        includeScope = expressionScope = constantsScope = hasModScope = pathScope = flatScope = literalPlanScope = enumScope = false;
         var r = active;
         if (r == null || !r.lexicalInstalled || __5?.GetType() != r.include) return;
         try
@@ -577,13 +636,14 @@ internal sealed class CpIncludeRuntime
             flatScope = r.flat != null && r.flatReason.StartsWith("installed", StringComparison.Ordinal) && r.flat.Qualify(snapshot);
             if (flatScope) r.flat!.Enter();
             literalPlanScope = r.literalPlanReason.StartsWith("installed", StringComparison.Ordinal) && !snapshot.AnyForeign(r.literalGuards, Owner);
+            enumScope = r.enumReason == "installed" && !snapshot.AnyForeign(r.enumGuards, Owner);
             Interlocked.Add(ref r.scopeGuardTicks, Stopwatch.GetTimestamp() - guardStart);
             Interlocked.Increment(ref r.scopes);
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
-    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal)? __state)
-    { try { if (flatScope) active?.flat?.Exit(__exception == null); } catch { } if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; flatScope = __state.Value.Flat; literalPlanScope = __state.Value.Literal; } return __exception; }
+    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum)? __state)
+    { try { if (flatScope) active?.flat?.Exit(__exception == null); } catch { } if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; flatScope = __state.Value.Flat; literalPlanScope = __state.Value.Literal; enumScope = __state.Value.Enum; } return __exception; }
 
     private static bool SplitPrefix(string? __0, string __1, bool __2, bool __3, ref IEnumerable<string> __result, out string? __state)
     {
@@ -621,7 +681,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, scopeGuardMs = scopeGuardTicks * 1000d / Stopwatch.Frequency, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses,
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses, enumReason, enumPlans = ScoEnumPlan.Report(),
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -635,6 +695,8 @@ internal sealed class CpIncludeRuntime
         if (conditionOrder != null) Unpatch(conditionOrder);
         foreach (var target in lexicalArrayTargets) Unpatch(target);
         if (literalParser != null) Unpatch(literalParser);
+        if (actionParser != null) Unpatch(actionParser);
+        if (rateParser != null) Unpatch(rateParser);
         if (placeholders != null) Unpatch(placeholders);
         if (rawTokenText != null) Unpatch(rawTokenText);
         if (active == this) active = null;

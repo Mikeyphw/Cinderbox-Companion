@@ -7,8 +7,24 @@ internal static class EvaluationTests
 {
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
+    [Flags] private enum TestRate { OnDayStart = 1, OnLocationChange = 2, OnTimeChange = 4 }
+    private static bool TestAction(string raw, out TestRate action) => Enum.TryParse(raw, true, out action);
+    private static bool ActionReplay<T>(string raw, bool ignore, out T value) where T : struct, Enum => ScoEnumPlan.Action(raw, ignore, out value, true);
     internal static void Run()
     {
+        var actionIl = FixtureInstructions.Read(typeof(EvaluationTests).GetMethod(nameof(TestAction), BindingFlags.Static | BindingFlags.NonPublic)!);
+        Check(CpEvaluationTransforms.PatchActionEnum(actionIl, typeof(TestRate), typeof(EvaluationTests).GetMethod(nameof(ActionReplay), BindingFlags.Static | BindingFlags.NonPublic)!), "exact action enum IL");
+        foreach (string raw in new[] { "OnDayStart", "ondaystart", "OnDayStart, OnTimeChange", "3", "invalid", "" })
+        {
+            bool expected = Enum.TryParse<TestRate>(raw, true, out var native);
+            for (int i = 0; i < 2; i++) Check(ScoEnumPlan.Action(raw, true, out TestRate cached, true) == expected && cached == native, "action enum parity");
+        }
+        TestRate rate = 0; string? error = "unchanged";
+        Check(ScoEnumPlan.Rate("OnLocationChange, OnTimeChange", ref rate, ref error, true) && rate == (TestRate)7 && error == null, "compiled update flags");
+        Check(ScoEnumPlan.Rate("OnLocationChange, OnTimeChange", ref rate, ref error, true) && rate == (TestRate)7, "warm update flags");
+        error = "unchanged";
+        Check(!ScoEnumPlan.Rate("invalid", ref rate, ref error, true) && rate == (TestRate)7 && error == "unchanged", "invalid rate leaves native outputs untouched");
+
         // Live condition state, case sensitivity, short circuit, changing providers.
         var c = new ConditionFixture();
         c.CurrentValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "spring" };

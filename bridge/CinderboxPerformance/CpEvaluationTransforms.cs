@@ -48,6 +48,30 @@ internal static class CpEvaluationTransforms
         return true;
     }
 
+    internal static bool PatchActionEnum(List<CodeInstruction> list, Type action, MethodInfo helper)
+    {
+        var matches = Enumerable.Range(0, list.Count).Where(i =>
+            IsCall(list[i], typeof(Enum), "TryParse", 3) && list[i].operand is MethodInfo method &&
+            method.IsGenericMethod && method.GetGenericArguments().SequenceEqual(new[] { action }) &&
+            method.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(string), typeof(bool), action.MakeByRefType() }) &&
+            Clean(list, i, 1)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], helper.MakeGenericMethod(action)); return true;
+    }
+
+    internal static bool PatchRateEnum(List<CodeInstruction> list, ILGenerator generator, Type rate, MethodInfo helper)
+    {
+        if (list.Count == 0 || list[0].blocks.Count != 0) return false;
+        var native = generator.DefineLabel();
+        list[0].labels.Add(native);
+        list.InsertRange(0, new CodeInstruction[] {
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2), new(OpCodes.Ldarg_3),
+            new(OpCodes.Call, helper.MakeGenericMethod(rate)), new(OpCodes.Brfalse, native),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Ret)
+        });
+        return true;
+    }
+
     internal static bool PatchLiteralPlan(List<CodeInstruction> list, ILGenerator generator, MethodInfo helper, Type managed)
     {
         if (list.Count == 0 || list[0].blocks.Count != 0) return false;
