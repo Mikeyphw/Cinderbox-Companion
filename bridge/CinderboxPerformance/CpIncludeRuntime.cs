@@ -14,7 +14,9 @@ internal sealed class CpIncludeRuntime
     private ScoFlatIncludeRuntime? flat;
     private static ScoFlatIncludeRuntime? flatFallback;
     private string flatReason = "disabled", literalPlanReason = "disabled";
-    private MethodInfo? literalParser, actionParser, rateParser;
+    private MethodInfo? literalParser, actionParser, rateParser, tokenUses;
+    private Type? conditionEnum;
+    private string enumNameReason = "disabled";
     private Type? actionEnum, rateEnum;
     private MethodBase[] enumGuards = [];
     private string enumReason = "disabled";
@@ -132,6 +134,7 @@ internal sealed class CpIncludeRuntime
                 adapter.InstallLexicalArrays(loader, Need);
                 adapter.InstallLiteralPlan(Need);
                 adapter.InstallEnumPlans(loader, Need);
+                adapter.InstallEnumNames(Need);
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -257,7 +260,7 @@ internal sealed class CpIncludeRuntime
     {
         try
         {
-            actionEnum = need("Constants.PatchType");
+            actionEnum = need("Conditions.PatchType");
             actionParser = loader.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic).Single(m => m.Name == "LoadPatch");
             rateParser = loader.GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "TryParseUpdateRate");
             var args = rateParser.GetParameters();
@@ -277,6 +280,34 @@ internal sealed class CpIncludeRuntime
             harmony.Patch(rateParser, transpiler: Hook(nameof(EnumRateTranspiler)));
         }
         catch (Exception ex) { enumReason = "refused: " + ex.GetType().Name; }
+    }
+
+    private void InstallEnumNames(Func<string, Type> need)
+    {
+        try
+        {
+            conditionEnum = need("Conditions.ConditionType");
+            tokenUses = need("Conditions.TokenString").GetMethod("UsesToken", [conditionEnum]);
+            if (!conditionEnum.IsEnum || tokenUses?.ReturnType != typeof(bool) || Foreign(tokenUses) ||
+                Foreign(typeof(object).GetMethod(nameof(object.ToString), Type.EmptyTypes)!) ||
+                Foreign(typeof(Enum).GetMethod(nameof(object.ToString), Type.EmptyTypes)!))
+            { enumNameReason = "unsupported or foreign owner"; return; }
+            harmony.Patch(tokenUses, transpiler: Hook(nameof(EnumNameTranspiler)));
+        }
+        catch (Exception ex) { enumNameReason = "refused: " + ex.GetType().Name; }
+    }
+
+    private static IEnumerable<CodeInstruction> EnumNameTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r?.conditionEnum == null || Foreign(__originalMethod)) return original;
+        var candidate = original.Select(i => new CodeInstruction(i)).ToList();
+        if (!CpEvaluationTransforms.PatchEnumName(candidate, r.conditionEnum,
+            typeof(ScoEnumPlan).GetMethod(nameof(ScoEnumPlan.Name), BindingFlags.Static | BindingFlags.NonPublic)!))
+        { r.enumNameReason = "IL mismatch"; return original; }
+        r.enumNameReason = "installed";
+        return candidate;
     }
 
     private static IEnumerable<CodeInstruction> EnumActionTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
@@ -681,7 +712,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, scopeGuardMs = scopeGuardTicks * 1000d / Stopwatch.Frequency, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses, enumReason, enumPlans = ScoEnumPlan.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses, enumReason, enumNameReason, enumPlans = ScoEnumPlan.Report(),
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -696,6 +727,7 @@ internal sealed class CpIncludeRuntime
         foreach (var target in lexicalArrayTargets) Unpatch(target);
         if (literalParser != null) Unpatch(literalParser);
         if (actionParser != null) Unpatch(actionParser);
+        if (tokenUses != null) Unpatch(tokenUses);
         if (rateParser != null) Unpatch(rateParser);
         if (placeholders != null) Unpatch(placeholders);
         if (rawTokenText != null) Unpatch(rawTokenText);

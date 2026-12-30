@@ -307,6 +307,10 @@ internal static class ScoTests
         affected["A"].Remove(patchA); rates[patchB] = 2; pendingSelection.Clear(); pendingSelection.Add(patchC);
         Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A" }, 1, Rate, _ => true)!.SequenceEqual(new[] { patchC }), "live mutation and pending changes, no stale selection");
         Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A" }, 1, Rate, _ => false) == null, "foreign patch type native fallback");
+        rateReads = 0;
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A", "A", "A" }, 1, Rate, _ => true)!.SequenceEqual(new[] { patchC }) && rateReads == 1, "rejected native rate memoized per synchronous selection");
+        rates[patchB] = 1;
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A" }, 1, Rate, _ => true)!.SequenceEqual(new[] { patchB, patchC }), "rejected rate never persists between selections");
         // Native Include path templates preserve case-insensitive first
         // occurrence, native token syntax and distinct array identity.
         var paths = new ScoPathCache();

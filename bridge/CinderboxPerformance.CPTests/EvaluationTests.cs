@@ -10,6 +10,7 @@ internal static class EvaluationTests
     [Flags] private enum TestRate { OnDayStart = 1, OnLocationChange = 2, OnTimeChange = 4 }
     private static bool TestAction(string raw, out TestRate action) => Enum.TryParse(raw, true, out action);
     private static bool ActionReplay<T>(string raw, bool ignore, out T value) where T : struct, Enum => ScoEnumPlan.Action(raw, ignore, out value, true);
+    private static string EnumNameFixture(TestRate rate) => rate.ToString();
     internal static void Run()
     {
         var actionIl = FixtureInstructions.Read(typeof(EvaluationTests).GetMethod(nameof(TestAction), BindingFlags.Static | BindingFlags.NonPublic)!);
@@ -18,6 +19,13 @@ internal static class EvaluationTests
         {
             bool expected = Enum.TryParse<TestRate>(raw, true, out var native);
             for (int i = 0; i < 2; i++) Check(ScoEnumPlan.Action(raw, true, out TestRate cached, true) == expected && cached == native, "action enum parity");
+        }
+        var nameIl = FixtureInstructions.Read(typeof(EvaluationTests).GetMethod(nameof(EnumNameFixture), BindingFlags.Static | BindingFlags.NonPublic)!);
+        Check(CpEvaluationTransforms.PatchEnumName(nameIl, typeof(TestRate), typeof(ScoEnumPlan).GetMethod(nameof(ScoEnumPlan.Name), BindingFlags.Static | BindingFlags.NonPublic)!), "exact enum name IL");
+        foreach (TestRate value in new[] { TestRate.OnDayStart, (TestRate)3, (TestRate)0, (TestRate)255 })
+        {
+            var copy = value;
+            Check(ScoEnumPlan.Name(ref copy) == value.ToString(), "enum name parity");
         }
         TestRate rate = 0; string? error = "unchanged";
         Check(ScoEnumPlan.Rate("OnLocationChange, OnTimeChange", ref rate, ref error, true) && rate == (TestRate)7 && error == null, "compiled update flags");

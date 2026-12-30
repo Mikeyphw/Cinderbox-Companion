@@ -59,6 +59,21 @@ internal static class CpEvaluationTransforms
         Call(list[matches[0]], helper.MakeGenericMethod(action)); return true;
     }
 
+    internal static bool PatchEnumName(List<CodeInstruction> list, Type enumType, MethodInfo helper)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            list[i].opcode == OpCodes.Constrained && Equals(list[i].operand, enumType) &&
+            list[i + 1].opcode == OpCodes.Callvirt &&
+            list[i + 1].operand is MethodInfo method && method.Name == nameof(object.ToString) &&
+            method.DeclaringType == typeof(object) && method.ReturnType == typeof(string) &&
+            method.GetParameters().Length == 0 && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        int at = matches[0];
+        Nop(list[at]);
+        Call(list[at + 1], helper.MakeGenericMethod(enumType));
+        return true;
+    }
+
     internal static bool PatchRateEnum(List<CodeInstruction> list, ILGenerator generator, Type rate, MethodInfo helper)
     {
         if (list.Count == 0 || list[0].blocks.Count != 0) return false;

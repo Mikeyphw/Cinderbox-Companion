@@ -11,6 +11,9 @@ internal static class ScoContextOps
     {
         var result = new HashSet<T>(ReferenceEqualityComparer.Instance);
         long localBuckets = 0, localDuplicates = 0;
+        // Per-selection only: rejected rates are immutable for qualified native
+        // auto-property getters during this synchronous native selection.
+        HashSet<T>? rejected = null;
         foreach (string token in changedTokens)
         {
             if (!index.TryGetValue(token, out var affected)) continue;
@@ -25,9 +28,10 @@ internal static class ScoContextOps
             {
                 // Already-admitted references have already passed native type
                 // qualification. Avoid a second type lookup and atomic updates.
-                if (result.Contains(patch)) { localDuplicates++; continue; }
+                if (result.Contains(patch) || rejected?.Contains(patch) == true) { localDuplicates++; continue; }
                 if (!qualified(patch)) { Interlocked.Increment(ref fallbacks); return null; }
                 if ((rate(patch) & type) == type) result.Add(patch);
+                else (rejected ??= new(ReferenceEqualityComparer.Instance)).Add(patch);
             }
         }
         result.UnionWith(pendingPatches);

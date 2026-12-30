@@ -6,12 +6,13 @@ namespace CinderboxPerformance;
 // take the native validation path; no context, patch or error object retained.
 internal static class ScoEnumPlan
 {
-    private static long actionHits, actionStores, rateHits, rateStores;
+    private static long actionHits, actionStores, rateHits, rateStores, nameHits;
     private static class Lane<T> where T : struct, Enum
     {
         internal static readonly ConcurrentDictionary<string, T> Actions = new(StringComparer.Ordinal);
         internal static readonly ConcurrentDictionary<string, T> Rates = new(StringComparer.Ordinal);
         internal static readonly object Gate = new();
+        internal static readonly Dictionary<T, string> Names = Enum.GetValues<T>().Distinct().ToDictionary(x => x, x => x.ToString());
         internal static readonly bool Int32 = Enum.GetUnderlyingType(typeof(T)) == typeof(int);
     }
     internal static bool Action<T>(string? source, bool ignoreCase, out T value, bool qualified) where T : struct, Enum
@@ -43,5 +44,13 @@ internal static class ScoEnumPlan
             if (Lane<T>.Rates.Count < 128 && Lane<T>.Rates.TryAdd(source, result)) Interlocked.Increment(ref rateStores);
         value = result; error = null; return true;
     }
-    internal static object Report() => new { actionHits, actionStores, rateHits, rateStores };
+    // Only declared enum values are interned; unknown values and flags retain
+    // native formatting, including aliases and numeric representations.
+    internal static string Name<T>(ref T value) where T : struct, Enum
+    {
+        if (Lane<T>.Names.TryGetValue(value, out string? text))
+        { Interlocked.Increment(ref nameHits); return text; }
+        return value.ToString();
+    }
+    internal static object Report() => new { actionHits, actionStores, rateHits, rateStores, nameHits };
 }

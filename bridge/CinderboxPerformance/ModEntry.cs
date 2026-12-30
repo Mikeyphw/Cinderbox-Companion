@@ -30,11 +30,17 @@ public sealed class ModEntry : Mod
     private string[] optimizerHints = [];
     private object? nativePerformance;
     private SvoRuntime? svo;
+    private SvoInteropRuntime? svoInterop;
     private string svoReason = "disabled";
 
     public override void Entry(IModHelper helper)
     {
         config = helper.ReadConfig<PerformanceConfig>();
+        svoInterop = SvoInteropRuntime.Install(config.SaveOptimizerInterop);
+        // Qualify our overlapping CP targets before UltraSmooth's GameLaunched
+        // registration; a failed early admission is retried on launch.
+        if (svoInterop != null)
+            evaluation = CpEvaluation.Install(helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
         // Install before CP first UpdateTicked, independently of version-pinned CP hooks.
         sco = ScoRuntime.Install(helper, config.SmartContentOptimizer, config.SmartContentOptimizerReplay, out scoReason);
         if (sco != null)
@@ -112,12 +118,13 @@ public sealed class ModEntry : Mod
             sco?.ReleaseStandaloneSource();
             cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, config.ContentPatcherAdaptiveReplay, out cpReason);
             sco?.SetSourceAdapter(cp != null);
-            evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
+            evaluation ??= CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
             sco?.InstallDependencies(Helper);
             includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, config.SmartContentOptimizer && config.SmartContentOptimizerReplay, out includeReason);
-            svo = SvoRuntime.Install(Helper, out svoReason);
+            svoInterop ??= SvoInteropRuntime.Install(config.SaveOptimizerInterop);
+            svo = SvoRuntime.Install(Helper, svoInterop, config.SaveOptimizerInterop, out svoReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -129,6 +136,7 @@ public sealed class ModEntry : Mod
             visual?.Stop(); visual = null;
             includes?.Stop(); includes = null;
             svo?.Stop(); svo = null;
+            svoInterop?.Stop(); svoInterop = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);

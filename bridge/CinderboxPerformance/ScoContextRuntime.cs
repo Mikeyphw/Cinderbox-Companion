@@ -86,7 +86,7 @@ internal sealed class ScoContextRuntime
         try
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            bool conflict = new CpHookOwnership.Snapshot().AnyForeign(r.guards, Owner);
+            bool conflict = r.guards.Any(m => CpHookOwnership.HasForeign(m, Owner));
             Interlocked.Add(ref r.guardTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
             if (conflict) { Interlocked.Increment(ref r.refusals); return true; }
             object? result = r.select(__instance, names, Convert.ToInt32(__1));

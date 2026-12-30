@@ -30,6 +30,9 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
     private readonly Dictionary<string, Phase> phases = new(StringComparer.Ordinal);
     private readonly Counter overflow = new();
     private readonly object gate = new();
+    // These high-frequency unattributed lanes admit through the normal budget
+    // once, then use the same counters without dictionary hashing on each call.
+    private (Phase Phase, Counter Row)? tokenLane, conditionLane, contextLane;
     private const int SlowIncludeLimit = 64;
     private sealed record IncludeSample(CpProfileKey Key, long Ticks, long SelfTicks, int Depth, bool Overflow, bool Error);
     private readonly PriorityQueue<IncludeSample, long> slowIncludes = new();
@@ -57,6 +60,18 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
         lock (gate)
         {
             elapsed = Math.Max(0, elapsed);
+            bool plain = key.Pack == "" && key.Patch == "" && key.Asset == "";
+            var lane = plain ? key.Phase switch
+            {
+                "token-text" => tokenLane, "condition" => conditionLane,
+                "context-update" => contextLane, _ => null
+            } : null;
+            if (lane is { } fast)
+            {
+                fast.Phase.Total.Add(elapsed, error);
+                fast.Row.Add(elapsed, error);
+                return;
+            }
             string name = Budgets.ContainsKey(key.Phase) ? key.Phase : "other";
             if (!phases.TryGetValue(name, out var phase)) phases.Add(name, phase = new());
             phase.Total.Add(elapsed, error);
@@ -73,6 +88,12 @@ internal sealed class CpProfileMetrics(int limit = 2048, bool partitioned = fals
                 phase.Distinct++;
             }
             row.Add(elapsed, error);
+            if (plain)
+            {
+                if (key.Phase == "token-text") tokenLane = (phase, row);
+                else if (key.Phase == "condition") conditionLane = (phase, row);
+                else if (key.Phase == "context-update") contextLane = (phase, row);
+            }
             Include(key, elapsed, selfTicks ?? elapsed, depth, false, error);
         }
     }

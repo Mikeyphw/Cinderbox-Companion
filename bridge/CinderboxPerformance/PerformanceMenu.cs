@@ -90,6 +90,11 @@ internal static class PerformanceMenu
             "Requires SCO and qualified serializer settings. Selects one native-qualified replay representation alongside CP Replay.",
             c => c.SmartContentOptimizerReplay, (c, v) => c.SmartContentOptimizerReplay = v);
 
+        Section("Save optimizer (restart required)");
+        Toggle(nameof(PerformanceConfig.SaveOptimizerInterop), "Coordinate save optimizer warmups",
+            "For exact qualified UltraSmooth and PureBinarySave assemblies only, avoid duplicate optional warmups. Does not edit other mod settings or change saves.",
+            c => c.SaveOptimizerInterop, (c, v) => c.SaveOptimizerInterop = v);
+
         Section("CP09 detailed profiling (restart required)");
         Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",
             "Measure supported CP patch phases and registered save/day handlers. Reports are written after day start or on return to title.",

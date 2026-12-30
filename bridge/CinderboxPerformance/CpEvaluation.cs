@@ -116,6 +116,10 @@ internal sealed class CpEvaluation
         catch (Exception ex) { target.State = "refused: " + ex.GetType().Name; return original; }
     }
 
+    internal static bool Owns(MethodBase method, string id) =>
+        active is { } adapter && adapter.targets.TryGetValue(method, out var target) &&
+        target.Id == id && target.State == "installed" && !HasForeignOwner(method);
+
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
     internal bool GroupActive(params string[] ids) =>
         ids.All(id => targets.Any(t => t.Value.Id == id && t.Value.State == "installed" && !HasForeignOwner(t.Key)));

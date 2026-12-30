@@ -46,10 +46,13 @@ internal static class MenuTests
             current = next;
         }, () => "live status");
         Check(!api.TitleOnly && api.Reset != null && api.Save != null, "in-game config registered");
-        Check(api.Bools.Count == 13 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
+        Check(api.Bools.Count == 14 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
         Check(api.Mode.Values.SequenceEqual(new[] { "Off", "Profile", "Replay" }) && api.Mode.Get() == "Profile", "restricted dropdown");
         Check(api.Bools[nameof(PerformanceConfig.ContentPatcherHotCache)].Get(), "existing default hot tier");
         var initial = current.Copy();
+        api.Bools[nameof(PerformanceConfig.SaveOptimizerInterop)].Set(false);
+        Check(current.SaveOptimizerInterop, "interop option remains staged");
+        api.Reset!();
         api.Mode.Set("Replay");
         foreach (var option in api.Bools.Values) option.Set(true);
         Check(writes == 0 && current.ContentPatcherMode == "Profile" && current.SameRestartOptions(initial), "no live mutation before save");
