@@ -53,9 +53,19 @@ internal static class EvaluationTests
         Check(appended.SequenceEqual(parent.Concat(child)) && !ReferenceEquals(appended, parent), "fresh index path");
         appended[0] = 99;
         Check(parent[0] == 7 && CpEvaluationOps.AppendPatchIndex(parent, new[] { 1, 2 }).SequenceEqual(new[] { 7, 4, 1, 2 }), "index isolation and fallback");
+        // The exact target syntax now used by CP: collection expression as
+        // IEnumerable<int>, not an explicit array.
+        IEnumerable<int> singleton = [25];
+        Check(CpEvaluationOps.AppendPatchIndex(parent, singleton).SequenceEqual(parent.Concat(singleton)), "Roslyn singleton path parity");
+        using (var report = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(CpEvaluationOps.Report())))
+            Check(report.RootElement.GetProperty("patchIndexCopies").GetInt64() >= 2, "actual singleton fast-path activation");
         var indexMethod = typeof(EvaluationTests).GetMethod(nameof(IndexFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
         var indexIl = FixtureInstructions.Read(indexMethod);
         Check(CpEvaluationTransforms.PatchIndex(indexIl) && !CpEvaluationTransforms.PatchIndex(indexIl), "qualified index allocation IL");
+        var splitMethod = typeof(EvaluationTests).GetMethod(nameof(PathSplitFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var splitIl = FixtureInstructions.Read(splitMethod);
+        Check(CpEvaluationTransforms.PatchPathSplits(splitIl, typeof(SplitLexerFixture).GetMethod(nameof(SplitLexerFixture.SplitLexically))!,
+            typeof(EvaluationTests).GetMethod(nameof(NormalizeFixture), BindingFlags.Static | BindingFlags.NonPublic)!), "two native path split IL sequences");
         // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
         // This qualifies IL matching without relying on desktop detours or game DLLs.
         var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
@@ -114,7 +124,21 @@ internal static class EvaluationTests
         Console.WriteLine("CP03–CP04 expression and patch evaluation contracts passed.");
     }
 
-    private static int[] IndexFixture(int[] path, int index) => path.Concat(new[] { index }).ToArray();
+    private static int[] IndexFixture(int[] path, int index) => path.Concat([index]).ToArray();
+
+    private sealed class SplitLexerFixture
+    {
+        public IEnumerable<string> SplitLexically(string? value, string delimiter = ",", bool ignore = true, bool trim = true) =>
+            (value ?? "").Split(delimiter, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    }
+    private static (string[], string[]) PathSplitFixture(SplitLexerFixture lexer, string target, string fromFile)
+    {
+        string[] targets = lexer.SplitLexically(target).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string[] files = lexer.SplitLexically(fromFile).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return (targets, files);
+    }
+    private static string[] NormalizeFixture(object lexer, string raw, string delimiter, bool ignore, bool trim) =>
+        ((SplitLexerFixture)lexer).SplitLexically(raw, delimiter, ignore, trim).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     private delegate bool JoinDelegate(IEnumerable<string> source, out string text);
 

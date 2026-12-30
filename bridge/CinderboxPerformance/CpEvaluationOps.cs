@@ -7,7 +7,7 @@ namespace CinderboxPerformance;
 // condition state, short circuit and equality behavior with the original CP code.
 internal static class CpEvaluationOps
 {
-    private static long conditions, joins, pendingIndexed, fusedQueries, patchIndexCopies;
+    private static long conditions, joins, pendingIndexed, fusedQueries, patchIndexCopies, patchIndexFallbacks;
     private static class ConditionGetter<T, TSet> where TSet : IReadOnlySet<string>
     {
         internal static readonly Func<T, TSet> Get = typeof(T).GetProperty("CurrentValues",
@@ -72,11 +72,18 @@ internal static class CpEvaluationOps
     // and array ownership while avoiding the Concat iterator and its bookkeeping.
     internal static int[] AppendPatchIndex(IEnumerable<int> source, IEnumerable<int> suffix)
     {
-        if (source is not int[] parent || suffix is not int[] { Length: 1 } child)
-            return source.Concat(suffix).ToArray();
+        if (source is not int[] parent)
+        { Interlocked.Increment(ref patchIndexFallbacks); return source.Concat(suffix).ToArray(); }
+        // CP's [index] is compiled as a singleton read-only collection on
+        // current Roslyn. Accept its exact single-element contract as well.
+        int index;
+        if (suffix is int[] { Length: 1 } arr) index = arr[0];
+        else if (suffix is IReadOnlyList<int> { Count: 1 } list) index = list[0];
+        else if (suffix is IList<int> { Count: 1 } mutable) index = mutable[0];
+        else { Interlocked.Increment(ref patchIndexFallbacks); return source.Concat(suffix).ToArray(); }
         var result = new int[checked(parent.Length + 1)];
         Array.Copy(parent, result, parent.Length);
-        result[parent.Length] = child[0];
+        result[parent.Length] = index;
         Interlocked.Increment(ref patchIndexCopies);
         return result;
     }
@@ -84,6 +91,6 @@ internal static class CpEvaluationOps
     internal static object Report() => new
     {
         conditionScans = Interlocked.Read(ref conditions), tokenJoins = Interlocked.Read(ref joins),
-        indexedPendingLookups = Interlocked.Read(ref pendingIndexed), fusedLoaderQueries = Interlocked.Read(ref fusedQueries), patchIndexCopies = Interlocked.Read(ref patchIndexCopies)
+        indexedPendingLookups = Interlocked.Read(ref pendingIndexed), fusedLoaderQueries = Interlocked.Read(ref fusedQueries), patchIndexCopies = Interlocked.Read(ref patchIndexCopies), patchIndexFallbacks = Interlocked.Read(ref patchIndexFallbacks)
     };
 }

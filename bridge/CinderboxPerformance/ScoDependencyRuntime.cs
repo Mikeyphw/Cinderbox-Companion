@@ -17,6 +17,7 @@ internal sealed class ScoDependencyRuntime
     private readonly MethodInfo[] guards, mutations;
     private static ScoDependencyRuntime? active;
     private bool enabled;
+    private long nativeTicks, nativeCalls, guardTicks;
     private ScoDependencyRuntime(Type immutableType, MethodInfo target, MethodInfo[] guards, MethodInfo[] mutations)
     { this.immutableType = immutableType; this.target = target; this.guards = guards; this.mutations = mutations; }
 
@@ -45,8 +46,12 @@ internal sealed class ScoDependencyRuntime
                 mutations.Any(m => m.IsStatic || m.IsGenericMethod)) return null;
             var guards = mutations.Append(target).Append(alias).Append(dependencies).ToArray();
             if (guards.Any(Foreign)) { reason = "foreign dependency owner"; return null; }
-            r = new(immutable, target, guards, mutations); active = r;
-            foreach (var m in mutations)
+            // Only AddDynamicToken and AddAliasTokenName write the two tables
+            // consulted by ResolveTokensUsed. Local token add/remove remain
+            // ownership guards but do not needlessly invalidate dependency unions.
+            var writers = mutations.Where(m => m.Name is "AddDynamicToken" or "AddAliasTokenName").ToArray();
+            r = new(immutable, target, guards, writers); active = r;
+            foreach (var m in writers)
                 r.harmony.Patch(m, prefix: Hook(nameof(MutationPrefix)), finalizer: Hook(nameof(MutationFinalizer)));
             r.harmony.Patch(target, prefix: Hook(nameof(Prefix)), postfix: Hook(nameof(Postfix)));
             r.enabled = true; reason = "installed; immutable scoped dependency unions"; return r;
@@ -69,26 +74,40 @@ internal sealed class ScoDependencyRuntime
             try { active?.cache.EndMutation(__state); } catch { if (active != null) active.enabled = false; }
         return __exception;
     }
-    private static bool Prefix(object __0, object __1, ref object __result, out ScoDependencyCache.Request? __state)
+    private sealed record Measurement(ScoDependencyCache.Request Request, long Start);
+    private static bool Prefix(object __0, object __1, ref object __result, out Measurement? __state)
     {
         __state = null;
         var r = active;
         if (r?.enabled != true || __0 is not IReadOnlySet<string> names || __0.GetType() != r.immutableType) return true;
         try
         {
-            if (r.guards.Any(Foreign)) { r.enabled = false; return true; }
-            if (!r.cache.TryGet(__1, names, out var value, out __state)) return true;
+            long guardStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool foreign = r.guards.Any(Foreign);
+            Interlocked.Add(ref r.guardTicks, System.Diagnostics.Stopwatch.GetTimestamp() - guardStart);
+            if (foreign) { r.enabled = false; return true; }
+            if (!r.cache.TryGet(__1, names, out var value, out var request))
+            {
+                if (request != null) __state = new(request, System.Diagnostics.Stopwatch.GetTimestamp());
+                return true;
+            }
             __result = value!; return false;
         }
         catch { __state = null; r.enabled = false; return true; }
     }
-    private static void Postfix(object __result, ScoDependencyCache.Request? __state)
+    private static void Postfix(object __result, Measurement? __state)
     {
         var r = active;
         if (r?.enabled != true || __state == null || __result?.GetType() != r.immutableType || __result is not IReadOnlySet<string> names) return;
-        try { r.cache.Put(__state, names); } catch { r.enabled = false; }
+        try
+        {
+            Interlocked.Increment(ref r.nativeCalls);
+            Interlocked.Add(ref r.nativeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - __state.Start);
+            r.cache.Put(__state.Request, names);
+        }
+        catch { r.enabled = false; }
     }
-    internal object Report() => new { enabled, counters = cache.Report() };
+    internal object Report() => new { enabled, counters = cache.Report(), nativeCalls, nativeMs = nativeTicks * 1000d / System.Diagnostics.Stopwatch.Frequency, guardMs = guardTicks * 1000d / System.Diagnostics.Stopwatch.Frequency };
     internal void Stop()
     {
         enabled = false;

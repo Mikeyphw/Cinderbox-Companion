@@ -49,6 +49,11 @@ internal static class Cp10Tests
         Check(validation.SequenceEqual(props.Select(p => p.Name)), "validation rereads live values in reflection order");
         content.Extra = [];
         Check(validation.SequenceEqual(new[] { "Format" }), "does not retain prior validation");
+        Func<object, object?>[] getters = props.Select(p => (Func<object, object?>)(o => p.GetValue(o))).ToArray();
+        var compiled = ops.InvalidFieldsCompiled(content, props, getters);
+        Check(compiled.SequenceEqual(validation), "compiled validation parity");
+        content.Extra = ["new"];
+        Check(compiled.SequenceEqual(validation), "compiled validation reads live fields");
         using var snapshot = JsonDocument.Parse(JsonSerializer.Serialize(ops.Report()));
         Check(snapshot.RootElement.GetProperty("entries").GetInt32() <= 2 &&
             snapshot.RootElement.GetProperty("evictions").GetInt64() > 0, "bounded cache status");

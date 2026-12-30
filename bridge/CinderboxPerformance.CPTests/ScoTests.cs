@@ -7,6 +7,9 @@ internal static class ScoTests
         string? FromAsset { get; }
         int[] IndexPath { get; }
     }
+    private class LexFixture(string name) { internal readonly string Name = name; }
+    private sealed class TokenFixture(string name, params LexFixture[] children) : LexFixture(name)
+    { internal LexFixture[] Children = children; }
     private sealed record FakePatch(IFakePatch? ParentPatch, string? FromAsset, int[] IndexPath) : IFakePatch;
     static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
     internal static void Run(string directory)
@@ -257,6 +260,62 @@ internal static class ScoTests
         dependency.EndMutation(nested); dependency.EndMutation(mutation);
         dependency.Put(request!, resolvedNames);
         Check(!dependency.TryGet(contextA, rawNames, out _, out _), "stale request cannot republish after mutation");
+        // Native Include path templates preserve case-insensitive first
+        // occurrence, native token syntax and distinct array identity.
+        var paths = new ScoPathCache();
+        object lexer = new();
+        int nativeSplits = 0;
+        IEnumerable<string> NativeSplit(object _, string? raw, string delimiter, bool ignore, bool trim)
+        {
+            nativeSplits++;
+            if (raw == "{{Random:a,b}},C") return ["{{Random: a, b}}", "C", "c"];
+            if (raw == "{{bad,a") throw new InvalidOperationException("native malformed");
+            return (raw ?? "").Split(delimiter).Select(x => trim ? x.Trim() : x).Where(x => !ignore || x.Length != 0);
+        }
+        foreach (string? raw in new string?[] { null, "", "  ", "A", "a, A, b, , B,c", "  {{malformed", "ü,Ü,é" })
+        {
+            var expected = NativeSplit(lexer, raw, ",", true, true).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            int before = nativeSplits;
+            Check(paths.Get(lexer, raw, ",", true, true, NativeSplit, true).SequenceEqual(expected) && nativeSplits == before,
+                "literal path parity without native lexer");
+        }
+        string[] initialPaths = paths.Get(lexer, "{{Random:a,b}},C", ",", true, true, NativeSplit, true);
+        int beforeReplay = nativeSplits;
+        initialPaths[0] = "changed";
+        Check(paths.Get(lexer, "{{Random:a,b}},C", ",", true, true, NativeSplit, true).SequenceEqual(new[] { "{{Random: a, b}}", "C" }) &&
+            nativeSplits == beforeReplay, "complex template cached; arrays isolated");
+        Check(paths.Get(lexer, "x|y", "|", true, true, NativeSplit, true).SequenceEqual(new[] { "x", "y" }),
+            "unsupported split flags native");
+        for (int i = 0; i < 2; i++)
+        {
+            try { paths.Get(lexer, "{{bad,a", ",", true, true, NativeSplit, true); throw new Exception("expected native parse error"); }
+            catch (InvalidOperationException ex) { Check(ex.Message == "native malformed", "native error remains authoritative"); }
+        }
+        var childOne = new TokenFixture("one");
+        var parentToken = new TokenFixture("parent", childOne, new TokenFixture("two"));
+        LexFixture[] roots = [new TokenFixture("first"), new LexFixture("literal"), parentToken];
+        var recursiveTokens = (IEnumerable<TokenFixture>)ScoNativeOps.Placeholders<LexFixture, TokenFixture>(roots, true, o => ((TokenFixture)o).Children);
+        Check(recursiveTokens.Select(x => x.Name).SequenceEqual(new[] { "parent", "two", "one", "first" }), "CP reverse DFS order");
+        var flat = (IEnumerable<TokenFixture>)ScoNativeOps.Placeholders<LexFixture, TokenFixture>(roots, false, o => ((TokenFixture)o).Children);
+        Check(flat.Select(x => x.Name).SequenceEqual(new[] { "first", "parent" }), "nonrecursive order");
+        using (var cursor = recursiveTokens.GetEnumerator())
+        {
+            Check(cursor.MoveNext() && cursor.Current == parentToken, "yield parent first");
+            parentToken.Children = [new TokenFixture("new child")];
+            Check(cursor.MoveNext() && cursor.Current.Name == "new child", "read children at native resume boundary");
+        }
+        Check(!((IEnumerable<TokenFixture>)ScoNativeOps.Placeholders<LexFixture, TokenFixture>(new LexFixture[] { new("literal") }, true, _ => null)).Any(), "constant literal no placeholders");
+        Check(ScoNativeOps.RawTokenName("Season", false) == "{{Season}}" && ScoNativeOps.RawTokenName("Season", true) == "Season", "raw no-arg rendering");
+        var literalSets = new ScoConstantSetCache();
+        IReadOnlySet<string> literalSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "first", "SECOND" };
+        Check(!literalSets.TryGet("first, SECOND", out _), "cold constant native");
+        literalSets.Put("first, SECOND", literalSet);
+        Check(literalSets.TryGet("first, SECOND", out var constant) && ReferenceEquals(constant, literalSet)
+            && !literalSets.TryGet("SECOND, first", out _) && !literalSets.TryGet("first, second", out _), "exact literal identity and order");
+        var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Pathoschild.ContentPatcher", "Test.Mod" };
+        foreach (string[] query in new[] { new[] { "missing" }, new[] { "TEST.MOD" }, new[] { "not", "test.mod", "test.mod" }, Array.Empty<string>() })
+            Check(ScoNativeOps.ContainsInstalled(installed, "nonempty", query) == installed.Overlaps(query), "native HasMod OR membership");
+        Check(!ScoNativeOps.ContainsInstalled(installed, "  ", ["Test.Mod"]), "native empty contains rule");
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }

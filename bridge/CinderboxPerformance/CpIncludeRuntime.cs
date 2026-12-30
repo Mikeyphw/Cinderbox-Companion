@@ -2,6 +2,8 @@ using HarmonyLib;
 using StardewModdingAPI;
 using System.Reflection;
 using System.Diagnostics;
+using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 
 namespace CinderboxPerformance;
 
@@ -16,6 +18,20 @@ internal sealed class CpIncludeRuntime
     [ThreadStatic] private static bool includeScope;
     private readonly Harmony harmony = new(Owner);
     private readonly CpIncludeOps ops = new();
+    private readonly ScoPathCache paths = new();
+    private Func<object, string?, string, bool, bool, IEnumerable<string>>? nativeSplit;
+    private static Func<object, string?, string, bool, bool, IEnumerable<string>>? pathFallback;
+    private MethodInfo? splitIterator, rawTokenText, placeholders;
+    private Func<object?, bool, Func<object, Array?>, object>? enumeratePlaceholders;
+    private Func<object, Array?>? tokenChildren;
+    private Func<object, object?>[]? validationGetters;
+    private MethodBase[] expressionGuards = [];
+    private string pathReason = "disabled", expressionReason = "disabled";
+    private long expressionRefusals;
+    [ThreadStatic] private static bool expressionScope, fusedPathRead;
+    [ThreadStatic] private static bool constantsScope, hasModScope, pathScope;
+    internal static bool StaticConstantsScope => constantsScope;
+    internal static bool StaticHasModScope => hasModScope;
     private readonly Type include, model;
     private readonly PropertyInfo[] properties;
     private readonly MethodBase[] lexicalGuards, validationGuards;
@@ -87,6 +103,9 @@ internal sealed class CpIncludeRuntime
             {
                 try { adapter.harmony.Patch(load, transpiler: Hook(nameof(ConstructionTranspiler))); }
                 catch (Exception ex) { adapter.constructionReason = "refused: " + ex.GetType().Name; }
+                adapter.InstallPathSplits(loader);
+                adapter.InstallExpressionTraversal(Need);
+                adapter.InstallValidationGetters();
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -114,6 +133,138 @@ internal sealed class CpIncludeRuntime
             return candidate;
         }
         catch { r.constructionReason = "refused"; return original; }
+    }
+
+    private void InstallPathSplits(Type loader)
+    {
+        try
+        {
+            var native = loader.GetMethod("SplitPatches", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException("missing SplitPatches");
+            var iterator = native.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType
+                ?? throw new InvalidOperationException("missing split iterator");
+            splitIterator = iterator.GetMethod("MoveNext", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)
+                ?? throw new InvalidOperationException("missing MoveNext");
+            if (splitIterator.ReturnType != typeof(bool) || Foreign(native) || Foreign(splitIterator))
+            { pathReason = "foreign or unsupported split iterator"; return; }
+            if (!RuntimeFeature.IsDynamicCodeCompiled) { pathReason = "compiled delegate unavailable"; return; }
+            var self = Expression.Parameter(typeof(object));
+            var raw = Expression.Parameter(typeof(string));
+            var delim = Expression.Parameter(typeof(string));
+            var ignore = Expression.Parameter(typeof(bool));
+            var trim = Expression.Parameter(typeof(bool));
+            nativeSplit = Expression.Lambda<Func<object, string?, string, bool, bool, IEnumerable<string>>>(
+                Expression.Call(Expression.Convert(self, split.DeclaringType!), split, raw, delim, ignore, trim),
+                self, raw, delim, ignore, trim).Compile();
+            pathFallback = nativeSplit;
+            harmony.Patch(splitIterator, transpiler: Hook(nameof(PathTranspiler)));
+        }
+        catch (Exception ex) { pathReason = "refused: " + ex.GetType().Name; if (splitIterator != null) Unpatch(splitIterator); }
+    }
+
+    private static IEnumerable<CodeInstruction> PathTranspiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r == null) return original;
+        try
+        {
+            var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+            var helper = typeof(CpIncludeRuntime).GetMethod(nameof(NormalizePaths), BindingFlags.NonPublic | BindingFlags.Static)!;
+            if (r.splitIterator == null || Foreign(r.splitIterator) ||
+                !CpEvaluationTransforms.PatchPathSplits(candidate, r.split, helper))
+            { r.pathReason = "IL or ownership mismatch"; return original; }
+            r.pathReason = "installed: fused ordered split templates";
+            return candidate;
+        }
+        catch { r.pathReason = "refused"; return original; }
+    }
+
+    private static string[] NormalizePaths(object lexer, string? raw, string delimiter, bool ignoreEmpty, bool trim)
+    {
+        // This replacement only exists in the qualified iterator. Keep the
+        // compiled native delegate alive for installed detours until unpatch.
+        var r = active;
+        if (r?.nativeSplit == null)
+            return pathFallback!(lexer, raw, delimiter, ignoreEmpty, trim).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        bool previous = fusedPathRead;
+        fusedPathRead = true;
+        try { return r.paths.Get(lexer, raw, delimiter, ignoreEmpty, trim, r.nativeSplit, pathScope); }
+        finally { fusedPathRead = previous; }
+    }
+
+    private void InstallExpressionTraversal(Func<string, Type> need)
+    {
+        try
+        {
+            var tokenString = need("Conditions.TokenString");
+            var lex = need("Lexing.LexTokens.ILexToken");
+            var token = need("Lexing.LexTokens.LexTokenToken");
+            var input = need("Lexing.LexTokens.LexTokenInput");
+            var args = token.GetProperty("InputArgs")!;
+            var parts = input.GetProperty("Parts")!;
+            var hasArgs = token.GetMethod("HasInputArgs", Type.EmptyTypes)!;
+            placeholders = tokenString.GetMethod("GetTokenPlaceholders", BindingFlags.Instance | BindingFlags.NonPublic,
+                null, [typeof(IEnumerable<>).MakeGenericType(lex), typeof(bool)], null);
+            rawTokenText = token.GetMethod("GetRawText", BindingFlags.Static | BindingFlags.NonPublic, null,
+                [typeof(string), input, typeof(bool)], null);
+            if (placeholders == null || rawTokenText == null || placeholders.ReturnType != typeof(IEnumerable<>).MakeGenericType(token) ||
+                rawTokenText.ReturnType != typeof(string) || args.PropertyType != input || parts.PropertyType != lex.MakeArrayType() ||
+                hasArgs.ReturnType != typeof(bool) || !RuntimeFeature.IsDynamicCodeCompiled)
+                throw new InvalidOperationException("unqualified expression traversal");
+            var iterator = placeholders.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType
+                ?? throw new InvalidOperationException("missing native placeholder iterator");
+            expressionGuards = new MethodBase[] { placeholders, rawTokenText, args.GetMethod!, parts.GetMethod!, hasArgs }
+                .Concat(iterator.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly)).ToArray();
+            if (expressionGuards.Any(Foreign)) { expressionReason = "foreign expression owner"; return; }
+            var self = Expression.Parameter(typeof(object));
+            var a = Expression.Variable(input);
+            tokenChildren = Expression.Lambda<Func<object, Array?>>(Expression.Block([a],
+                Expression.Assign(a, Expression.Property(Expression.Convert(self, token), args)),
+                Expression.Condition(Expression.Equal(a, Expression.Constant(null, input)),
+                    Expression.Constant(null, typeof(Array)), Expression.Convert(Expression.Property(a, parts), typeof(Array)))), self).Compile();
+            enumeratePlaceholders = typeof(ScoNativeOps).GetMethod(nameof(ScoNativeOps.Placeholders), BindingFlags.NonPublic | BindingFlags.Static)!
+                .MakeGenericMethod(lex, token).CreateDelegate<Func<object?, bool, Func<object, Array?>, object>>();
+            harmony.Patch(placeholders, prefix: Hook(nameof(PlaceholderPrefix)));
+            harmony.Patch(rawTokenText, prefix: Hook(nameof(RawTokenPrefix)));
+            expressionReason = "installed: fresh lexical traversal and constant token text";
+        }
+        catch (Exception ex)
+        {
+            if (placeholders != null) Unpatch(placeholders);
+            if (rawTokenText != null) Unpatch(rawTokenText);
+            expressionReason = "refused: " + ex.GetType().Name;
+        }
+    }
+
+    private static bool PlaceholderPrefix(object? __0, bool __1, ref object __result)
+    {
+        var r = active;
+        if (r == null || !expressionScope || r.enumeratePlaceholders == null || r.tokenChildren == null) return true;
+        __result = r.enumeratePlaceholders(__0, __1, r.tokenChildren);
+        return false;
+    }
+
+    private static bool RawTokenPrefix(string? __0, object? __1, bool __2, ref string __result)
+    {
+        if (!expressionScope || __1 != null) return true;
+        __result = ScoNativeOps.RawTokenName(__0, __2);
+        return false;
+    }
+
+    private void InstallValidationGetters()
+    {
+        if (!validationInstalled || !RuntimeFeature.IsDynamicCodeCompiled) return;
+        try
+        {
+            validationGetters = properties.Select(p =>
+            {
+                var obj = Expression.Parameter(typeof(object));
+                return Expression.Lambda<Func<object, object?>>(Expression.Convert(
+                    Expression.Property(Expression.Convert(obj, model), p), typeof(object)), obj).Compile();
+            }).ToArray();
+        }
+        catch { validationGetters = null; }
     }
 
     private static bool Foreign(MethodBase method) => CpHookOwnership.HasForeign(method, Owner);
@@ -204,28 +355,35 @@ internal sealed class CpIncludeRuntime
         }
     }
 
-    private static void LoadPrefix(object? __5, out bool? __state)
+    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path)? __state)
     {
-        __state = includeScope;
-        includeScope = false;
+        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope);
+        includeScope = expressionScope = constantsScope = hasModScope = pathScope = false;
         var r = active;
         if (r == null || !r.lexicalInstalled || __5?.GetType() != r.include) return;
         try
         {
             if (r.lexicalGuards.Any(Foreign)) { Interlocked.Increment(ref r.refusedScopes); return; }
             includeScope = true;
+            if (r.expressionReason.StartsWith("installed", StringComparison.Ordinal))
+            {
+                expressionScope = !r.expressionGuards.Any(Foreign);
+                if (!expressionScope) Interlocked.Increment(ref r.expressionRefusals);
+            }
+            pathScope = r.splitIterator != null && r.pathReason.StartsWith("installed", StringComparison.Ordinal) && !Foreign(r.splitIterator);
+            (constantsScope, hasModScope) = ScoStaticRuntime.QualifyScope();
             Interlocked.Increment(ref r.scopes);
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
-    private static Exception? LoadFinalizer(Exception? __exception, bool? __state)
-    { if (__state.HasValue) includeScope = __state.Value; return __exception; }
+    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path)? __state)
+    { if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; } return __exception; }
 
     private static bool SplitPrefix(string? __0, string __1, bool __2, bool __3, ref IEnumerable<string> __result, out string? __state)
     {
         __state = null;
         var r = active;
-        if (r == null || !r.lexicalInstalled || !includeScope || __0 == null || __1 != "," || !__2 || !__3) return true;
+        if (r == null || !r.lexicalInstalled || !includeScope || fusedPathRead || __0 == null || __1 != "," || !__2 || !__3) return true;
         try
         {
             if (CpIncludeOps.IsLiteral(__0)) { __result = r.ops.Literal(__0); return false; }
@@ -246,7 +404,7 @@ internal sealed class CpIncludeRuntime
     {
         var r = active;
         if (r == null || !r.validationInstalled || __0?.GetType() != r.model || r.validationGuards.Any(Foreign)) return true;
-        __result = r.ops.InvalidFields(__0, r.properties);
+        __result = r.validationGetters == null ? r.ops.InvalidFields(__0, r.properties) : r.ops.InvalidFieldsCompiled(__0, r.properties, r.validationGetters);
         return false;
     }
 
@@ -257,7 +415,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason,
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null,
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -267,6 +425,9 @@ internal sealed class CpIncludeRuntime
     internal void Stop()
     {
         lexicalInstalled = validationInstalled = structureInstalled = false;
+        if (splitIterator != null) Unpatch(splitIterator);
+        if (placeholders != null) Unpatch(placeholders);
+        if (rawTokenText != null) Unpatch(rawTokenText);
         if (active == this) active = null;
         ops.Stop();
         structure?.Stop();

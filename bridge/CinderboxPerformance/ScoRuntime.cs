@@ -42,6 +42,7 @@ internal sealed class ScoRuntime
     private readonly ScoPlanCache cache;
     private readonly ScoCompiledReplay? compiled;
     private ScoDependencyRuntime? dependencies;
+    private ScoStaticRuntime? staticRuntime;
     private string dependencyReason = "disabled";
     private readonly string identity;
     private readonly ConditionalWeakTable<IContentPack, VirtualPack> wrappers = new();
@@ -415,7 +416,10 @@ internal sealed class ScoRuntime
     internal void InstallDependencies(IModHelper helper)
     {
         if (enabled && compiled != null)
+        {
             dependencies = ScoDependencyRuntime.Install(helper, out dependencyReason);
+            staticRuntime = ScoStaticRuntime.Install(helper);
+        }
     }
 
     internal bool IsActive => enabled;
@@ -460,7 +464,7 @@ internal sealed class ScoRuntime
         externalTokenReferences = documents.Values.Sum(p => p.Tokens.External),
         randomTokenReferences = documents.Values.Sum(p => p.Tokens.Random),
         orderedDynamicEdges = documents.Values.Sum(p => p.Tokens.OrderedDefinitionEdges),
-        semanticTransformsApplied = 0, runtimeDependencies = dependencies?.Report(), dependencyReason, cache = cache.Report()
+        semanticTransformsApplied = 0, runtimeDependencies = dependencies?.Report(), dependencyReason, staticExpressions = staticRuntime?.Report(), cache = cache.Report()
         };
     }
 
@@ -492,6 +496,7 @@ internal sealed class ScoRuntime
     {
         enabled = false;
         dependencies?.Stop();
+        staticRuntime?.Stop();
         stopping = true;
         work.Close();
         wake.Set();

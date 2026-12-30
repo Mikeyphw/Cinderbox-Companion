@@ -1,52 +1,95 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Text;
 
 namespace CinderboxPerformance;
 
-// Memoize only CP's immutable union of dependency names, not token objects or
-// provider values. Context identity and mutation epoch are part of every hit.
+// Exact ordered structural keys, no per-lookup StringBuilder, concatenated
+// string or retained native input set. Scope identity/epoch still isolate all
+// dependency unions, including names containing separators and different case.
 internal sealed class ScoDependencyCache
 {
+    internal readonly record struct Key(int Count, string? A = null, string? B = null, string? C = null,
+        string? D = null, string? E = null, string? F = null, string? G = null, string? H = null)
+    {
+        internal long Bytes => 160 + 2L * ((A?.Length ?? 0) + (B?.Length ?? 0) + (C?.Length ?? 0) +
+            (D?.Length ?? 0) + (E?.Length ?? 0) + (F?.Length ?? 0) + (G?.Length ?? 0) + (H?.Length ?? 0));
+    }
     internal sealed class Scope
     {
-        internal readonly ScoRecent<IReadOnlySet<string>> Entries = new(128, 512 * 1024);
-        internal long Epoch;
+        internal sealed record Entry(IReadOnlySet<string> Value, long Bytes, LinkedListNode<Key> Node);
+        internal readonly Dictionary<Key, Entry> Entries = new();
+        internal readonly LinkedList<Key> Lru = new();
+        internal long Bytes, Epoch;
         internal int Mutations;
+        internal void Clear() { Entries.Clear(); Lru.Clear(); Bytes = 0; }
+        internal void Remove(Key key)
+        {
+            if (Entries.Remove(key, out var old)) { Lru.Remove(old.Node); Bytes -= old.Bytes; }
+        }
     }
-    internal sealed record Request(Scope Scope, string Key, long Epoch);
+    internal sealed record Request(Scope Scope, Key Key, long Epoch);
     private readonly ConditionalWeakTable<object, Scope> scopes = new();
-    private long hits, misses, stores, invalidations;
-    internal bool TryGet(object context, IReadOnlySet<string> names, out IReadOnlySet<string>? value, out Request? request)
+    private long hits, misses, stores, invalidations, lookupTicks, evictions, staleWrites;
+    private static bool TryKey(IReadOnlySet<string> names, out Key key)
     {
-        value = null; request = null;
-        if (names.Count > 8) return false;
-        // Preserve native name casing AND enumeration order. Length framing
-        // makes arbitrary names unambiguous, including delimiter characters.
-        var key = new StringBuilder();
+        key = new(names.Count);
+        if (key.Count > 8) return false;
+        int i = 0;
         foreach (string name in names)
         {
-            if (name == null || name.Length > 256) return false;
-            key.Append(name.Length).Append(':').Append(name);
+            if (name == null || name.Length > 256 || i >= key.Count) return false;
+            key = i++ switch
+            {
+                0 => key with { A = name }, 1 => key with { B = name }, 2 => key with { C = name },
+                3 => key with { D = name }, 4 => key with { E = name }, 5 => key with { F = name },
+                6 => key with { G = name }, _ => key with { H = name }
+            };
         }
-        var scope = scopes.GetValue(context, static _ => new Scope());
-        lock (scope)
-        {
-            if (scope.Mutations != 0) return false;
-            string k = key.ToString();
-            if (scope.Entries.TryGet(k, out value)) { Interlocked.Increment(ref hits); return true; }
-            Interlocked.Increment(ref misses);
-            request = new(scope, k, scope.Epoch);
-            return false;
-        }
+        return i == key.Count;
     }
+
+    internal bool TryGet(object context, IReadOnlySet<string> names, out IReadOnlySet<string>? value, out Request? request)
+    {
+        long start = Stopwatch.GetTimestamp();
+        value = null; request = null;
+        try
+        {
+            if (!TryKey(names, out var key)) return false;
+            var scope = scopes.GetValue(context, static _ => new Scope());
+            lock (scope)
+            {
+                if (scope.Mutations != 0) return false;
+                if (scope.Entries.TryGetValue(key, out var entry))
+                {
+                    scope.Lru.Remove(entry.Node); scope.Lru.AddLast(entry.Node);
+                    value = entry.Value; Interlocked.Increment(ref hits); return true;
+                }
+                Interlocked.Increment(ref misses);
+                request = new(scope, key, scope.Epoch);
+                return false;
+            }
+        }
+        finally { Interlocked.Add(ref lookupTicks, Stopwatch.GetTimestamp() - start); }
+    }
+
     internal void Put(Request request, IReadOnlySet<string> value)
     {
         if (value.Count > 64 || value.Any(n => n == null || n.Length > 256)) return;
-        lock (request.Scope)
+        long cost = request.Key.Bytes + 256 + value.Sum(n => 64L + 2L * n.Length);
+        const long budget = 512 * 1024;
+        if (cost > budget) return;
+        var scope = request.Scope;
+        lock (scope)
         {
-            if (request.Scope.Mutations != 0 || request.Scope.Epoch != request.Epoch) return;
-            request.Scope.Entries.Put(request.Key, value, 256 + 2L * request.Key.Length + value.Sum(n => 64L + 2L * n.Length));
-            Interlocked.Increment(ref stores);
+            if (scope.Mutations != 0 || scope.Epoch != request.Epoch)
+            { Interlocked.Increment(ref staleWrites); return; }
+            scope.Remove(request.Key);
+            while (scope.Entries.Count >= 128 || scope.Bytes > budget - cost)
+            {
+                scope.Remove(scope.Lru.First!.Value); Interlocked.Increment(ref evictions);
+            }
+            scope.Entries.Add(request.Key, new(value, cost, scope.Lru.AddLast(request.Key)));
+            scope.Bytes += cost; Interlocked.Increment(ref stores);
         }
     }
     internal Scope BeginMutation(object context)
@@ -55,15 +98,16 @@ internal sealed class ScoDependencyCache
         lock (scope)
         {
             scope.Mutations++; scope.Epoch++;
-            scope.Entries.Clear();
-            Interlocked.Increment(ref invalidations);
+            if (scope.Entries.Count != 0) { scope.Clear(); Interlocked.Increment(ref invalidations); }
             return scope;
         }
     }
     internal void EndMutation(Scope scope)
     {
-        lock (scope) { scope.Epoch++; scope.Entries.Clear(); scope.Mutations--; }
+        lock (scope) { scope.Epoch++; scope.Mutations--; }
     }
     internal object Report() => new { hits = Interlocked.Read(ref hits), misses = Interlocked.Read(ref misses),
-        stores = Interlocked.Read(ref stores), invalidations = Interlocked.Read(ref invalidations) };
+        stores = Interlocked.Read(ref stores), invalidations = Interlocked.Read(ref invalidations),
+        evictions = Interlocked.Read(ref evictions), staleWrites = Interlocked.Read(ref staleWrites),
+        lookupMs = lookupTicks * 1000d / Stopwatch.Frequency };
 }

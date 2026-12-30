@@ -32,6 +32,22 @@ internal static class CpEvaluationTransforms
         return true;
     }
 
+    internal static bool PatchPathSplits(List<CodeInstruction> list, MethodInfo split, MethodInfo replacement)
+    {
+        var comparer = typeof(StringComparer).GetProperty(nameof(StringComparer.OrdinalIgnoreCase))!.GetMethod;
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 3)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, split) &&
+            list[i + 1].opcode == OpCodes.Call && Equals(list[i + 1].operand, comparer) &&
+            IsGenericCall(list[i + 2], "Distinct", 2, typeof(string)) &&
+            IsGenericCall(list[i + 3], "ToArray", 1, typeof(string)) && Clean(list, i, 4)).ToArray();
+        // Target and FromFile must both match; leave the native iterator intact
+        // if the compiler emits an unfamiliar sequence.
+        if (matches.Length != 2) return false;
+        foreach (int at in matches)
+        { Call(list[at], replacement); Nop(list[at + 1]); Nop(list[at + 2]); Nop(list[at + 3]); }
+        return true;
+    }
+
     internal static bool Condition(List<CodeInstruction> list, Type condition)
     {
         var getter = condition.GetProperty("CurrentValues", BindingFlags.Public | BindingFlags.Instance)?.GetMethod;
