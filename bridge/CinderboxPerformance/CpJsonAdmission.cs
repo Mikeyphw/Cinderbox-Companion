@@ -43,6 +43,42 @@ internal static class CpJsonAdmission
         }
     }
 
+    // Match JsonConvert's exact ordinal serialized representation while avoiding allocation
+    // of the candidate string. Never substitute a hash or structural comparison for parity.
+    internal static bool ExactModelParity(object baseline, object replay, Type type, JsonSerializerSettings settings)
+    {
+        string expected = JsonConvert.SerializeObject(baseline, type, settings);
+        var serializer = JsonSerializer.CreateDefault(settings);
+        using var compare = new OrdinalWriter(expected);
+        using var writer = new JsonTextWriter(compare) { Formatting = serializer.Formatting };
+        serializer.Serialize(writer, replay, type);
+        writer.Flush();
+        return compare.Matches;
+    }
+
+    private sealed class OrdinalWriter(string expected) : TextWriter
+    {
+        private int offset;
+        private bool mismatch;
+        public override System.Text.Encoding Encoding => System.Text.Encoding.Unicode;
+        public override IFormatProvider FormatProvider => System.Globalization.CultureInfo.InvariantCulture;
+        internal bool Matches => !mismatch && offset == expected.Length;
+        public override void Write(char value)
+        {
+            if (mismatch) return;
+            if (offset >= expected.Length || expected[offset] != value) mismatch = true;
+            else offset++;
+        }
+        public override void Write(string? value) => Write(value.AsSpan());
+        public override void Write(char[] buffer, int index, int count) => Write(buffer.AsSpan(index, count));
+        public override void Write(ReadOnlySpan<char> value)
+        {
+            if (mismatch) return;
+            if (value.Length > expected.Length - offset || !expected.AsSpan(offset, value.Length).SequenceEqual(value)) mismatch = true;
+            else offset += value.Length;
+        }
+    }
+
     // Diagnostic only. Do not substitute structural equality for exact model parity.
     internal static string Difference(string authoritative, string? candidate)
     {

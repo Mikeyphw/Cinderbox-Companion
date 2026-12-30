@@ -245,8 +245,10 @@ internal sealed class CpRuntime
             }
             JToken? token = null;
             bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
+            long diskStart = runtime.adaptiveConfigured && runtime.hotConfigured && __state.Include && !fromHot ? Stopwatch.GetTimestamp() : 0;
             if (fromHot || runtime.cache.TryRead(__state.Key, out token))
             {
+                long diskTicks = diskStart == 0 ? 0 : Stopwatch.GetTimestamp() - diskStart;
                 // Promote only disk-verified trees; isolate before deserializing.
                 if (!fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!))
                     Interlocked.Increment(ref runtime.hotPromotions);
@@ -254,7 +256,7 @@ internal sealed class CpRuntime
                 // its tree to any converter. The legacy result remains authoritative.
                 CpReplayTape? candidate = null;
                 long qualificationStart = 0;
-                if (!fromHot && __state.Include && runtime.adaptive.ShouldQualify(__state.Key))
+                if (!fromHot && __state.Include && runtime.adaptive.ShouldQualify(__state.Key, diskTicks, Interlocked.Read(ref runtime.tapeAdmissionTicks)))
                 {
                     qualificationStart = Stopwatch.GetTimestamp();
                     try { candidate = CpReplayTape.Create(token!, runtime.adaptive.CandidateBudget); }
@@ -271,7 +273,11 @@ internal sealed class CpRuntime
                 try { result = Replay(token!, type, settings!); }
                 catch
                 {
-                    if (candidate != null) runtime.adaptive.Reject(__state.Key);
+                    if (candidate != null)
+                    {
+                        Interlocked.Add(ref runtime.tapeAdmissionTicks, qualificationBuildTicks);
+                        runtime.adaptive.Reject(__state.Key);
+                    }
                     throw;
                 }
                 if (candidate != null)
@@ -353,8 +359,7 @@ internal sealed class CpRuntime
             {
                 using var reader = candidate.OpenReader();
                 object? replay = Newtonsoft.Json.JsonSerializer.CreateDefault(settings).Deserialize(reader, type);
-                if (replay != null && string.Equals(JsonConvert.SerializeObject(baseline, type, settings),
-                    JsonConvert.SerializeObject(replay, type, settings), StringComparison.Ordinal))
+                if (replay != null && CpJsonAdmission.ExactModelParity(baseline, replay, type, settings))
                 {
                     if (adaptive.Promote(key, candidate))
                     {

@@ -149,7 +149,7 @@ internal sealed class CpIncludeRuntime
             }
             parseBits = method;
             harmony.Patch(method, prefix: Hook(nameof(StructurePrefix)), postfix: Hook(nameof(StructurePostfix)));
-            structureInstalled = true; structureReason = "installed; actual lexer probes passed";
+            structureInstalled = true; structureReason = "installed; compiled delegates; actual lexer probes passed";
         }
         catch (Exception ex)
         {

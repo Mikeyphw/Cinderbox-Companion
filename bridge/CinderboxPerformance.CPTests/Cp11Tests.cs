@@ -17,7 +17,7 @@ internal static class Cp11Tests
     }
     private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
     private static CpIncludeStructure New(int limit = 3, long bytes = 64 * 1024) =>
-        new(typeof(INode), typeof(Literal), typeof(Token), typeof(Input), limit, bytes);
+        new(typeof(INode), typeof(Literal), typeof(Token), typeof(Input), limit, bytes, 1, 2048);
     private static CpIncludeStructure? active;
     // The exact interface-return Harmony contract used by the pinned lexer hook.
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -51,6 +51,8 @@ internal static class Cp11Tests
         Check(cache.CheckOriginal(raw, false, false, original), "fresh structural parity");
         Check(!cache.TryReplay(raw, false, false, out _), "cold miss");
         cache.Capture(raw, false, false, original);
+        Check(!cache.TryReplay(raw, false, false, out _), "first successful observation does not cache");
+        cache.Capture(raw, false, false, original);
         parent.Name = "migration changed";
         child.Name = "mutated child";
         ((Literal)parent.InputArgs!.Parts[0]).Text = "mutation";
@@ -69,11 +71,23 @@ internal static class Cp11Tests
         Check(!cache.TryReplay(new string('a', 4097), false, false, out _), "oversized source falls back");
         cache.Capture("{{bad}}", false, false, new INode[] { new Literal("fake") });
         Check(!cache.TryReplay("{{bad}}", false, false, out _), "unqualified result container refused");
+        for (int i = 0; i < 100; i++)
+            cache.Capture("{{scan" + i + "}}", false, false, new LinkedList<INode>([new Literal("scan")]));
+        Check(cache.TryReplay(raw, false, false, out _), "one-shot scans preserve hot set");
         foreach (string key in new[] { "{{1}}", "{{2}}", "{{3}}" })
-            cache.Capture(key, false, false, new LinkedList<INode>([new Token(key, null, false)]));
+        {
+            var nodes = new LinkedList<INode>([new Token(key, null, false)]);
+            cache.Capture(key, false, false, nodes);
+            cache.Capture(key, false, false, nodes);
+        }
+        using (var metrics = JsonDocument.Parse(JsonSerializer.Serialize(cache.Report())))
+        {
+            Check(metrics.RootElement.GetProperty("stores").GetInt64() == 4 && metrics.RootElement.GetProperty("growths").GetInt64() > 0, "frequency and adaptive growth");
+            Check(metrics.RootElement.GetProperty("compiledDelegates").GetBoolean(), "compiled delegates active");
+        }
         Check(!cache.TryReplay(raw, false, false, out _), "LRU eviction");
         var limited = New(100, 500);
-        limited.Capture("{{oversized}}", false, false, new LinkedList<INode>([new Literal(new string('a', 1000))]));
+        for (int i = 0; i < 3; i++) limited.Capture("{{oversized}}", false, false, new LinkedList<INode>([new Literal(new string('a', 1000))]));
         Check(!limited.TryReplay("{{oversized}}", false, false, out _), "byte budget refuses admission");
         cache.Stop();
         Check(!cache.TryReplay("literal", false, false, out _) && !cache.TryReplay("{{3}}", false, false, out _), "stop disables both paths");
@@ -88,7 +102,8 @@ internal static class Cp11Tests
             Check(((Literal)ParseFixture("plain", false, false).Single()).Text == "plain", "Harmony interface result replacement");
             var first = (Token)ParseFixture(raw, false, false).Single();
             first.Name = "changed";
-            Check(((Token)ParseFixture(raw, false, false).Single()).Name == "Nested", "Harmony cold and hit path");
+            Check(((Token)ParseFixture(raw, false, false).Single()).Name == "Nested", "Harmony repeat admits");
+            Check(((Token)ParseFixture(raw, false, false).Single()).Name == "Nested", "Harmony hit path");
             try { _ = ParseFixture("broken{{", false, false); throw new Exception("expected exception"); }
             catch (InvalidOperationException ex) { Check(ex.Message == "original parser error", "original error preserved"); }
             Check(!active.TryReplay("broken{{", false, false, out _), "failed parse not admitted");

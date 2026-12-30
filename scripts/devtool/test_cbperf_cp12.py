@@ -8,14 +8,14 @@ class Cp12(unittest.TestCase):
     def test_isolated_replay_and_verified_admission(self):
         runtime = (MOD / 'CpRuntime.cs').read_text()
         for marker in ('__state.Include && runtime.adaptive.TryGet',
-                       'runtime.adaptive.ShouldQualify(__state.Key)',
+                       'runtime.adaptive.ShouldQualify(__state.Key,',
                        'runtime.adaptive.Reject(__state.Key)',
                        'adaptiveConfigured = adaptiveEnabled && cp.ManifestModule.ModuleVersionId == SupportedMvid',
-                       'JsonConvert.SerializeObject(baseline, type, settings)',
+                       'CpJsonAdmission.ExactModelParity(baseline, replay, type, settings)',
                        'adaptive.Promote(key, candidate)', 'CP-token-v3'):
             self.assertIn(marker, runtime)
         self.assertLess(runtime.index('runtime.cache.TryRead(__state.Key'), runtime.index('runtime.adaptive.ShouldQualify'))
-        self.assertLess(runtime.index('JsonConvert.SerializeObject(baseline, type, settings)'), runtime.index('adaptive.Promote(key, candidate)'))
+        self.assertLess(runtime.index('CpJsonAdmission.ExactModelParity(baseline, replay, type, settings)'), runtime.index('adaptive.Promote(key, candidate)'))
         tape = (MOD / 'CpReplayTape.cs').read_text()
         self.assertIn('private readonly Event[] events', tape)
         self.assertIn('new Reader(events)', tape)

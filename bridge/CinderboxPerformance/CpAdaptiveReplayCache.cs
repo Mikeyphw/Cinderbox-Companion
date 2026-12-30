@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace CinderboxPerformance;
 
 // Repeat-only admission protects the hot set from a sequential Include scan.
@@ -6,7 +8,7 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
     long initialBytes = 8L * 1024 * 1024, long maxBytes = 24L * 1024 * 1024, int historyLimit = 4096)
 {
     private sealed record Entry(string Key, CpReplayTape Tape);
-    private sealed record History(string Key, bool Rejected);
+    private sealed record History(string Key, bool Rejected, int Observations, long DiskTicks, bool Attempted);
     private readonly object gate = new();
     private readonly Dictionary<string, LinkedListNode<Entry>> entries = new(StringComparer.Ordinal);
     private readonly LinkedList<Entry> lru = new();
@@ -16,6 +18,10 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
     private long byteLimit = Math.Clamp(initialBytes, 1, maxBytes);
     private bool enabled;
     private long bytes, hits, misses, firstSeen, repeatSeen, rejected, suppressed, promotions, evictions, growths;
+    private long diskTicks, deferredCheap, deferredBudget, attempts, alreadyAttempted;
+    private static readonly long AdmissionBudgetTicks = Stopwatch.Frequency * 300 / 1000;
+    private static readonly long ExpensiveReadTicks = Math.Max(1, Stopwatch.Frequency / 1000);
+    private static readonly long CheapReadTicks = Math.Max(1, Stopwatch.Frequency / 10000);
 
     internal void SetEnabled(bool value)
     {
@@ -45,20 +51,36 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
     }
 
     // Call only after the existing disk checksum/shape validation succeeds.
-    internal bool ShouldQualify(string key)
+    internal bool ShouldQualify(string key, long verifiedDiskTicks, long spentAdmissionTicks)
     {
         lock (gate)
         {
             if (!enabled || entries.ContainsKey(key)) return false;
-            if (history.TryGetValue(key, out var node))
+            verifiedDiskTicks = Math.Max(0, verifiedDiskTicks);
+            diskTicks += verifiedDiskTicks;
+            if (!history.TryGetValue(key, out var node))
             {
-                recent.Remove(node); recent.AddFirst(node);
-                if (node.Value.Rejected) { suppressed++; return false; }
-                repeatSeen++; return true;
+                firstSeen++;
+                Remember(new History(key, false, 1, verifiedDiskTicks, false));
+                return false;
             }
-            firstSeen++;
-            Remember(key, false);
-            return false;
+            recent.Remove(node); recent.AddFirst(node);
+            if (node.Value.Rejected) { suppressed++; return false; }
+            if (node.Value.Attempted) { alreadyAttempted++; return false; }
+            repeatSeen++;
+            var seen = node.Value with { Observations = node.Value.Observations + 1, DiskTicks = node.Value.DiskTicks + verifiedDiskTicks };
+            node.Value = seen;
+            // Expensive disk work qualifies on the second encounter; ordinary reads on
+            // the third, very cheap reads only on the fifth. No parity work for one-offs.
+            long average = seen.DiskTicks / seen.Observations;
+            int required = average >= ExpensiveReadTicks ? 2 : average >= CheapReadTicks ? 3 : 5;
+            if (seen.Observations < required) { deferredCheap++; return false; }
+            // Soft elapsed-work budget: do not begin another qualification after 300 ms.
+            // One in-flight candidate may overshoot; the per-candidate cap still applies.
+            if (spentAdmissionTicks >= AdmissionBudgetTicks) { deferredBudget++; return false; }
+            node.Value = seen with { Attempted = true };
+            attempts++;
+            return true;
         }
     }
 
@@ -70,7 +92,7 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
         lock (gate)
         {
             if (!enabled || tape.EstimatedBytes > CandidateBudget) return false;
-            if (!history.TryGetValue(key, out var seen) || seen.Value.Rejected) return false;
+            if (!history.TryGetValue(key, out var seen) || seen.Value.Rejected || !seen.Value.Attempted) return false;
             if (entries.TryGetValue(key, out var old)) Remove(old);
             // Grow only when verified repeat work warrants it; hard caps are fixed.
             bool grew = false;
@@ -95,16 +117,16 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
         lock (gate)
         {
             if (entries.TryGetValue(key, out var node)) Remove(node);
-            if (enabled) { rejected++; Remember(key, true); }
+            if (enabled) { rejected++; Remember(new History(key, true, 0, 0, true)); }
         }
     }
-    private void Remember(string key, bool failed)
+    private void Remember(History item)
     {
         if (historyLimit <= 0) return;
-        if (history.Remove(key, out var old)) recent.Remove(old);
+        if (history.Remove(item.Key, out var old)) recent.Remove(old);
         while (history.Count >= historyLimit && recent.Last is { } tail)
         { history.Remove(tail.Value.Key); recent.Remove(tail); }
-        history.Add(key, recent.AddFirst(new History(key, failed)));
+        history.Add(item.Key, recent.AddFirst(item));
     }
     private void Remove(LinkedListNode<Entry> node)
     { entries.Remove(node.Value.Key); lru.Remove(node); bytes -= node.Value.Tape.EstimatedBytes; }
@@ -115,6 +137,7 @@ internal sealed class CpAdaptiveReplayCache(int initialEntries = 128, int maxEnt
     {
         lock (gate) return new { enabled, hits, misses, firstSeen, repeatSeen, rejected, suppressed, promotions,
             evictions, growths, entries = entries.Count, estimatedBytes = bytes, entryLimit, byteLimit,
-            maxEntries, maxBytes, historyEntries = history.Count, historyLimit };
+            maxEntries, maxBytes, historyEntries = history.Count, historyLimit, attempts, alreadyAttempted, deferredCheap, deferredBudget,
+            verifiedDiskMs = Math.Round(diskTicks * 1000d / Stopwatch.Frequency, 3), admissionBudgetMs = 300 };
     }
 }
