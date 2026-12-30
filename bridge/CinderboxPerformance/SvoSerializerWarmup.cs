@@ -15,18 +15,22 @@ internal sealed class SvoSerializerWarmup
     private readonly IModHelper helper;
     private readonly Func<int> gameMode;
     private readonly int titleMode;
-    private readonly Queue<MethodInfo> pending = new();
+    private readonly LinkedList<MethodInfo> pending = new();
+    private readonly HashSet<RuntimeMethodHandle> queued = new();
     private readonly HashSet<Assembly> seen = new();
     private readonly HashSet<RuntimeMethodHandle> admitted = new();
     private readonly SvoInteropRuntime? interop;
+    private readonly SvoSerializerRegistration? registration;
+    private readonly SvoXmlReaderRuntime? xml;
+    private long observedGeneration = -1;
     private int ticks, prepared, failures, discovered, cooldown;
     private long elapsedTicks, maxTicks;
     private const int Limit = 768;
 
-    private SvoSerializerWarmup(IModHelper helper, Func<int> mode, int titleMode, SvoInteropRuntime? interop)
-    { this.helper = helper; gameMode = mode; this.titleMode = titleMode; this.interop = interop; }
+    private SvoSerializerWarmup(IModHelper helper, Func<int> mode, int titleMode, SvoInteropRuntime? interop, SvoSerializerRegistration? registration, SvoXmlReaderRuntime? xml)
+    { this.helper = helper; gameMode = mode; this.titleMode = titleMode; this.interop = interop; this.registration = registration; this.xml = xml; }
 
-    internal static SvoSerializerWarmup? Install(IModHelper helper, Assembly pbs, SvoInteropRuntime? interop)
+    internal static SvoSerializerWarmup? Install(IModHelper helper, Assembly pbs, SvoInteropRuntime? interop, SvoSerializerRegistration? registration, SvoXmlReaderRuntime? xml)
     {
         if (pbs.ManifestModule.ModuleVersionId != SvoRuntime.PbsMvid || !RuntimeFeature.IsDynamicCodeCompiled) return null;
         try
@@ -49,7 +53,7 @@ internal sealed class SvoSerializerWarmup
             else if (field?.IsStatic == true && (field.FieldType == typeof(int) || field.FieldType == typeof(byte)))
                 mode = () => Convert.ToInt32(field.GetValue(null));
             if (mode == null) return null;
-            var r = new SvoSerializerWarmup(helper, mode, Convert.ToInt32(title.GetRawConstantValue()), interop);
+            var r = new SvoSerializerWarmup(helper, mode, Convert.ToInt32(title.GetRawConstantValue()), interop, registration, xml);
             helper.Events.GameLoop.UpdateTicked += r.Tick;
             return r;
         }
@@ -58,21 +62,27 @@ internal sealed class SvoSerializerWarmup
 
     private void Tick(object? sender, UpdateTickedEventArgs e)
     {
-        if (Context.IsWorldReady || admitted.Count >= Limit && pending.Count == 0) return;
+        if (Context.IsWorldReady) return;
         try
         {
             // Do not interpret "!IsWorldReady" as title: save loading also
             // has that state. Only an exact native title mode is admitted.
             if (gameMode() != titleMode) return;
+            xml?.Tick();
             if (cooldown > 0) { cooldown--; return; }
-            if (++ticks % 120 == 1 && pending.Count == 0) Discover();
-            if (!pending.TryDequeue(out var method)) return;
+            long generation = registration?.Generation ?? 0;
+            bool changed = generation != observedGeneration;
+            if (changed) observedGeneration = generation;
+            if (changed || ++ticks % 120 == 1) Discover();
+            if (admitted.Count >= 4096 || pending.First is not { } next) return;
+            var method = next.Value; pending.RemoveFirst(); queued.Remove(method.MethodHandle);
             long start = Stopwatch.GetTimestamp();
             try
             {
                 if (interop != null) interop.PrepareQualified(method.MethodHandle);
                 else RuntimeHelpers.PrepareMethod(method.MethodHandle);
                 prepared++;
+                if (admitted.Count < 4096) admitted.Add(method.MethodHandle);
             }
             catch { failures++; }
             finally
@@ -89,7 +99,8 @@ internal sealed class SvoSerializerWarmup
     {
         // One candidate assembly per discovery interval; no file scans and no
         // triggering serializer creation or SpaceCore registration.
-        var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a =>
+        if (seen.Count >= 64 || admitted.Count >= 4096) return;
+        var assembly = AppDomain.CurrentDomain.GetAssemblies().Reverse().FirstOrDefault(a =>
         {
             string name = a.GetName().Name ?? "";
             return !seen.Contains(a) && !a.IsCollectible &&
@@ -99,26 +110,36 @@ internal sealed class SvoSerializerWarmup
         seen.Add(assembly);
         try
         {
+            var additions = new List<MethodInfo>();
             foreach (var type in assembly.GetTypes().Where(t =>
                 typeof(XmlSerializationReader).IsAssignableFrom(t) && !t.IsAbstract && !t.ContainsGenericParameters &&
                 t.Namespace == "Microsoft.Xml.Serialization.GeneratedAssembly"))
             {
+                xml?.Observe(type);
                 foreach (var method in type.GetMethods(BindingFlags.Instance | BindingFlags.Public |
                     BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                     .Where(m => m.Name.StartsWith("Read", StringComparison.Ordinal) && !m.IsAbstract &&
                         !m.ContainsGenericParameters && m.GetMethodBody() != null)
                     .OrderByDescending(m => m.Name.Contains("SaveGame", StringComparison.Ordinal)))
                 {
-                    if (admitted.Count >= Limit) return;
-                    if (!admitted.Add(method.MethodHandle)) continue;
-                    pending.Enqueue(method); discovered++;
+                    if (additions.Count >= Limit) break;
+                    if (admitted.Contains(method.MethodHandle) || !queued.Add(method.MethodHandle)) continue;
+                    additions.Add(method); discovered++;
                 }
+            }
+            // Newly registered serializer work takes priority. Drop only
+            // queued (not yet prepared) old work to keep a hard queue bound.
+            for (int i = additions.Count - 1; i >= 0; i--) pending.AddFirst(additions[i]);
+            while (pending.Count > Limit)
+            {
+                queued.Remove(pending.Last!.Value.MethodHandle);
+                pending.RemoveLast();
             }
         }
         catch { failures++; }
     }
 
-    internal object Report() => new { discovered, prepared, pending = pending.Count, failures,
+    internal object Report() => new { discovered, prepared, pending = pending.Count, failures, observedGeneration, registration = registration?.Report(), xml = xml?.Report(),
         totalMs = elapsedTicks * 1000d / Stopwatch.Frequency, maxMethodMs = maxTicks * 1000d / Stopwatch.Frequency };
     internal void Stop() => helper.Events.GameLoop.UpdateTicked -= Tick;
 }

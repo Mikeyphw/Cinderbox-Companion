@@ -6,6 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/ScoPartPlan.cs" Link="ScoPartPlan.cs" />
+    <Compile Include="../CinderboxPerformance/ScoResolutionMemo.cs" Link="ScoResolutionMemo.cs" />
+    <Compile Include="../CinderboxPerformance/SvoXmlNamePool.cs" Link="SvoXmlNamePool.cs" />
+    <Compile Include="../CinderboxPerformance/SvoXmlLiterals.cs" Link="SvoXmlLiterals.cs" />
     <Compile Include="../CinderboxPerformance/ScoEnumPlan.cs" Link="ScoEnumPlan.cs" />
     <Compile Include="../CinderboxPerformance/ScoFlatIncludePlan.cs" Link="ScoFlatIncludePlan.cs" />
     <Compile Include="../CinderboxPerformance/ScoFlatIncludeRuntime.cs" Link="ScoFlatIncludeRuntime.cs" />

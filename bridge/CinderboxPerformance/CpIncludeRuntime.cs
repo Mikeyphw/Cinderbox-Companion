@@ -12,6 +12,9 @@ namespace CinderboxPerformance;
 internal sealed class CpIncludeRuntime
 {
     private ScoFlatIncludeRuntime? flat;
+    private ScoPartRuntime? partRuntime;
+    [ThreadStatic] private static bool partScope;
+    internal static bool PartConstructionScope => partScope;
     private static ScoFlatIncludeRuntime? flatFallback;
     private string flatReason = "disabled", literalPlanReason = "disabled";
     private MethodInfo? literalParser, actionParser, rateParser, tokenUses;
@@ -135,6 +138,7 @@ internal sealed class CpIncludeRuntime
                 adapter.InstallLiteralPlan(Need);
                 adapter.InstallEnumPlans(loader, Need);
                 adapter.InstallEnumNames(Need);
+                adapter.partRuntime = ScoPartRuntime.Install(Need);
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -644,10 +648,10 @@ internal sealed class CpIncludeRuntime
         }
     }
 
-    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum)? __state)
+    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum, bool Part)? __state)
     {
-        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope, flatScope, literalPlanScope, enumScope);
-        includeScope = expressionScope = constantsScope = hasModScope = pathScope = flatScope = literalPlanScope = enumScope = false;
+        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope, flatScope, literalPlanScope, enumScope, partScope);
+        includeScope = expressionScope = constantsScope = hasModScope = pathScope = flatScope = literalPlanScope = enumScope = partScope = false;
         var r = active;
         if (r == null || !r.lexicalInstalled || __5?.GetType() != r.include) return;
         try
@@ -668,13 +672,14 @@ internal sealed class CpIncludeRuntime
             if (flatScope) r.flat!.Enter();
             literalPlanScope = r.literalPlanReason.StartsWith("installed", StringComparison.Ordinal) && !snapshot.AnyForeign(r.literalGuards, Owner);
             enumScope = r.enumReason == "installed" && !snapshot.AnyForeign(r.enumGuards, Owner);
+            partScope = r.partRuntime?.Qualify(snapshot) == true;
             Interlocked.Add(ref r.scopeGuardTicks, Stopwatch.GetTimestamp() - guardStart);
             Interlocked.Increment(ref r.scopes);
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
-    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum)? __state)
-    { try { if (flatScope) active?.flat?.Exit(__exception == null); } catch { } if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; flatScope = __state.Value.Flat; literalPlanScope = __state.Value.Literal; enumScope = __state.Value.Enum; } return __exception; }
+    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal, bool Enum, bool Part)? __state)
+    { try { if (flatScope) active?.flat?.Exit(__exception == null); } catch { } if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; flatScope = __state.Value.Flat; literalPlanScope = __state.Value.Literal; enumScope = __state.Value.Enum; partScope = __state.Value.Part; } return __exception; }
 
     private static bool SplitPrefix(string? __0, string __1, bool __2, bool __3, ref IEnumerable<string> __result, out string? __state)
     {
@@ -712,7 +717,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, scopeGuardMs = scopeGuardTicks * 1000d / Stopwatch.Frequency, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses, enumReason, enumNameReason, enumPlans = ScoEnumPlan.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses, enumReason, enumNameReason, enumPlans = ScoEnumPlan.Report(), compiledParts = partRuntime?.Report(),
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -735,6 +740,7 @@ internal sealed class CpIncludeRuntime
         ops.Stop();
         structure?.Stop();
         flat?.Stop();
+        partRuntime?.Stop();
         if (parseBits != null) Unpatch(parseBits);
         Unpatch(load); Unpatch(split); Unpatch(validate);
     }

@@ -29,7 +29,7 @@ class Alpha10Contracts(unittest.TestCase):
         source = (MOD / "SvoSerializerWarmup.cs").read_text()
         for required in ("titleScreenGameMode", "gameMode() != titleMode",
                          "typeof(XmlSerializationReader)", "RuntimeHelpers.PrepareMethod",
-                         "pending.TryDequeue", "Limit = 768", "cooldown = 10"):
+                         "pending.RemoveFirst", "Limit = 768", "cooldown = 10"):
             self.assertIn(required, source)
         for unsafe in ("Task.Run", ".Deserialize(", "new XmlSerializer(", "IsMobileOrEmulated"):
             self.assertNotIn(unsafe, source)

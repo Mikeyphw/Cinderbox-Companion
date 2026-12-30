@@ -101,6 +101,7 @@ try
     Check(byteLimited.Snapshot().Count == 1 && !byteLimited.TryGet("one", out _), "byte pressure evicts independently of count");
     Console.WriteLine("CP02 session include cache contracts passed.");
     EvaluationTests.Run();
+    Alpha11Tests.Run();
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();

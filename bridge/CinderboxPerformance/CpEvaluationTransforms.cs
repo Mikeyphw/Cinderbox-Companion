@@ -59,6 +59,39 @@ internal static class CpEvaluationTransforms
         Call(list[matches[0]], helper.MakeGenericMethod(action)); return true;
     }
 
+    // Bypass precisely the native two-Select/ToArray part assignment,
+    // preserving the original path for a non-qualified scope. The source
+    // and fresh part array have the exact native closed generic types.
+    internal static bool PatchPartConstruction(List<CodeInstruction> list, ILGenerator gen, FieldInfo field, MethodInfo helper)
+    {
+        if (list.Count < 3) return false;
+        var stores = Enumerable.Range(1, list.Count - 1).Where(i => list[i].opcode == OpCodes.Stfld &&
+            Equals(list[i].operand, field) && IsGenericCall(list[i-1], "ToArray", 1, field.FieldType.GetElementType()!)).ToArray();
+        if (stores.Length != 1) return false;
+        int end = stores[0];
+        var selects = Enumerable.Range(0, end).Where(i => IsCall(list[i], typeof(Enumerable), "Select", 2) &&
+            list[i].operand is MethodInfo m && m.IsGenericMethod).ToArray();
+        if (selects.Length != 2 || selects[1] != end - 2 || end + 1 >= list.Count) return false;
+        int start = -1;
+        for (int i = selects[0] - 1; i >= 0; i--)
+            if (list[i].opcode == OpCodes.Ldarg_0 && i + 1 < selects[0] && list[i+1].opcode == OpCodes.Ldarg_1)
+            { start = i; break; }
+        if (start < 0 || list.Skip(start).Take(end-start+1).Any(i => i.blocks.Count != 0)) return false;
+        // The compiler-generated selector cache may branch inside the span.
+        // Keep the entire native path, and don't redirect its original labels.
+        var fallback = gen.DefineLabel(); var finish = gen.DefineLabel();
+        var result = gen.DeclareLocal(field.FieldType);
+        list[end+1].labels.Add(finish);
+        var pop = new CodeInstruction(OpCodes.Pop); pop.labels.Add(fallback);
+        list.InsertRange(start, new CodeInstruction[] {
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2), new(OpCodes.Ldarg_3),
+            new(OpCodes.Call, helper), new(OpCodes.Dup), new(OpCodes.Brfalse, fallback),
+            new(OpCodes.Stloc, result), new(OpCodes.Ldarg_0), new(OpCodes.Ldloc, result),
+            new(OpCodes.Stfld, field), new(OpCodes.Br, finish), pop
+        });
+        return true;
+    }
+
     internal static bool PatchEnumName(List<CodeInstruction> list, Type enumType, MethodInfo helper)
     {
         var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>

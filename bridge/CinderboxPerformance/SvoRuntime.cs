@@ -33,6 +33,7 @@ internal sealed class SvoRuntime
     private long loadInvalidationStart;
     private readonly SvoInteropRuntime? interop;
     private SvoSerializerWarmup? serializerWarmup;
+    private SvoXmlReaderRuntime? xmlReader;
     private SvoSnapshotFence? snapshotFence;
     private Func<bool>? finalSnapshotRestored, mapSnapshotRestored;
     private double priorTotal;
@@ -130,7 +131,7 @@ internal sealed class SvoRuntime
         return helper.ModRegistry.IsLoaded("palmhacker13.PureBinarySave");
     }
 
-    internal static SvoRuntime? Install(IModHelper helper, SvoInteropRuntime? interop, bool optimize, out string reason)
+    internal static SvoRuntime? Install(IModHelper helper, SvoInteropRuntime? interop, SvoSerializerRegistration? registration, bool optimize, out string reason)
     {
         reason = "PBS absent; native save path retained";
         if (!ReserveAssetCache(helper)) return null;
@@ -143,7 +144,8 @@ internal sealed class SvoRuntime
             var r = new SvoRuntime(helper, pbs, reason, interop);
             if (optimize && pbs?.ManifestModule.ModuleVersionId == PbsMvid)
             {
-                r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop);
+                r.xmlReader = SvoXmlReaderRuntime.Install(pbs, registration);
+                r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop, registration, r.xmlReader);
                 r.snapshotFence = SvoSnapshotFence.Install(pbs);
             }
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
@@ -262,13 +264,14 @@ internal sealed class SvoRuntime
     }
 
     internal object Report() => new { reason, mvid = pbs?.ManifestModule.ModuleVersionId.ToString(),
-        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), snapshot = SnapshotStatus(), snapshotFence = snapshotFence?.Report(), snapshotInvalidation = new {
+        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), xmlReader = xmlReader?.Report(), snapshot = SnapshotStatus(), snapshotFence = snapshotFence?.Report(), snapshotInvalidation = new {
             generation = Interlocked.Read(ref invalidationGeneration), events = Interlocked.Read(ref invalidationEvents),
             assets = Interlocked.Read(ref invalidatedAssets) }, assetCachePolicy = "PBS reserved for whole session", delegateCount = metrics.Count,
         refusals, failures, loads = loads.ToArray() };
     internal void Stop()
     {
         serializerWarmup?.Stop();
+        xmlReader?.Stop();
         snapshotFence?.Stop();
         helper.Events.Specialized.LoadStageChanged -= OnStage;
         helper.Events.Content.AssetsInvalidated -= OnInvalidated;

@@ -107,7 +107,10 @@ internal sealed class SvoInteropRuntime
                 ("ContentPatcher.Framework.PatchManager", "UpdateContext", "PatchManager_UpdateContext_Prefix") => "pending-index",
                 _ => null
             };
-            if (id != null && CpEvaluation.Owns(original, id))
+            bool resolution = original.DeclaringType?.FullName == "ContentPatcher.Framework.ModTokenContext" &&
+                original.Name == "GetContexts" && prefix.method.Name == "GetContexts_Prefix" &&
+                ScoResolutionRuntime.OwnsTraversal(original);
+            if (resolution || (id != null && CpEvaluation.Owns(original, id)))
             { Interlocked.Increment(ref r.cpConflictsAvoided); return null; }
         }
         return instance.Patch(original, prefix, postfix, transpiler, finalizer);
