@@ -8,15 +8,15 @@ namespace CinderboxPerformance;
 // rewrites a pack, or shares mutable native models. Unknown constructs are opaque.
 internal static class ScoCompiler
 {
-    internal const string Revision = "sco-ir-v4";
+    internal const string Revision = "sco-ir-v6";
     internal const int MaxChars = 2 * 1024 * 1024;
     internal const int MaxTokens = 32768;
-    internal sealed record PatchNode(int Ordinal, string Action, string[] Fields, string? LiteralInclude, bool Opaque);
+    internal sealed record PatchNode(int Ordinal, string Action, string[] Fields, string? LiteralInclude, bool Opaque, string[]? LocalNames = null, bool Conditional = false, bool UpdateSensitive = false);
     internal sealed record Plan(string Format, PatchNode[] OrderedPatches, int Patches, int Includes, int DynamicIncludes, int Conditions,
         int ConfigFields, int DynamicTokens, int Aliases, int LocalScopes, int ConstantCandidates,
         int ConfigCandidates, int HasModCandidates, int ConsolidationCandidates, int OpaqueTokens,
         int Legacy, int UnknownActions, int UpdateSensitive, int SaveSensitive, string[] LiteralIncludes,
-        ScoTokenGraph.Summary Tokens);
+        ScoTokenGraph.Summary Tokens, ScoScopeGraph.Plan Scope);
 
     internal static Plan? Compile(string source, bool root)
     {
@@ -78,7 +78,9 @@ internal static class ScoCompiler
                 !((string)p["Target"]!).Contains("{{") ? (string?)p["Target"] : null;
             if (edit != null && edit == previousEdit) merges++;
             previousEdit = edit;
-            orderedPatches.Add(new(ordinal, action, p.Properties().Select(x => x.Name).ToArray(), literal, true));
+            orderedPatches.Add(new(ordinal, action, p.Properties().Select(x => x.Name).ToArray(), literal, true,
+                (p["LocalTokens"] as JObject)?.Properties().Select(x => x.Name).ToArray() ?? [],
+                p["When"] != null, p["Update"] != null));
             foreach (var v in p.DescendantsAndSelf())
             {
                 if (--budget < 0) return null;
@@ -89,7 +91,7 @@ internal static class ScoCompiler
         if (doc["CustomLocations"] != null) save++;
         return new(format, orderedPatches.ToArray(), patches, includes, dynamicIncludes, conditions, config.Count, definitions?.Count ?? 0,
             aliases?.Count ?? 0, scopes, constants, configCandidates, hasMod, merges, opaque, legacy,
-            unknown, update, save, edges.ToArray(), ScoTokenGraph.Analyze(doc));
+            unknown, update, save, edges.ToArray(), ScoTokenGraph.Analyze(doc), ScoScopeGraph.Compile(doc, root));
     }
 
     // Do not coerce date-shaped strings, and refuse duplicate properties instead
@@ -180,7 +182,7 @@ internal sealed class ScoPlanCache(string path)
     private readonly ScoRecent<string> seen = new(4096, 4096);
     private readonly ScoRecent<ScoCompiler.Plan> hot = new(256, 8L * 1024 * 1024);
     private readonly ScoRecent<string> rejected = new(4096, 4096);
-    private long hits, misses, stores, refused, elapsed;
+    private long hits, misses, stores, refused, elapsed, publicationFailures, decodeFailures;
     internal ScoCompiler.Plan? Get(string identity, string text, bool root)
     {
         long start = Stopwatch.GetTimestamp();
@@ -194,10 +196,12 @@ internal sealed class ScoPlanCache(string path)
             {
                 try
                 {
-                    var result = data!.ToObject<ScoCompiler.Plan>(Newtonsoft.Json.JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }));
-                    if (result != null && result.LiteralIncludes != null && result.Tokens != null && result.OrderedPatches != null) { hits++; hot.Put(key, result, text.Length * 2L); return result; }
+                    var result = data?["plan"]?.Type == JTokenType.String
+                        ? System.Text.Json.JsonSerializer.Deserialize<ScoCompiler.Plan>((string)data["plan"]!) : null;
+                    if (result != null && result.LiteralIncludes != null && result.Tokens != null && result.OrderedPatches != null && result.Scope != null) { hits++; hot.Put(key, result, text.Length * 2L); return result; }
                 }
-                catch (JsonException) { }
+                catch (System.Text.Json.JsonException) { }
+                decodeFailures++;
             }
             misses++;
             var plan = ScoCompiler.Compile(text, root);
@@ -205,22 +209,30 @@ internal sealed class ScoPlanCache(string path)
             {
                 refused++;
                 rejected.Put(key, key, 1);
-                if (text.Length >= 16384) store.RememberRejection(key, "token-parse");
+                if (text.Length >= 16384 && !store.RememberRejection(key, "token-parse")) publicationFailures++;
                 return null;
             }
             // Avoid writing a cache file for every cheap one-shot document.
             bool repeated = seen.TryGet(key, out _);
             seen.Put(key, key, 1);
-            if (repeated || text.Length >= 16384)
+            if (repeated || !root || text.Length >= 16384)
             {
-                if (store.TryWrite(key, JObject.FromObject(plan, Newtonsoft.Json.JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None })))) stores++;
+                // Persist an explicit typed JSON string, not reflection-created JValues
+                // with boxed Int32/DateTime/etc. The CP binary cache only supports its audited types.
+                try
+                {
+                    string payload = System.Text.Json.JsonSerializer.Serialize(plan);
+                    if (store.TryWrite(key, new JObject { ["plan"] = payload })) stores++;
+                    else publicationFailures++;
+                }
+                catch (Exception) { publicationFailures++; }
                 hot.Put(key, plan, text.Length * 2L);
             }
             return plan;
         }
         finally { elapsed += Stopwatch.GetTimestamp() - start; }
     }
-    internal object Report() => new { hits, misses, stores, refused, elapsedMs = elapsed * 1000d / Stopwatch.Frequency, hot = hot.Report(), disk = store.Report() };
+    internal object Report() => new { hits, misses, stores, refused, publicationFailures, decodeFailures, elapsedMs = elapsed * 1000d / Stopwatch.Frequency, hot = hot.Report(), disk = store.Report() };
 }
 
 
@@ -229,7 +241,7 @@ internal sealed class ScoPlanCache(string path)
 // document and edge budgets. Dynamic and scoped Include evaluation remains CP.
 internal static class ScoIncludeGraph
 {
-    internal sealed record Summary(int Nodes, int ObservedEdges, int UnobservedEdges, int RepeatedEdges, int CyclicEdges, bool Truncated);
+    internal sealed record Summary(int Nodes, int ObservedEdges, int UnobservedEdges, int RepeatedEdges, int CyclicEdges, bool Truncated, int ExpandedOccurrences, int ScopedOccurrences, int InheritedBindings, int MaxDepth);
     internal static Summary Analyze(IReadOnlyDictionary<string, ScoCompiler.Plan> documents)
     {
         var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -267,7 +279,41 @@ internal static class ScoIncludeGraph
                 color[child] = 1; stack.Push((child, 0));
             }
         }
-        return new(documents.Count, observed, unobserved, repeated, cycles, truncated);
+        int occurrences = 0, scoped = 0, inherited = 0, maxDepth = 0;
+        // Expand observed literal occurrences separately, including identical
+        // child templates reached through different LocalTokens/When scopes.
+        // This is metadata, not a flattened patch list or an evaluation result.
+        void Expand(string key, HashSet<string> ancestry, HashSet<string> parentNames, int depth)
+        {
+            if (depth > 64 || occurrences >= 65536) { truncated = true; return; }
+            if (!documents.TryGetValue(key, out var plan) || !ancestry.Add(key)) return;
+            maxDepth = Math.Max(maxDepth, depth);
+            string pack = key[..(key.IndexOf('|') + 1)];
+            foreach (var patch in plan.OrderedPatches)
+            {
+                if (patch.LiteralInclude == null) continue;
+                string child = pack + patch.LiteralInclude;
+                if (!documents.TryGetValue(child, out var childPlan)) continue;
+                if (++occurrences > 65536) { truncated = true; break; }
+                var names = new HashSet<string>(parentNames, StringComparer.OrdinalIgnoreCase);
+                foreach (string local in patch.LocalNames ?? [])
+                {
+                    if (names.Count >= 512) { truncated = true; break; }
+                    names.Add(local);
+                }
+                if (names.Count > 0 || patch.Conditional || patch.UpdateSensitive) scoped++;
+                inherited += childPlan.Scope.Unresolved.Count(names.Contains);
+                Expand(child, ancestry, names, depth + 1);
+                if (occurrences >= 65536) break;
+            }
+            ancestry.Remove(key);
+        }
+        foreach (string key in documents.Keys.Where(k => k.EndsWith("|content.json", StringComparison.OrdinalIgnoreCase)))
+        {
+            Expand(key, new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), 0);
+            if (occurrences >= 65536) break;
+        }
+        return new(documents.Count, observed, unobserved, repeated, cycles, truncated, occurrences, scoped, inherited, maxDepth);
     }
 }
 
@@ -287,13 +333,10 @@ internal static class ScoTokenGraph
         if (doc["DynamicTokens"] is JArray definitions)
             foreach (var def in definitions.OfType<JObject>())
                 if (def["Name"]?.Type == JTokenType.String) dynamicNames.Add((string)def["Name"]!);
-        // Scope candidates only; local names are not resolved across patches or parents.
-        foreach (var p in (doc["Changes"] as JArray ?? new()).OfType<JObject>())
-            local.UnionWith(Names(p["LocalTokens"]));
         int references = 0, nested = 0, external = 0, unknown = 0, constant = 0, install = 0, file = 0,
             cfg = 0, dyn = 0, loc = 0, runtime = 0, locale = 0, random = 0, field = 0, alias = 0, edges = 0;
         bool truncated = false;
-        void Add(string name, bool argumented, bool inDefinition)
+        void Add(string name, bool argumented, bool inDefinition, HashSet<string> local)
         {
             if (++references > ScoCompiler.MaxTokens) { truncated = true; return; }
             if (name.Contains('/')) external++;
@@ -311,7 +354,7 @@ internal static class ScoTokenGraph
             else unknown++;
             if (argumented) unknown++;
         }
-        void Scan(string text, bool inDefinition, bool conditionKey)
+        void Scan(string text, bool inDefinition, bool conditionKey, HashSet<string> local)
         {
             if (truncated) return;
             // Recognize lexical names only. Never interpret custom separators,
@@ -319,7 +362,7 @@ internal static class ScoTokenGraph
             if (conditionKey)
             {
                 int stop = text.IndexOfAny([':', '|', '{', '}']);
-                Add((stop < 0 ? text : text[..stop]).Trim(), stop >= 0, inDefinition);
+                Add((stop < 0 ? text : text[..stop]).Trim(), stop >= 0, inDefinition, local);
             }
             int depth = 0;
             for (int i = 0; i + 1 < text.Length && !truncated; i++)
@@ -329,7 +372,7 @@ internal static class ScoTokenGraph
                     if (++depth > 1) nested++;
                     int start = i + 2, end = start;
                     while (end < text.Length && text[end] is not (':' or '|' or '{' or '}')) end++;
-                    if (end > start) Add(text[start..end].Trim(), end < text.Length && text[end] != '}', inDefinition);
+                    if (end > start) Add(text[start..end].Trim(), end < text.Length && text[end] != '}', inDefinition, local);
                     i++;
                 }
                 else if (text[i] == '}' && text[i + 1] == '}') { depth = Math.Max(0, depth - 1); i++; }
@@ -337,12 +380,13 @@ internal static class ScoTokenGraph
         }
         void Walk(JObject obj, bool definition)
         {
+            var local = Names(obj["LocalTokens"]);
             foreach (var token in obj.DescendantsAndSelf())
             {
                 if (truncated) break;
                 if (token is JProperty p)
-                    Scan(p.Name, definition, p.Parent?.Parent is JProperty parent && parent.Name.Equals("When", StringComparison.OrdinalIgnoreCase));
-                if (token is JValue { Type: JTokenType.String } v) Scan((string)v!, definition, false);
+                    Scan(p.Name, definition, p.Parent?.Parent is JProperty parent && parent.Name.Equals("When", StringComparison.OrdinalIgnoreCase), local);
+                if (token is JValue { Type: JTokenType.String } v) Scan((string)v!, definition, false, local);
             }
         }
         if (doc["DynamicTokens"] is JArray defs)

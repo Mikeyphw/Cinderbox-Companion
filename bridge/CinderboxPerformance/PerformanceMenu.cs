@@ -87,7 +87,7 @@ internal static class PerformanceMenu
             "Collect bounded source analysis and candidate metrics through virtual content packs. No semantic transforms are applied yet.",
             c => c.SmartContentOptimizer, (c, v) => c.SmartContentOptimizer = v);
         Toggle(nameof(PerformanceConfig.SmartContentOptimizerReplay), "Qualified compiled JSON replay",
-            "Requires SCO and a qualified native serializer (CP JSON mode Off or Profile). Replays compact input only after exact native model parity. CP JSON Replay takes precedence.",
+            "Requires SCO and qualified serializer settings. Selects one native-qualified replay representation alongside CP Replay.",
             c => c.SmartContentOptimizerReplay, (c, v) => c.SmartContentOptimizerReplay = v);
 
         Section("CP09 detailed profiling (restart required)");

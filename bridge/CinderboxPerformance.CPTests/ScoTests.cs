@@ -72,6 +72,56 @@ internal static class ScoTests
         Check(ScoCompiledReplay.LargeCandidate(new string(' ', ScoCompiledReplay.FirstUseChars)) &&
             !ScoCompiledReplay.LargeCandidate(new string('x', ScoCompiledReplay.FirstUseChars)) &&
             !ScoCompiledReplay.LargeCandidate(padded), "large first-use adaptive admission");
+        // HF01: admission priority, deduplication, queue caps and recovery.
+        var queue = new ScoAnalysisQueue(2, 5000);
+        Check(queue.Offer("pack|one", "runtime", "a", false, 0), "queue first");
+        Check(queue.Offer("pack|one", "runtime", "b", false, 0), "replace edited source");
+        Check(queue.Offer("pack|two", "runtime", "c", false, 0), "queue second");
+        Check(queue.Offer("pack|content.json", "runtime", "root", true, 0), "root evicts cheap work");
+        Check(queue.TryTake(out var prioritized) && prioritized!.Root, "prioritize root");
+        Check(queue.TryTake(out var queued) && queued!.Source != "a", "no stale queued revision");
+        Check(!queue.TryTake(out _), "bounded queue drained");
+        queue.Close();
+        Check(!queue.Offer("a", "r", "x", false, 0), "closed queue rejects work");
+        // HF02: verify actual persisted bytes and a new process-equivalent cache instance.
+        string diskDir = Path.Combine(directory, "sco-plan-publish");
+        var publisher = new ScoPlanCache(diskDir);
+        Check(publisher.Get("r", "{\"Changes\":[{\"Action\":\"Include\",\"FromFile\":\"child.json\"}]}", false) != null,
+            "small Include published on first observation");
+        Check(Directory.EnumerateFiles(diskDir, "*.cpt").Count() == 1, "real persistent artifact");
+        var restart = new ScoPlanCache(diskDir);
+        Check(restart.Get("r", "{\"Changes\":[{\"Action\":\"Include\",\"FromFile\":\"child.json\"}]}", false)?.Scope != null,
+            "typed scope data restored after reopen");
+        // SCO05/06: identical Include targets remain distinct with local binding
+        // candidates; ordered definitions and alias chains never resolve values.
+        const string scopedRoot = """
+        {"Format":"2.9.0","AliasTokenNames":{"Alias":"ConfigValue","LoopA":"LoopB","LoopB":"LoopA"},
+         "ConfigSchema":{"ConfigValue":{"Default":"x"}},
+         "DynamicTokens":[{"Name":"Choice","Value":"x"},{"Name":"Choice","Value":"{{Choice}}"}],
+         "Changes":[
+           {"Action":"Include","FromFile":"child.json","LocalTokens":{"Variant":"A"},"When":{"Alias":"x"}},
+           {"Action":"Include","FromFile":"child.json","LocalTokens":{"Variant":"B"},"When":{"Alias":"x"}},
+           {"Action":"EditData","Target":"{{Variant}}","Entries":{"x":"{{Choice}}","y":"{{LoopA}}"}}
+        ]}
+        """;
+        const string scopedChild = """
+        {"Changes":[{"Action":"EditData","Target":"{{Variant}}","Entries":{"a":"{{Variant}}"}},
+        {"Action":"Include","FromFile":"child.json"}]}
+        """;
+        var rootPlan = ScoCompiler.Compile(scopedRoot, true)!;
+        var childPlan = ScoCompiler.Compile(scopedChild, false)!;
+        Check(rootPlan.Scope.AliasBindings == 2 && rootPlan.Scope.AliasCycles == 1 &&
+            rootPlan.Scope.DefinitionEdges >= 3, "alias chain, cycle and ordered definitions");
+        Check(rootPlan.Scope.Scopes.Single(x => x.Kind == "patch" && x.Ordinal == 2).Uses
+            .Any(x => x.Name == "Variant" && x.Kind == "unresolved"), "local names cannot leak between patches");
+        var scopedGraph = ScoIncludeGraph.Analyze(new Dictionary<string, ScoCompiler.Plan>
+        {
+            ["pack|content.json"] = rootPlan, ["pack|child.json"] = childPlan
+        });
+        Check(scopedGraph.CyclicEdges == 1 && scopedGraph.RepeatedEdges == 1 &&
+            scopedGraph.ScopedOccurrences >= 2 && scopedGraph.InheritedBindings >= 2,
+            "recursive graph preserves repeated context-specific occurrences");
+        Check(ScoCompiledReplay.SharedKey("cp-key") != ScoCompiledReplay.SharedKey("other-key"), "shared source key isolation");
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }

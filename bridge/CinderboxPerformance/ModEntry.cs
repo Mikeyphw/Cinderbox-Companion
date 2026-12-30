@@ -68,6 +68,7 @@ public sealed class ModEntry : Mod
     {
         if (++scoTicks < 2) return;
         Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
+        sco?.BeginAnalysis();
         sco?.Snapshot("post-initialization");
     }
 

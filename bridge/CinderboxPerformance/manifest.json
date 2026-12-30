@@ -1,8 +1,8 @@
 {
   "Name": "Cinderbox Performance",
   "Author": "Mikeyphw",
-  "Version": "0.13.0-alpha.2",
-  "Description": "Content Patcher profiling, opt-in caches and scoped evaluation, visual patch optimizations and SCO01–SCO04; framework compatibility diagnostics.",
+  "Version": "0.13.0-alpha.3",
+  "Description": "Content Patcher profiling, opt-in caches and scoped evaluation, visual patch optimizations and SCO01–SCO06; framework compatibility diagnostics.",
   "UniqueID": "Mikeyphw.CinderboxPerformance",
   "EntryDll": "CinderboxPerformance.dll",
   "MinimumApiVersion": "4.5.2",

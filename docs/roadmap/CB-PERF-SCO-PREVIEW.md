@@ -1,4 +1,6 @@
 # SCO01–SCO04 in Cinderbox Performance 0.13.0-alpha.2
+**Superseded for scheduling, cache publication, replay selection and SCO05–SCO06 by [the alpha.3 follow-up](CB-PERF-SCO05-SCO06.md).**
+
 Base CP11/CP12 hotfixes: 34f9c13fc73bfcadcf944c307ed72b00b2a99078.
 
 This implements the foundational SCO01–SCO04 source path; device qualification and SCO05–SCO14 remain pending.

@@ -18,6 +18,21 @@ internal sealed class ScoRuntime
     private const string CpId = "Pathoschild.ContentPatcher";
     private static ScoRuntime? active;
     [ThreadStatic] private static ReadFrame? frame;
+    [ThreadStatic] private static IncludeTrace? includeTrace;
+    internal sealed class IncludeTrace(IncludeTrace? parent)
+    {
+        internal readonly IncludeTrace? Parent = parent;
+        internal string? Current;
+    }
+    internal static IncludeTrace? EnterInclude()
+    {
+        if (active?.enabled != true) return null;
+        return includeTrace = new IncludeTrace(includeTrace);
+    }
+    internal static void ExitInclude(IncludeTrace? trace)
+    {
+        if (trace != null && ReferenceEquals(includeTrace, trace)) includeTrace = trace.Parent;
+    }
     private readonly Harmony harmony = new(Owner);
     private readonly MethodInfo target;
     private MethodInfo? sourceTarget;
@@ -29,10 +44,21 @@ internal sealed class ScoRuntime
     private readonly string identity;
     private readonly ConditionalWeakTable<IContentPack, VirtualPack> wrappers = new();
     private readonly object gate = new();
+    private readonly ScoAnalysisQueue work = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Parent, string Child), int> nativeEdges = new();
+    private long unboundNativeEdges, edgeCount, graphBytes;
+    private readonly Dictionary<string, long> graphWeights = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> reports = new(StringComparer.Ordinal);
+    private readonly AutoResetEvent wake = new(false);
+    private Thread? worker;
+    private volatile bool analyze, stopping;
+    private object latestReport = new { schema = 3, pending = true };
+    private object? lastCompiledReport;
+    private long analyzed, reportWrites, reportFailures, workerTicks;
     private readonly Dictionary<string, ScoCompiler.Plan> documents = new(StringComparer.Ordinal);
     private readonly string reportDir;
-    private long reads, bypasses, failures, sourceObservations, sourceUnavailable, budgetDeferrals, budgetTicks;
-    private bool enabled = true;
+    private long reads, bypasses, failures, sourceObservations, sourceUnavailable, budgetDeferrals;
+    private volatile bool enabled = true;
     private ScoRuntime(IModHelper helper, MethodInfo target, bool replay)
     {
         this.target = target;
@@ -64,6 +90,7 @@ internal sealed class ScoRuntime
             active = runtime;
             runtime.harmony.Patch(method, postfix: new HarmonyMethod(typeof(ScoRuntime), nameof(OwnedPostfix)));
             runtime.UseStandaloneSource();
+            runtime.StartWorker();
             reason = "SCO virtual pack adapter installed; native content remains authoritative";
             return runtime;
         }
@@ -221,34 +248,106 @@ internal sealed class ScoRuntime
         var previous = frame;
         var current = new ReadFrame(this, pack, path, root, typeof(T));
         frame = current;
+        long nativeStart = Stopwatch.GetTimestamp();
         T result;
         try { result = original(); }
         finally { frame = previous; }
-        // Never mask a native exception/validation failure or supply different model.
+        // Capture immutable source only; never parse, hash, serialize, inspect a
+        // native model or touch the filesystem on the CP read path.
         if (result is null) return result;
-        if (!System.Threading.Monitor.TryEnter(gate)) return result;
-        reads++;
+        Interlocked.Increment(ref reads);
         try
         {
-            if (budgetTicks >= Stopwatch.Frequency / 3 || documents.Count >= 4096)
-            { budgetDeferrals++; return result; }
-            long start = Stopwatch.GetTimestamp();
-            try
+            string? text = current.Source;
+            if (text == null) { Interlocked.Increment(ref sourceUnavailable); return result; }
+            Interlocked.Increment(ref sourceObservations);
+            string key = pack.Manifest.UniqueID + "|" + path.Replace('\\', '/');
+            string runtimeKey = identity + "|" + typeof(T).Assembly.ManifestModule.ModuleVersionId;
+            if (!root && includeTrace is { } trace)
             {
-                string? text = current.Source;
-                if (text == null) { sourceUnavailable++; bypasses++; return result; }
-                sourceObservations++;
-                string key = pack.Manifest.UniqueID + "|" + path.Replace('\\', '/');
-                string runtimeKey = identity + "|" + typeof(T).Assembly.ManifestModule.ModuleVersionId;
-                var plan = cache.Get(runtimeKey, text, root);
-                if (plan != null) documents[key] = plan with { OrderedPatches = [] };
-                else { documents.Remove(key); bypasses++; }
+                string? parent = trace.Parent == null ? pack.Manifest.UniqueID + "|content.json" : trace.Parent.Current;
+                trace.Current = key;
+                if (parent != null && nativeEdges.TryGetValue((parent, key), out _))
+                    nativeEdges.AddOrUpdate((parent, key), 1, (_, count) => count == int.MaxValue ? count : count + 1);
+                else if (parent != null && Interlocked.Increment(ref edgeCount) <= 16384)
+                {
+                    if (!nativeEdges.TryAdd((parent, key), 1))
+                    { Interlocked.Decrement(ref edgeCount); nativeEdges.AddOrUpdate((parent, key), 1, (_, count) => count == int.MaxValue ? count : count + 1); }
+                }
+                else { if (parent != null) Interlocked.Decrement(ref edgeCount); Interlocked.Increment(ref unboundNativeEdges); }
             }
-            finally { budgetTicks += Stopwatch.GetTimestamp() - start; }
+            if (work.Offer(key, runtimeKey, text, root, Stopwatch.GetTimestamp() - nativeStart)) wake.Set();
+            else Interlocked.Increment(ref budgetDeferrals);
         }
-        catch { failures++; }
-        finally { System.Threading.Monitor.Exit(gate); }
+        catch { Interlocked.Increment(ref failures); }
         return result;
+    }
+
+    private void StartWorker()
+    {
+        worker = new Thread(WorkerLoop) { IsBackground = true, Name = "Cinderbox SCO compiler" };
+        try { worker.Priority = ThreadPriority.BelowNormal; } catch { }
+        worker.Start();
+    }
+
+    internal void BeginAnalysis()
+    {
+        analyze = true;
+        if (!stopping) wake.Set();
+    }
+
+    private void WorkerLoop()
+    {
+        bool dirty = false;
+        // No game/SMAPI APIs or native models on this thread.
+        while (!stopping)
+        {
+            foreach (string phase in reports.Keys)
+            {
+                if (stopping) break;
+                if (reports.TryRemove(phase, out _)) WriteSnapshot(phase);
+            }
+            if (analyze && work.TryTake(out var job) && job != null)
+            {
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    var plan = cache.Get(job.Identity, job.Source, job.Root);
+                    if (plan != null)
+                    {
+                        // Keep graph summaries bounded; complete ordered templates live in the indexed store.
+                        ForgetGraph(job.Key);
+                        var includeNodes = plan.OrderedPatches.Where(p => p.LiteralInclude != null)
+                            .Select(p => p with { Fields = [] }).ToArray();
+                        long weight = 1024 + 2L * job.Key.Length + includeNodes.Sum(p => 160L + 2L * (p.LiteralInclude?.Length ?? 0) +
+                            (p.LocalNames ?? []).Sum(n => 64L + 2L * n.Length)) + plan.LiteralIncludes.Sum(n => 64L + 2L * n.Length) +
+                            plan.Scope.Unresolved.Sum(n => 64L + 2L * n.Length);
+                        if (documents.Count < 4096 && graphBytes + weight <= 24L * 1024 * 1024)
+                        {
+                            documents[job.Key] = plan with { OrderedPatches = includeNodes, Scope = plan.Scope.SummaryOnly() };
+                            graphWeights[job.Key] = weight; graphBytes += weight;
+                        }
+                        else Interlocked.Increment(ref budgetDeferrals);
+                    }
+                    else { ForgetGraph(job.Key); Interlocked.Increment(ref bypasses); }
+                    Interlocked.Increment(ref analyzed);
+                }
+                catch { Interlocked.Increment(ref failures); }
+                finally { workerTicks += Stopwatch.GetTimestamp() - start; }
+                dirty = true;
+                // Yield between units; never perform an unbounded startup burst.
+                Thread.Sleep(2);
+                continue;
+            }
+            if (dirty) { WriteSnapshot("latest"); dirty = false; }
+            wake.WaitOne(250);
+        }
+    }
+
+    private void ForgetGraph(string key)
+    {
+        documents.Remove(key);
+        if (graphWeights.Remove(key, out long weight)) graphBytes -= weight;
     }
 
     private sealed class VirtualPack(ScoRuntime runtime, IContentPack original) : IContentPack
@@ -276,18 +375,39 @@ internal sealed class ScoRuntime
     }
 
     internal bool IsActive => enabled;
-    internal object Report()
+    internal object Report() => Volatile.Read(ref latestReport);
+
+    // Worker-only graph/cache access. Never wait on the game-thread replay lock.
+    private object BuildReport()
     {
-        lock (gate) return new
+        if (System.Threading.Monitor.TryEnter(gate))
         {
-        schema = 2, enabled, sourceAdapter, runtimeIdentity = identity, mode = compiled == null ? "analysis-only" : "qualified-compaction", compiled = compiled?.Report(), reads, sourceObservations, sourceUnavailable, bypasses, failures,
-        budgetDeferrals, documents = documents.Count, patches = documents.Values.Sum(p => p.Patches),
+            try { lastCompiledReport = compiled?.Report(); }
+            finally { System.Threading.Monitor.Exit(gate); }
+        }
+        return new
+        {
+        schema = 3, enabled, sourceAdapter, runtimeIdentity = identity, mode = compiled == null ? "analysis-only" : "qualified-compaction",
+        compiled = lastCompiledReport, reads = Interlocked.Read(ref reads), sourceObservations = Interlocked.Read(ref sourceObservations),
+        sourceUnavailable = Interlocked.Read(ref sourceUnavailable), bypasses = Interlocked.Read(ref bypasses), failures = Interlocked.Read(ref failures),
+        analyzed, scheduling = work.Report(), workerMs = workerTicks * 1000d / Stopwatch.Frequency, reportWrites, reportFailures,
+        budgetDeferrals = Interlocked.Read(ref budgetDeferrals), graphBytes, documents = documents.Count, patches = documents.Values.Sum(p => p.Patches),
         includes = documents.Values.Sum(p => p.Includes), dynamicIncludes = documents.Values.Sum(p => p.DynamicIncludes),
         conditions = documents.Values.Sum(p => p.Conditions), scopes = documents.Values.Sum(p => p.LocalScopes),
         configCandidates = documents.Values.Sum(p => p.ConfigCandidates), constantCandidates = documents.Values.Sum(p => p.ConstantCandidates),
         hasModCandidates = documents.Values.Sum(p => p.HasModCandidates), consolidationCandidates = documents.Values.Sum(p => p.ConsolidationCandidates),
         unknownActions = documents.Values.Sum(p => p.UnknownActions), legacy = documents.Values.Sum(p => p.Legacy),
         graph = ScoIncludeGraph.Analyze(documents),
+        nativeIncludeGraph = new { edges = nativeEdges.Count, occurrences = nativeEdges.Values.Sum(x => (long)x),
+            unbound = Interlocked.Read(ref unboundNativeEdges) },
+        scopeGraph = new { references = documents.Values.Sum(p => (long)p.Scope.References),
+            localBindings = documents.Values.Sum(p => (long)p.Scope.LocalBindings),
+            aliasBindings = documents.Values.Sum(p => (long)p.Scope.AliasBindings),
+            aliasCycles = documents.Values.Sum(p => (long)p.Scope.AliasCycles),
+            definitionEdges = documents.Values.Sum(p => (long)p.Scope.DefinitionEdges),
+            localEdges = documents.Values.Sum(p => (long)p.Scope.LocalEdges),
+            lexicalHits = documents.Values.Sum(p => (long)p.Scope.LexicalHits),
+            truncated = documents.Values.Count(p => p.Scope.Truncated) },
         tokenReferences = documents.Values.Sum(p => p.Tokens.References),
         externalTokenReferences = documents.Values.Sum(p => p.Tokens.External),
         randomTokenReferences = documents.Values.Sum(p => p.Tokens.Random),
@@ -298,21 +418,34 @@ internal sealed class ScoRuntime
 
     internal void Snapshot(string phase)
     {
+        if (stopping) return;
+        reports[phase] = 0;
+        wake.Set();
+    }
+
+    private void WriteSnapshot(string phase)
+    {
         try
         {
             Directory.CreateDirectory(reportDir);
             // One bounded report per phase; no source contents, paths or config values.
             string output = Path.Combine(reportDir, "sco-" + phase + ".json");
             string temp = output + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(Report(), new JsonSerializerOptions { WriteIndented = true }));
+            object report = BuildReport();
+            Volatile.Write(ref latestReport, report);
+            File.WriteAllText(temp, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             File.Move(temp, output, true);
+            reportWrites++;
         }
-        catch { failures++; }
+        catch { reportFailures++; }
     }
 
     internal void Stop()
     {
         enabled = false;
+        stopping = true;
+        work.Close();
+        wake.Set();
         ReleaseStandaloneSource();
         if (active == this) active = null;
         try { harmony.Unpatch(target, HarmonyPatchType.All, Owner); } catch { }

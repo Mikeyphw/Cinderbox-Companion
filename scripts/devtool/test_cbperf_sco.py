@@ -40,5 +40,29 @@ class ScoSource(unittest.TestCase):
         self.assertIn("public bool SmartContentOptimizer { get; set; }", config)
         self.assertIn("SmartContentOptimizerReplay == other.SmartContentOptimizerReplay", config)
 
+    def test_physical_hotfix_contracts(self):
+        runtime = (MOD / "ScoRuntime.cs").read_text()
+        compiler = (MOD / "ScoCompiler.cs").read_text()
+        scope = (MOD / "ScoScopeGraph.cs").read_text()
+        cp = (MOD / "CpRuntime.cs").read_text()
+        replay = (MOD / "ScoCompiledReplay.cs").read_text()
+        read = runtime[runtime.index("private T Read<T>"):runtime.index("private void StartWorker")]
+        self.assertIn("work.Offer", read)
+        self.assertNotIn("cache.Get", read)
+        self.assertNotIn("File.", read)
+        self.assertNotIn("budgetTicks", runtime)
+        self.assertIn("File.WriteAllText", runtime[runtime.index("private void WriteSnapshot"):])
+        self.assertIn('new JObject { ["plan"] = payload }', compiler)
+        self.assertIn("publicationFailures", compiler)
+        self.assertIn("ScoCompiledReplay.SharedKey(__state.Key)", cp)
+        self.assertLess(cp.index("runtime.adaptive.TryGet"), cp.index("if (!fromHot && __state.ScoKey"))
+        self.assertIn("!attemptedTape", cp)
+        self.assertIn("ScoRuntime.ExitInclude", cp)
+        self.assertIn("CpReplayTape.Create", replay)
+        self.assertIn("Scope.SummaryOnly()", runtime)
+        self.assertIn("ordered-dynamic", scope)
+        self.assertIn("opaque-alias", scope)
+        self.assertIn("local.Contains(target)", scope)
+
 if __name__ == "__main__":
     unittest.main()
