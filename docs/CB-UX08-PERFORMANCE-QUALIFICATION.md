@@ -1,7 +1,7 @@
 # CB-UX08 — Compose library performance and qualification
 
 **Status:** implementation and instrumentation present; Android measurements have not
-yet been collected. This is the UX06 → UX08 overlay; UX07 is deliberately skipped.
+yet been collected. UX08 was implemented before UX07; the cumulative UX10 branch includes both.
 No publication, automatic device installation, or release authorization.
 
 ## Changes
