@@ -66,7 +66,7 @@ internal sealed class ScoFlatIncludeRuntime
                     .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
                     .Where(m => m.Name.Contains("UniquelyNamePatches", StringComparison.Ordinal) || m.Name.Contains("SplitPatches", StringComparison.Ordinal))];
             if (guards.Any(m => CpHookOwnership.HasForeign(m, Owner))) return null;
-            var cache = new ScoFlatIncludePlan(directory, identity);
+            var cache = new ScoFlatIncludePlan(directory, identity + "|" + pathUtilities.Assembly.ManifestModule.ModuleVersionId + "|" + Environment.Version + "|" + Path.DirectorySeparatorChar);
             var factory = typeof(ScoFlatIncludeRuntime).GetMethod(nameof(CreateBridge), BindingFlags.Static | BindingFlags.NonPublic)!;
             var bridge = (IBridge)factory.MakeGenericMethod(patch).Invoke(null, [cache, split, name, copy, props])!;
             return new(cache, bridge, guards, split, name, patch);
@@ -151,7 +151,7 @@ internal sealed class ScoFlatIncludeRuntime
                     for (int i = 0; i < result.Length; i++)
                     {
                         var op = plan.Rows[i];
-                        result[i] = op.Clone ? clone(inputs[op.Source]) : inputs[op.Source];
+                        result[i] = op.Copy ? clone(inputs[op.Source]) : inputs[op.Source];
                     }
                 }
                 catch { return splitNative(loader, raw).ToArray(); }

@@ -210,26 +210,42 @@ internal sealed class CpIncludeRuntime
             var breadcrumb = Expression.Parameter(typeof(object));
             makeLiteralPlan = Expression.Lambda<Func<string, object, object>>(
                 Expression.Convert(Expression.New(ctor, raw, Expression.Convert(breadcrumb, path)), typeof(object)), raw, breadcrumb).Compile();
-            var prefix = typeof(CpIncludeRuntime).GetMethod(nameof(LiteralPlanPrefix), BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(managed);
-            harmony.Patch(literalParser, prefix: new HarmonyMethod(prefix));
-            literalPlanReason = "installed: current-format literal construction";
+            harmony.Patch(literalParser, transpiler: Hook(nameof(LiteralPlanTranspiler)));
         }
         catch (Exception ex) { literalPlanReason = "refused: " + ex.GetType().Name; }
     }
-    private static bool LiteralPlanPrefix<T>(object __instance, string? __0, object __2, ref string? __3, ref T? __4, ref bool __result) where T : class
+    private static IEnumerable<CodeInstruction> LiteralPlanTranspiler(IEnumerable<CodeInstruction> instructions,
+        System.Reflection.Emit.ILGenerator generator, MethodBase __originalMethod)
     {
+        var original = instructions.ToList();
         var r = active;
-        if (r == null || !literalPlanScope || r.noMigrations == null || r.makeLiteralPlan == null) return true;
+        if (r?.literalParser == null || Foreign(__originalMethod)) return original;
         try
         {
-            if (__2 == null || (__0 != null && (__0.Length > 4096 || __0.IndexOfAny(LiteralSpecial) >= 0)) || !r.noMigrations(__instance))
-            { Interlocked.Increment(ref r.literalPlanBypasses); return true; }
-            string text = string.IsNullOrWhiteSpace(__0) ? string.Empty : __0;
-            var value = (T)r.makeLiteralPlan(text, __2);
-            __3 = null; __4 = value; __result = true;
-            Interlocked.Increment(ref r.literalPlanHits); return false;
+            var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+            var managed = r.literalParser.GetParameters()[4].ParameterType.GetElementType()!;
+            var helper = typeof(CpIncludeRuntime).GetMethod(nameof(TryLiteralPlan), BindingFlags.Static | BindingFlags.NonPublic)!;
+            if (!CpEvaluationTransforms.PatchLiteralPlan(candidate, generator, helper, managed))
+            { r.literalPlanReason = "IL mismatch"; return original; }
+            r.literalPlanReason = "installed: current-format literal construction";
+            return candidate;
         }
-        catch { Interlocked.Increment(ref r.literalPlanBypasses); return true; }
+        catch { r.literalPlanReason = "refused"; return original; }
+    }
+    private static bool TryLiteralPlan<T>(object parser, string? raw, object path, ref string? error, ref T? parsed) where T : class
+    {
+        var r = active;
+        if (r == null || !literalPlanScope || r.noMigrations == null || r.makeLiteralPlan == null) return false;
+        try
+        {
+            if (path == null || (raw != null && (raw.Length > 4096 || raw.IndexOfAny(LiteralSpecial) >= 0)) || !r.noMigrations(parser))
+            { Interlocked.Increment(ref r.literalPlanBypasses); return false; }
+            string text = string.IsNullOrWhiteSpace(raw) ? string.Empty : raw;
+            var value = (T)r.makeLiteralPlan(text, path);
+            error = null; parsed = value;
+            Interlocked.Increment(ref r.literalPlanHits); return true;
+        }
+        catch { Interlocked.Increment(ref r.literalPlanBypasses); return false; }
     }
 
     private void InstallLexicalArrays(Type loader, Func<string, Type> need)

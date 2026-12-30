@@ -10,7 +10,7 @@ namespace CinderboxPerformance;
 internal sealed class ScoFlatIncludePlan
 {
     internal readonly record struct Input(string? Action, string? Target, string? File, string? Name);
-    internal readonly record struct Row(int Source, bool Clone, string? Target, string? File, string? SplitName, string? FinalName);
+    internal readonly record struct Row(int Source, bool Copy, string? Target, string? File, string? SplitName, string? FinalName);
     internal sealed record Plan(Input[] Inputs, Row[] Rows)
     {
         internal long Bytes { get; } = 256 + Inputs.Sum(x => 128L + TextBytes(x.Action, x.Target, x.File, x.Name)) +
@@ -61,7 +61,7 @@ internal sealed class ScoFlatIncludePlan
             Add(text, item.Action); Add(text, item.Target); Add(text, item.File); Add(text, item.Name);
             if (text.Length > MaxPlanBytes / 2) return null;
         }
-        return CpTokenCache.Key("sco-flat-include-v1|" + identity, text.ToString());
+        return CpTokenCache.Key("sco-flat-include-v1|" + identity + "|" + System.Globalization.CultureInfo.CurrentCulture.Name, text.ToString());
     }
     internal bool TryGet(string key, Input[] input, out Plan? plan)
     {
@@ -98,12 +98,12 @@ internal sealed class ScoFlatIncludePlan
         for (int i = 0; i < input.Length; i++)
         {
             if (cursor >= plan.Rows.Length || plan.Rows[cursor].Source != i) return false;
-            bool clone = plan.Rows[cursor].Clone;
+            bool clone = plan.Rows[cursor].Copy;
             int n = 0;
             do
             {
                 Row r = plan.Rows[cursor++];
-                if (r.Clone != clone || r.FinalName == null) return false;
+                if (r.Copy != clone || r.FinalName == null) return false;
                 n++;
             } while (cursor < plan.Rows.Length && plan.Rows[cursor].Source == i);
             if ((!clone && n != 1) || (clone && n < 2)) return false;
@@ -236,7 +236,7 @@ internal sealed class ScoFlatIncludePlan
     {
         ["schema"] = 1,
         ["inputs"] = new JArray(plan.Inputs.Select(x => new JArray(x.Action, x.Target, x.File, x.Name))),
-        ["rows"] = new JArray(plan.Rows.Select(x => new JArray(x.Source, x.Clone, x.Target, x.File, x.SplitName, x.FinalName)))
+        ["rows"] = new JArray(plan.Rows.Select(x => new JArray(x.Source, x.Copy, x.Target, x.File, x.SplitName, x.FinalName)))
     };
     internal static Plan? Decode(JToken? body, Input[] input)
     {

@@ -80,6 +80,25 @@ internal static class ScoFlatTests
         ((JArray)((JArray)bad["rows"]!)[0])[0] = 1;
         Check(ScoFlatIncludePlan.Decode(bad, fields) == null, "invalid source ordinal refused");
         Check(ScoFlatIncludePlan.Decode(ScoFlatIncludePlan.Encode(plan), [new("Load", "B", null, null)]) == null, "changed source refused");
+        string rootKey = cache.Key(fields)!;
+        var childFields = new[] { new ScoFlatIncludePlan.Input("Load", "child", null, null) };
+        var childPlan = new ScoFlatIncludePlan.Plan(childFields, [new(0, false, "child", null, null, "Load child")]);
+        string childKey = cache.Key(childFields)!;
+        var tree = new ScoFlatIncludePlan.Tree { Root = rootKey };
+        tree.Record(rootKey, plan); tree.Record(childKey, childPlan);
+        cache.CompleteTree(tree);
+        var reopened = new ScoFlatIncludePlan(Path.Combine(dir, "flat-tape"), "fixture");
+        // Wait only for background publication in this managed fixture; no
+        // blocking wait is introduced on the runtime load path.
+        Check(SpinWait.SpinUntil(() =>
+        {
+            var report = JObject.FromObject(cache.Report());
+            return (int?)report["pending"] == 0;
+        }, 5000), "bounded background flat tape publication");
+        reopened.OpenTree(new(), rootKey);
+        Check(reopened.TryGet(childKey, childFields, out var warmed) && warmed!.Rows.SequenceEqual(childPlan.Rows) &&
+            (long?)JObject.FromObject(reopened.Report())["treeHits"] == 1, "persisted recursive bundle warms descendant");
+        reopened.Stop();
         cache.Stop();
         Console.WriteLine("SCO recursive flat preparation, native clone identity and persistent tape fixtures passed.");
     }

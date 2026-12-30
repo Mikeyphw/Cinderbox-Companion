@@ -48,6 +48,22 @@ internal static class CpEvaluationTransforms
         return true;
     }
 
+    internal static bool PatchLiteralPlan(List<CodeInstruction> list, ILGenerator generator, MethodInfo helper, Type managed)
+    {
+        if (list.Count == 0 || list[0].blocks.Count != 0) return false;
+        // Instance + raw + path + exact out args. The helper never changes
+        // them on refusal. Native method entry remains the branch target.
+        var native = generator.DefineLabel();
+        list[0].labels.Add(native);
+        list.InsertRange(0, new CodeInstruction[] {
+            new(OpCodes.Ldarg_0), new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_3),
+            new(OpCodes.Ldarg_S, (byte)4), new(OpCodes.Ldarg_S, (byte)5),
+            new(OpCodes.Call, helper.MakeGenericMethod(managed)), new(OpCodes.Brfalse, native),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Ret)
+        });
+        return true;
+    }
+
     internal static bool PatchFlatPreparation(List<CodeInstruction> list, MethodInfo split, MethodInfo name,
         Type patch, MethodInfo prepare, MethodInfo complete)
     {
