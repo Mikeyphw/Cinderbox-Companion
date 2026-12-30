@@ -30,7 +30,7 @@ class HierarchyContract(unittest.TestCase):
         self.assertIn("LocalFolderGrouping.DEPENDENCIES", source)
         self.assertIn("node.eligible.toSet()", source)
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
-        self.assertIn("fullSort?.sectionStarts ?: result.sectionStarts", vm)
+        self.assertIn("fullSort?.sectionStarts ?: result.sectionStarts", read("ui/viewmodels/LocalLibraryProjection.kt"))
         self.assertIn("old.folderProjection.visibleMods.map", vm)
         self.assertIn("state.folderScope != fileManager.verifiedInventoryScope()", vm)
         self.assertIn("check(eligible == requests.keys)", vm)
@@ -89,6 +89,6 @@ class HierarchyContract(unittest.TestCase):
         self.assertIn("remapFolderExpansion(request.expectedScope, plan.steps)",vm)
         projection = vm.split("private fun updateDisplayedMods()",1)[1]
         self.assertNotIn("fileManager",projection)
-        self.assertIn("state.folderExpansion",projection)
+        self.assertIn("state.folderExpansion",read("ui/viewmodels/LocalLibraryProjection.kt"))
 
 if __name__ == "__main__": unittest.main()

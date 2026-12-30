@@ -65,6 +65,9 @@ class ModFileManager(
     }
 
     private val displayManifestCache = LocalManifestCache()
+    private val inventoryWork = InventoryWorkCounters()
+    internal fun inventoryWorkSnapshot() = inventoryWork.snapshot()
+
     private val safety = ModSafety(context.filesDir, modsDir)
     private val profileTransactions = ModProfileTransaction(context.filesDir, modsDir)
     private val batchTransactions = ModBatchTransaction(context.filesDir, modsDir)
@@ -215,6 +218,12 @@ class ModFileManager(
     }
 
     fun verifiedInventoryScope(): String? = displayBinding?.key
+
+    @Synchronized internal fun closeFixtureInventory() {
+        check(modsDir.canonicalFile.toPath().startsWith(context.cacheDir.canonicalFile.toPath()))
+        inventoryWatcher.clear()
+        inventoryIndex.close()
+    }
 
     @Synchronized internal fun workspaceDeploymentScope(): String? =
         runCatching { bindingFor(archiveBackend())?.key }.getOrNull()
@@ -496,15 +505,20 @@ class ModFileManager(
     /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
     @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
 
-    private fun scanInventory(withSize: Boolean = true): List<InstalledMod> =
-        ModTreePaths.manifests(modsDir).map { folder ->
+    private fun scanInventory(withSize: Boolean = true): List<InstalledMod> {
+        inventoryWork.catalogStart()
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
+        return ModTreePaths.manifests(modsDir).map { folder ->
             requireNotNull(parseMod(folder, withSize)) { "Unreadable or invalid installed manifest: ${ModTreePaths.relative(modsDir, folder)}/manifest.json" }
         }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
+    }
 
     private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?, val categories: Set<String> = emptySet())
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
     private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false, displayCache: Boolean = false): ReviewInventory {
+        inventoryWork.strictStart()
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
         val mods = mutableListOf<InstalledMod>()
         val problems = mutableListOf<String>()
         val invalidIds = mutableSetOf<String>()
@@ -513,6 +527,7 @@ class ModFileManager(
             ArchiveWire.ManifestRow(candidate.file.relativeTo(modsDir).invariantSeparatorsPath,
                 candidate.validLayout, candidate.file.readText(), ModConfigBytes.present(candidate.file.parentFile!!))
         }
+        inventoryWork.strictRows(rows.size)
         for (candidate in rows) {
             val relative = candidate.path
             val text = candidate.text
@@ -551,6 +566,7 @@ class ModFileManager(
     private fun parseMod(folder: File, withSize: Boolean = true): InstalledMod? {
         val manifestFile = File(folder, "manifest.json")
         if (!manifestFile.exists()) return null
+        inventoryWork.folderRead()
         val manifest = parser.parse(manifestFile.readText()) ?: return null
         val relative = ModTreePaths.relative(modsDir, folder)
         val enabled = !ModTreePaths.disabled(relative) && !folder.name.endsWith(DISABLED_SUFFIX)
@@ -610,6 +626,8 @@ class ModFileManager(
             "Previous profile operation does not match the reviewed inverse"
         }
         if (physical.kind.profileRename) {
+            inventoryWork.scopedWitness(physical.moves.size)
+            LocalLibraryTrace.counters(inventoryWork.snapshot())
             val byFolder = current.associateBy { it.folderName }
             check(physical.manifestFingerprints == physical.moves.map { move ->
                 ModCompatibility.fingerprint(listOf(requireNotNull(byFolder[move.from])))
@@ -658,6 +676,7 @@ class ModFileManager(
         val guards = plan.membershipGuardIds.sorted().map { id ->
             requireNotNull(byId[id]?.singleOrNull()).also { check(it.enabled) }
         }
+        inventoryWork.prerequisiteWitness(guards.size)
         val actual = profileFolderEngine(provider).first.manifestFingerprints(guards.map { it.folderName })
         check(actual == guards.map { ModCompatibility.fingerprint(listOf(it)) }) {
             "A required enabled mod changed; refresh the inventory and retry"
@@ -1257,6 +1276,8 @@ class ModFileManager(
         val observation = DirectInventoryObservation.observe(modsDir, prior, forceManifestRead, scopedPaths) {
             displayManifestCache.parse(it, parser::parse)
         }
+        inventoryWork.directDisplay(observation.scoped, observation.manifestsRead, observation.reused, observation.manifestReadBytes)
+        LocalLibraryTrace.counters(inventoryWork.snapshot())
         check(bindingFor(backend) == binding) { "Mods root changed during observation" }
         // Legacy suffix folders remain disabled; display never migrates/renames them.
         return DisplayObservation(binding, observation.records, observation.categories)

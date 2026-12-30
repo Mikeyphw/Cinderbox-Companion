@@ -35,6 +35,8 @@ import com.sdvsync.ui.viewmodels.ModManagerState
 import java.text.DateFormat
 import java.util.Date
 
+private val NEXUS_INSTALL_SOURCE = Regex("(?i)^nexus:([1-9][0-9]{0,11})$")
+
 internal fun localModRowKey(mod: InstalledMod, duplicate: Boolean = false): String {
     mod.localInstanceId?.let { return "instance:$it" }
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
@@ -42,6 +44,7 @@ internal fun localModRowKey(mod: InstalledMod, duplicate: Boolean = false): Stri
 }
 
 /** Narrow row inputs: unrelated inventory or queue changes do not become row inputs. */
+@Immutable
 internal data class LocalModRowPresentation(
     val selection: Boolean,
     val selected: Boolean,
@@ -106,8 +109,10 @@ internal fun LocalModInlineRow(
     val selection = presentation.selection
     val open = expanded
     val blocking = duplicate || issues.any { it.blocking }
-    val nexusId = ProfileWorkspacePolicy.nexusId(mod)
-        ?: mod.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
+    val nexusId = if (open) remember(mod.manifest.updateKeys, mod.installedFrom) {
+        ProfileWorkspacePolicy.nexusId(mod)
+            ?: mod.installedFrom?.let { NEXUS_INSTALL_SOURCE.matchEntire(it)?.groupValues?.get(1) }
+    } else null
     val uriHandler = LocalUriHandler.current
     Column(Modifier.fillMaxWidth()
         .background(if (presentation.selected) Dark.Forest.copy(alpha = 0.12f) else if (open) Dark.Ink.copy(alpha = 0.055f) else Color.Transparent, RoundedCornerShape(12.dp))

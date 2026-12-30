@@ -11,7 +11,8 @@ import java.nio.file.attribute.BasicFileAttributes
 /** Display-only metadata reconciliation. Explicit refresh bypasses every timestamp
  * shortcut; strict write/health paths still use their independent physical witnesses. */
 internal object DirectInventoryObservation {
-    data class Observation(val records: List<InventoryRecord>, val manifestsRead: Int, val reused: Int, val categories: Set<String> = emptySet())
+    data class Observation(val records: List<InventoryRecord>, val manifestsRead: Int, val reused: Int, val categories: Set<String> = emptySet(),
+        val scoped: Boolean = false, val manifestReadBytes: Long = 0)
     private fun attrs(file: File): BasicFileAttributes =
         Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
@@ -29,6 +30,7 @@ internal object DirectInventoryObservation {
         val old = prior?.records.orEmpty().associateBy { it.mod.folderName }
         var read = 0
         var reused = 0
+        var readBytes = 0L
         // Normalize observer events inside a known mod to its leaf. A manifest
         // appearing in an organizational folder turns the whole subtree into a mod.
         val scopes = if (prior == null || force || changedPaths.isEmpty() || changedPaths.size > 64) emptySet()
@@ -78,6 +80,7 @@ internal object DirectInventoryObservation {
                 cached.mod.manifest
             } else {
                 read++
+                readBytes += before.size
                 val bytes = ByteArray(before.size.toInt())
                 Files.newInputStream(file,READ,NOFOLLOW_LINKS).use { stream ->
                     val input = DataInputStream(stream)
@@ -100,6 +103,6 @@ internal object DirectInventoryObservation {
         val categories = if (scoped) prior!!.categories.filterNot { path ->
             scopes.any { path == it || path.startsWith("$it/") }
         }.toSet() + observedCategories else observedCategories
-        return Observation(unchanged + rows,read,reused, categories)
+        return Observation(unchanged + rows,read,reused, categories, scoped, readBytes)
     }
 }

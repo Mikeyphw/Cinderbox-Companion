@@ -22,18 +22,18 @@ internal fun rememberLocalLibraryScroll(model: ModManagerViewModel, state: ModMa
             LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
         }
     }
-    val keys = remember(state.folderProjection.rows, duplicates) {
-        state.folderProjection.rows.map { localFolderRowKey(it, duplicates) }
+    val positions = remember(state.folderProjection.rows, duplicates) {
+        state.folderProjection.rows.mapIndexed { index, row -> localFolderRowKey(row, duplicates) to index }.toMap()
     }
-    val currentKeys by rememberUpdatedState(keys)
+    val currentKeys by rememberUpdatedState(positions)
     val ready by rememberUpdatedState(!state.projectionPending && !state.isLoading && state.error == null)
     LaunchedEffect(model, scope, surface, scroll) {
         if (scope == null) return@LaunchedEffect
         snapshotFlow { ready && scroll.layoutInfo.totalItemsCount > 0 &&
             scroll.layoutInfo.totalItemsCount >= currentKeys.size + trailingItems }.first { it }
         if (saved?.key != null) {
-            val index = currentKeys.indexOf(saved.key)
-            if (index >= 0) {
+            val index = currentKeys[saved.key]
+            if (index != null) {
                 val prefix = scroll.layoutInfo.totalItemsCount - currentKeys.size - trailingItems
                 scroll.scrollToItem((prefix + index).coerceAtLeast(0), saved.offset)
             }

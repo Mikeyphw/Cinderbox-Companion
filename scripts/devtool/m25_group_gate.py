@@ -23,8 +23,9 @@ for forbidden in ('renameTo(', 'enableMod(', 'disableMod(', 'applyProfileSafely(
 for name in ('selectionMode:', 'selectedModIds:', 'bulkPreview:', 'setGroupMode(',
              'selectVisibleMods(', 'clearModSelection(', 'toggleSelectedMod(',
              'previewSelectedMods(', 'dismissBulkPreview(',
-             'ModSelectionPolicy.matches(', 'selectedModIds = emptySet()'):
+             'selectedModIds = emptySet()'):
     assert name in vm, name
+assert 'ModSelectionPolicy.matches(' in read('app/src/main/java/com/sdvsync/ui/viewmodels/LocalLibraryProjection.kt')
 for name in ('Group mods:', 'Select visible', 'Clear selection', 'Enable selected',
              'Disable selected', 'model.changeSelectedWorkspaceMembership(', 'model.executeOrganization(',
              'viewModel.toggleSelectedMod(', 'selected.size'):

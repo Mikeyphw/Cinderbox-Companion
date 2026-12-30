@@ -64,10 +64,10 @@ object LocalFolderHierarchy {
         // Section starts are generated in sorted order. Capture every full row's
         // section separately from the filtered list so sort grouping remains whole-group.
         var section = "Other"
-        val sectionByPath = all.associate { mod ->
+        val sectionByPath = if (grouping == LocalFolderGrouping.SORT) all.associate { mod ->
             sections[mod.folderName]?.let { section = it }
             mod.folderName to section
-        }
+        } else emptyMap()
         fun path(mod: InstalledMod): List<Segment> = when (grouping) {
             LocalFolderGrouping.PHYSICAL -> physical(mod.folderName.substringBeforeLast('/', ""))
             LocalFolderGrouping.AUTHOR -> mod.manifest.author.trim().ifEmpty { "Unknown author" }.let { virtual(id(it), it) }
@@ -101,18 +101,22 @@ object LocalFolderHierarchy {
         }
         if (grouping == LocalFolderGrouping.PHYSICAL) physicalCategories.forEach { nodes(physical(it)) }
         // SORT receives section starts from the full sorted catalog, not the filter.
+        val chains = HashMap<String, List<Node>>(all.size)
         for (mod in all) {
             val key = id(mod.manifest.uniqueID)
             val unique = byId[key]?.size == 1 && AdvancedLoadoutPolicy.validId(key)
-            for (node in nodes(path(mod))) {
+            val enabled = desired(mod)
+            val chain = nodes(path(mod))
+            chains[mod.folderName] = chain
+            for (node in chain) {
                 node.total++
-                if (desired(mod)) node.enabled++
+                if (enabled) node.enabled++
                 if (mod.enabled) node.deployedEnabled++
-                if (unique && node.eligible.add(key) && desired(mod)) node.eligibleEnabled++
+                if (unique && node.eligible.add(key) && enabled) node.eligibleEnabled++
             }
         }
         for (mod in matching) {
-            val chain = nodes(path(mod))
+            val chain = chains[mod.folderName] ?: nodes(path(mod))
             chain.forEach { it.matching++ }
             (chain.lastOrNull() ?: root).mods += mod
         }

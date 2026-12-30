@@ -35,10 +35,10 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
         return ordered to (nodes - ordered.toSet())
     }
 
-    private fun closure(seed: String, neighbors: (String) -> Collection<String>): Set<String> {
+    private fun closure(seeds: Collection<String>, neighbors: (String) -> Collection<String>): Set<String> {
         val visited = linkedSetOf<String>()
         val pending = ArrayDeque<String>()
-        pending.add(seed)
+        seeds.forEach(pending::addLast)
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
             if (visited.add(id)) neighbors(id).forEach(pending::addLast)
@@ -46,9 +46,11 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
         return visited
     }
 
-    fun prerequisiteClosure(ids: Set<String>): Set<String> = ids.flatMap { closure(it) { id -> forward[id].orEmpty().keys } }.toSet()
+    private fun closure(seed: String, neighbors: (String) -> Collection<String>) = closure(listOf(seed), neighbors)
 
-    fun dependentClosure(ids: Set<String>): Set<String> = ids.flatMap { closure(it) { id -> reverse[id].orEmpty() } }.toSet()
+    fun prerequisiteClosure(ids: Set<String>): Set<String> = closure(ids) { id -> forward[id].orEmpty().keys }
+
+    fun dependentClosure(ids: Set<String>): Set<String> = closure(ids) { id -> reverse[id].orEmpty() }
 
     private fun problem(id: String): String? {
         if (!AdvancedLoadoutPolicy.validId(id)) return "Invalid required mod ID: $id"

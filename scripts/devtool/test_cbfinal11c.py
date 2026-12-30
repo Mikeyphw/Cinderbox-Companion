@@ -38,7 +38,7 @@ class Final11C(unittest.TestCase):
             self.assertNotIn("selectedModIds = emptySet()", body)
         projection = vm.split("private fun updateDisplayedMods()", 1)[1]
         self.assertIn("Dispatchers.Default", projection)
-        self.assertIn("LocalModSortPolicy.project(mods, state.installedMods", projection)
+        self.assertIn("LocalModSortPolicy.project(mods, state.installedMods", read("ui/viewmodels/LocalLibraryProjection.kt"))
         self.assertIn("sectionStarts = result.sectionStarts", projection)
         self.assertNotIn("fileManager", projection)
         for forbidden in ("java.io.File", "walk(", "listFiles(", "ModFileManager", "dataStore", "http"):

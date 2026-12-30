@@ -57,7 +57,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         projection = vm.split("private fun updateDisplayedMods()", 1)[1]
         self.assertIn("launch(Dispatchers.Default)", projection)
-        self.assertIn("LocalModSearch.Index(", projection)
+        self.assertIn("LocalModSearch.Index(", read("ui/viewmodels/LocalLibraryProjection.kt"))
         self.assertIn("generation != projectionGeneration.get()", projection)
         self.assertIn("projectionInputs(current) != projectionInputs(state)", projection)
         self.assertIn("current.selectedModIds.intersect(selectableIds)", projection)
