@@ -22,24 +22,26 @@ internal sealed class CpIncludeStructure
     private readonly Func<object, bool> getBraces;
     private readonly Func<object, Array> getParts;
     private readonly Func<Node[], Array> buildParts;
-    private readonly Func<object?, object> makeSingle;
+    private readonly Func<object?, object> makeSingle, makeSingleArray;
     private readonly Func<Array, object> makeList;
     private readonly object gate = new();
     private enum Kind { Literal, Token, Input }
     private sealed record Node(Kind Kind, string Text, bool Implied, Node[]? Parts);
     private readonly record struct Key(string Raw, bool Implied, bool Trim);
-    private sealed record Entry(Key Key, Node[] Nodes, long Bytes);
+    private sealed record Entry(Key Key, Node[] Nodes, long Bytes, long NativeTicks)
+    { internal long ReplayTicks, Samples, ArrayTicks, ArraySamples; }
     private readonly Dictionary<Key, LinkedListNode<Entry>> index = new();
     private readonly LinkedList<Entry> lru = new();
     private const int HistoryLimit = 8192;
     private const long HistoryBudget = 4L * 1024 * 1024;
-    private sealed record Seen(Key Key, long Bytes, bool Rejected);
+    private sealed record Seen(Key Key, long Bytes, bool Rejected, long NativeTicks);
     private readonly Dictionary<Key, LinkedListNode<Seen>> history = new();
     private readonly LinkedList<Seen> recent = new();
     private int entryLimit;
     private long byteLimit, historyBytes, firstSeen, repeatSeen, suppressed, growths;
     private volatile bool enabled = true;
-    private long bytes, fast, hits, misses, stores, evictions, rejected, failures, replayTicks, captureTicks, originalTicks, originalCalls;
+    private long directArrays;
+    private long bytes, fast, hits, misses, stores, evictions, rejected, failures, replayTicks, captureTicks, originalTicks, originalCalls, economicRefusals;
 
     internal CpIncludeStructure(Type tokenInterface, Type literalType, Type tokenType, Type inputType,
         int maxEntries = 4096, long maxBytes = 8L * 1024 * 1024, int initialEntries = 512, long initialBytes = 2L * 1024 * 1024)
@@ -77,6 +79,8 @@ internal sealed class CpIncludeStructure
             .MakeGenericMethod(tokenInterface).CreateDelegate<Func<Array, object>>();
         makeSingle = typeof(CpIncludeStructure).GetMethod(nameof(MakeSingle), BindingFlags.Static | BindingFlags.NonPublic)!
             .MakeGenericMethod(tokenInterface).CreateDelegate<Func<object?, object>>();
+        makeSingleArray = typeof(CpIncludeStructure).GetMethod(nameof(MakeSingleArray), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(tokenInterface).CreateDelegate<Func<object?, object>>();
         buildParts = typeof(CpIncludeStructure).GetMethod(nameof(BuildParts), BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(tokenInterface).CreateDelegate<Func<Node[], Array>>(this);
     }
@@ -94,6 +98,7 @@ internal sealed class CpIncludeStructure
             ? p : throw new InvalidOperationException("lexical property shape: " + name);
     }
     private static object MakeList<T>(Array items) => new LinkedList<T>((T[])items);
+    private static object MakeSingleArray<T>(object? item) => item == null ? Array.Empty<T>() : new T[] { (T)item };
     private static object MakeSingle<T>(object? item)
     {
         var list = new LinkedList<T>();
@@ -114,7 +119,7 @@ internal sealed class CpIncludeStructure
     private object SimpleResult(string text, bool implied, bool trim) =>
         makeSingle(implied ? makeToken(text, null, true) : trim && text.Length == 0 ? null : makeLiteral(text));
 
-    internal bool TryReplay(string? raw, bool implied, bool trim, out object? result)
+    internal bool TryReplay(string? raw, bool implied, bool trim, out object? result, bool directArray = false)
     {
         result = null;
         if (!enabled || raw == null || raw.Length > MaxInput) return false;
@@ -123,22 +128,41 @@ internal sealed class CpIncludeStructure
         {
             if (Simple(raw, implied, trim, out string text))
             {
-                result = SimpleResult(text, implied, trim);
+                result = directArray
+                    ? makeSingleArray(implied ? makeToken(text, null, true) : trim && text.Length == 0 ? null : makeLiteral(text))
+                    : SimpleResult(text, implied, trim);
                 Interlocked.Increment(ref fast);
             }
             else
             {
-                Node[] plan;
+                Entry cached;
                 lock (gate)
                 {
                     if (!enabled) return false;
                     if (!index.TryGetValue(new Key(raw, implied, trim), out var entry)) { misses++; return false; }
                     lru.Remove(entry); lru.AddFirst(entry);
-                    plan = entry.Value.Nodes;
+                    cached = entry.Value;
                 }
-                result = Materialize(plan);
+                result = directArray ? buildParts(cached.Nodes) : Materialize(cached.Nodes);
                 Interlocked.Increment(ref hits);
+                if (cached.NativeTicks > 0 && (directArray ? Interlocked.Read(ref cached.ArraySamples) : Interlocked.Read(ref cached.Samples)) < 4)
+                {
+                    long elapsed = Stopwatch.GetTimestamp() - start;
+                    long total = directArray ? Interlocked.Add(ref cached.ArrayTicks, elapsed) : Interlocked.Add(ref cached.ReplayTicks, elapsed);
+                    long n = directArray ? Interlocked.Increment(ref cached.ArraySamples) : Interlocked.Increment(ref cached.Samples);
+                    // Only judge comparable native/replay observations of this
+                    // exact input and flags; separate direct-array and list paths.
+                    if (n == 4 && total / n >= cached.NativeTicks)
+                    {
+                        lock (gate)
+                        {
+                            if (index.TryGetValue(cached.Key, out var node) && ReferenceEquals(node.Value, cached))
+                            { Remove(node); Remember(cached.Key, true); economicRefusals++; }
+                        }
+                    }
+                }
             }
+            if (directArray) Interlocked.Increment(ref directArrays);
             Interlocked.Add(ref replayTicks, Stopwatch.GetTimestamp() - start);
             return true;
         }
@@ -162,14 +186,16 @@ internal sealed class CpIncludeStructure
         Interlocked.Add(ref originalTicks, Stopwatch.GetTimestamp() - start);
     }
 
-    internal void Capture(string raw, bool implied, bool trim, object original)
+    internal void Capture(string raw, bool implied, bool trim, object original, long nativeTicks = 0)
     {
         if (!enabled || raw.Length > MaxInput || original.GetType() != listType || Simple(raw, implied, trim, out _)) return;
         var key = new Key(raw, implied, trim);
+        long baseline = nativeTicks;
         lock (gate)
         {
             if (!enabled || maxEntries <= 0 || index.ContainsKey(key)) return;
-            if (!history.TryGetValue(key, out var seen)) { firstSeen++; Remember(key, false); return; }
+            if (!history.TryGetValue(key, out var seen)) { firstSeen++; Remember(key, false, nativeTicks); return; }
+            if (seen.Value.NativeTicks > 0 && nativeTicks > 0) baseline = Math.Min(seen.Value.NativeTicks, nativeTicks);
             recent.Remove(seen); recent.AddFirst(seen);
             if (seen.Value.Rejected) { suppressed++; return; }
             repeatSeen++;
@@ -193,7 +219,7 @@ internal sealed class CpIncludeStructure
                 if (grew) growths++;
                 while (lru.Last is { } last && (index.Count >= entryLimit || bytes > byteLimit - cost))
                 { Remove(last); evictions++; }
-                index.Add(key, lru.AddFirst(new Entry(key, plan, cost)));
+                index.Add(key, lru.AddFirst(new Entry(key, plan, cost, baseline)));
                 bytes += cost; stores++;
             }
         }
@@ -288,13 +314,13 @@ internal sealed class CpIncludeStructure
     }
     private void Remove(LinkedListNode<Entry> entry)
     { index.Remove(entry.Value.Key); lru.Remove(entry); bytes -= entry.Value.Bytes; }
-    private void Remember(Key key, bool failed)
+    private void Remember(Key key, bool failed, long nativeTicks = 0)
     {
         long cost = 192 + 2L * key.Raw.Length;
         if (history.Remove(key, out var old)) { recent.Remove(old); historyBytes -= old.Value.Bytes; }
         while (recent.Last is { } tail && (history.Count >= HistoryLimit || historyBytes > HistoryBudget - cost))
         { history.Remove(tail.Value.Key); recent.Remove(tail); historyBytes -= tail.Value.Bytes; }
-        history.Add(key, recent.AddFirst(new Seen(key, cost, failed))); historyBytes += cost;
+        history.Add(key, recent.AddFirst(new Seen(key, cost, failed, nativeTicks))); historyBytes += cost;
     }
     internal void Stop() { lock (gate) { enabled = false; index.Clear(); lru.Clear(); history.Clear(); recent.Clear(); bytes = historyBytes = 0; } }
     internal object Report()
@@ -302,7 +328,7 @@ internal sealed class CpIncludeStructure
         lock (gate) return new { fast = Interlocked.Read(ref fast), hits = Interlocked.Read(ref hits), misses, stores, evictions,
             rejected = Interlocked.Read(ref rejected), failures = Interlocked.Read(ref failures), entries = index.Count,
             estimatedBytes = bytes, maxEntries, maxBytes, entryLimit, byteLimit, firstSeen, repeatSeen, suppressed, growths,
-            historyEntries = history.Count, historyBytes, historyLimit = HistoryLimit, historyBudget = HistoryBudget, compiledDelegates = true, originalCalls = Interlocked.Read(ref originalCalls),
+            economicRefusals, directArrays, historyEntries = history.Count, historyBytes, historyLimit = HistoryLimit, historyBudget = HistoryBudget, compiledDelegates = true, originalCalls = Interlocked.Read(ref originalCalls),
             originalMs = Math.Round(Interlocked.Read(ref originalTicks) * 1000d / Stopwatch.Frequency, 3),
             replayMs = Math.Round(Interlocked.Read(ref replayTicks) * 1000d / Stopwatch.Frequency, 3),
             captureMs = Math.Round(Interlocked.Read(ref captureTicks) * 1000d / Stopwatch.Frequency, 3) };

@@ -6,7 +6,7 @@ MOD = Path(__file__).resolve().parents[2] / 'bridge/CinderboxPerformance'
 class CpHotfixes(unittest.TestCase):
     def test_lexical_frequency_and_delegate_contract(self):
         source = (MOD / 'CpIncludeStructure.cs').read_text()
-        for marker in ('HistoryLimit = 8192', 'HistoryBudget = 4L * 1024 * 1024', 'firstSeen++; Remember(key, false); return;', 'repeatSeen++', 'entryLimit * 2', 'byteLimit * 2', 'IsDynamicCodeCompiled', '.Compile()', 'makeSingle(', 'buildParts(node.Parts)', 'history.Clear()'):
+        for marker in ('HistoryLimit = 8192', 'HistoryBudget = 4L * 1024 * 1024', 'firstSeen++; Remember(key, false, nativeTicks); return;', 'repeatSeen++', 'entryLimit * 2', 'byteLimit * 2', 'IsDynamicCodeCompiled', '.Compile()', 'makeSingle(', 'buildParts(node.Parts)', 'history.Clear()'):
             self.assertIn(marker, source)
         for forbidden in ('literalCtor.Invoke', 'tokenCtor.Invoke', 'inputCtor.Invoke', 'result.SetValue', 'textProp.GetValue'):
             self.assertNotIn(forbidden, source)

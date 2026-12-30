@@ -11,7 +11,8 @@ internal sealed class ScoDependencyRuntime
 {
     private const string Owner = "Mikeyphw.CinderboxPerformance.SCO06";
     private readonly Harmony harmony = new(Owner);
-    private readonly ScoDependencyCache cache = new();
+    private readonly ScoDependencyCache cache = new(adaptive: true);
+    private readonly ScoWorkEconomics economics = new(32);
     private readonly Type immutableType;
     private readonly MethodInfo target;
     private readonly MethodInfo[] guards, mutations;
@@ -74,7 +75,7 @@ internal sealed class ScoDependencyRuntime
             try { active?.cache.EndMutation(__state); } catch { if (active != null) active.enabled = false; }
         return __exception;
     }
-    private sealed record Measurement(ScoDependencyCache.Request Request, long Start);
+    private readonly record struct Measurement(ScoDependencyCache.Request? Request, long Start, bool Sample);
     private static bool Prefix(object __0, object __1, ref object __result, out Measurement? __state)
     {
         __state = null;
@@ -82,13 +83,24 @@ internal sealed class ScoDependencyRuntime
         if (r?.enabled != true || __0 is not IReadOnlySet<string> names || __0.GetType() != r.immutableType) return true;
         try
         {
+            if (!r.economics.ShouldAttempt)
+            {
+                if (r.economics.ShouldSample) __state = new Measurement(null, System.Diagnostics.Stopwatch.GetTimestamp(), true);
+                else r.economics.Bypass();
+                return true;
+            }
             long guardStart = System.Diagnostics.Stopwatch.GetTimestamp();
             bool foreign = r.guards.Any(Foreign);
-            Interlocked.Add(ref r.guardTicks, System.Diagnostics.Stopwatch.GetTimestamp() - guardStart);
+            long elapsedGuard = System.Diagnostics.Stopwatch.GetTimestamp() - guardStart;
+            Interlocked.Add(ref r.guardTicks, elapsedGuard);
             if (foreign) { r.enabled = false; return true; }
-            if (!r.cache.TryGet(__1, names, out var value, out var request))
+            if (!r.economics.AcceptGuard(elapsedGuard)) return true;
+            long lookupStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool hit = r.cache.TryGet(__1, names, out var value, out var request);
+            r.economics.ObserveLookup(System.Diagnostics.Stopwatch.GetTimestamp() - lookupStart);
+            if (!hit)
             {
-                if (request != null) __state = new(request, System.Diagnostics.Stopwatch.GetTimestamp());
+                __state = new Measurement(request, System.Diagnostics.Stopwatch.GetTimestamp(), false);
                 return true;
             }
             __result = value!; return false;
@@ -98,16 +110,19 @@ internal sealed class ScoDependencyRuntime
     private static void Postfix(object __result, Measurement? __state)
     {
         var r = active;
-        if (r?.enabled != true || __state == null || __result?.GetType() != r.immutableType || __result is not IReadOnlySet<string> names) return;
+        if (r?.enabled != true || __state is not Measurement measurement) return;
         try
         {
             Interlocked.Increment(ref r.nativeCalls);
-            Interlocked.Add(ref r.nativeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - __state.Start);
-            r.cache.Put(__state.Request, names);
+            long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - measurement.Start;
+            Interlocked.Add(ref r.nativeTicks, ticks);
+            if (measurement.Sample) r.economics.ObserveNative(ticks);
+            if (measurement.Request != null && __result?.GetType() == r.immutableType && __result is IReadOnlySet<string> names)
+                r.cache.Put(measurement.Request, names);
         }
         catch { r.enabled = false; }
     }
-    internal object Report() => new { enabled, counters = cache.Report(), nativeCalls, nativeMs = nativeTicks * 1000d / System.Diagnostics.Stopwatch.Frequency, guardMs = guardTicks * 1000d / System.Diagnostics.Stopwatch.Frequency };
+    internal object Report() => new { enabled, counters = cache.Report(), economics = economics.Report(), nativeCalls, nativeMs = nativeTicks * 1000d / System.Diagnostics.Stopwatch.Frequency, guardMs = guardTicks * 1000d / System.Diagnostics.Stopwatch.Frequency };
     internal void Stop()
     {
         enabled = false;

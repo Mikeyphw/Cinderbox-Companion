@@ -66,6 +66,13 @@ internal static class EvaluationTests
         var splitIl = FixtureInstructions.Read(splitMethod);
         Check(CpEvaluationTransforms.PatchPathSplits(splitIl, typeof(SplitLexerFixture).GetMethod(nameof(SplitLexerFixture.SplitLexically))!,
             typeof(EvaluationTests).GetMethod(nameof(NormalizeFixture), BindingFlags.Static | BindingFlags.NonPublic)!), "two native path split IL sequences");
+        var lexFixture = typeof(EvaluationTests).GetMethod(nameof(LexicalFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        Check(CpEvaluationTransforms.PatchLexicalArray(FixtureInstructions.Read(lexFixture),
+            typeof(SplitLexerFixture).GetMethod(nameof(SplitLexerFixture.ParseBits))!, typeof(string),
+            typeof(EvaluationTests).GetMethod(nameof(LexReplacement), BindingFlags.Static | BindingFlags.NonPublic)!), "exact lexical array IL");
+        var orderFixture = typeof(EvaluationTests).GetMethod(nameof(OrderFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        Check(CpEvaluationTransforms.PatchConditionOrder(FixtureInstructions.Read(orderFixture),
+            typeof(EvaluationTests).GetMethod(nameof(OrderReplacement), BindingFlags.Static | BindingFlags.NonPublic)!), "condition rank IL");
         // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
         // This qualifies IL matching without relying on desktop detours or game DLLs.
         var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
@@ -128,6 +135,7 @@ internal static class EvaluationTests
 
     private sealed class SplitLexerFixture
     {
+        public IEnumerable<string> ParseBits(string? raw, bool implied = false, bool trim = false) => [raw ?? ""];
         public IEnumerable<string> SplitLexically(string? value, string delimiter = ",", bool ignore = true, bool trim = true) =>
             (value ?? "").Split(delimiter, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     }
@@ -137,6 +145,14 @@ internal static class EvaluationTests
         string[] files = lexer.SplitLexically(fromFile).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return (targets, files);
     }
+    private static string[] LexicalFixture(SplitLexerFixture lexer, string raw) => lexer.ParseBits(raw).ToArray();
+    private static T[] LexReplacement<T>(object lexer, string raw, bool implied, bool trim) =>
+        ((IEnumerable<T>)(object)((SplitLexerFixture)lexer).ParseBits(raw, implied, trim)).ToArray();
+    private static IOrderedEnumerable<KeyValuePair<string, string?>> OrderFixture(
+        IEnumerable<KeyValuePair<string, string?>> input, Func<KeyValuePair<string, string?>, int> selector) => input.OrderBy(selector);
+    private static IOrderedEnumerable<KeyValuePair<string, string?>> OrderReplacement(
+        IEnumerable<KeyValuePair<string, string?>> input, Func<KeyValuePair<string, string?>, int> selector) => ScoConstructionPlans.Order(input, selector, true);
+
     private static string[] NormalizeFixture(object lexer, string raw, string delimiter, bool ignore, bool trim) =>
         ((SplitLexerFixture)lexer).SplitLexically(raw, delimiter, ignore, trim).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 

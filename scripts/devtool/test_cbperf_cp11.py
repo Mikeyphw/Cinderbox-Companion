@@ -18,7 +18,7 @@ class Cp11(unittest.TestCase):
                        "StructurePostfix", "StructureActive", "structure?.Stop()"):
             self.assertIn(marker, runtime)
         for marker in ("MaxNodes", "MaxDepth", "maxEntries", "maxBytes", "private sealed record Node",
-                       "new LinkedList<T>", "original.GetType() != listType", "Materialize(plan)",
+                       "new LinkedList<T>", "original.GetType() != listType", "Materialize(cached.Nodes)",
                        "new Key(raw, implied, trim)", "index.Clear()", "originalMs", "replayMs", "captureMs"):
             self.assertIn(marker, ops)
         self.assertNotIn("File.", ops)

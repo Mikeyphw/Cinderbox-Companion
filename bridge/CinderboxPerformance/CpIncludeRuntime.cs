@@ -21,7 +21,11 @@ internal sealed class CpIncludeRuntime
     private readonly ScoPathCache paths = new();
     private Func<object, string?, string, bool, bool, IEnumerable<string>>? nativeSplit;
     private static Func<object, string?, string, bool, bool, IEnumerable<string>>? pathFallback;
-    private MethodInfo? splitIterator, rawTokenText, placeholders;
+    private MethodInfo? splitIterator, rawTokenText, placeholders, conditionOrder;
+    private string conditionOrderReason = "disabled", lexicalArrayReason = "disabled";
+    private readonly List<MethodInfo> lexicalArrayTargets = new();
+    private static Func<object, string?, bool, bool, object>? lexicalArrayFallback;
+    [ThreadStatic] private static bool fusedLexRead;
     private Func<object?, bool, Func<object, Array?>, object>? enumeratePlaceholders;
     private Func<object, Array?>? tokenChildren;
     private Func<object, object?>[]? validationGetters;
@@ -41,7 +45,7 @@ internal sealed class CpIncludeRuntime
     private MethodInfo? parseBits;
     private string structureReason = "disabled", constructionReason = "disabled";
     private string lexicalReason = "not installed", validationReason = "not installed";
-    private long scopes, refusedScopes, failures;
+    private long scopes, refusedScopes, failures, scopeGuardTicks;
 
     private CpIncludeRuntime(Type include, Type model, MethodInfo load, MethodInfo split, MethodInfo validate, MethodBase[] guards)
     {
@@ -106,6 +110,8 @@ internal sealed class CpIncludeRuntime
                 adapter.InstallPathSplits(loader);
                 adapter.InstallExpressionTraversal(Need);
                 adapter.InstallValidationGetters();
+                adapter.InstallConditionOrder(loader);
+                adapter.InstallLexicalArrays(loader, Need);
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -134,6 +140,91 @@ internal sealed class CpIncludeRuntime
         }
         catch { r.constructionReason = "refused"; return original; }
     }
+
+    private void InstallLexicalArrays(Type loader, Func<string, Type> need)
+    {
+        if (!structureInstalled || parseBits == null) return;
+        try
+        {
+            var self = Expression.Parameter(typeof(object));
+            var raw = Expression.Parameter(typeof(string));
+            var implied = Expression.Parameter(typeof(bool));
+            var trim = Expression.Parameter(typeof(bool));
+            lexicalArrayFallback = Expression.Lambda<Func<object, string?, bool, bool, object>>(
+                Expression.Convert(Expression.Call(Expression.Convert(self, parseBits.DeclaringType!), parseBits, raw, implied, trim), typeof(object)),
+                self, raw, implied, trim).Compile();
+            var parser = need("TokenParser");
+            var targets = new[] {
+                loader.GetMethods(BindingFlags.NonPublic | BindingFlags.Instance).Single(m => m.Name == "TryParseCondition"),
+                parser.GetMethods(BindingFlags.Public | BindingFlags.Instance).Single(m => m.Name == "TryParseString")
+            };
+            foreach (var target in targets)
+            {
+                if (Foreign(target)) continue;
+                lexicalArrayTargets.Add(target);
+                harmony.Patch(target, transpiler: Hook(nameof(LexicalArrayTranspiler)));
+            }
+        }
+        catch (Exception ex) { lexicalArrayReason = "refused: " + ex.GetType().Name; }
+    }
+    private static IEnumerable<CodeInstruction> LexicalArrayTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r?.parseBits == null || Foreign(__originalMethod)) return original;
+        try
+        {
+            var list = original.Select(c => new CodeInstruction(c)).ToList();
+            var lex = r.parseBits.ReturnType.GetGenericArguments().Single();
+            var helper = typeof(CpIncludeRuntime).GetMethod(nameof(ParseLexicalArray), BindingFlags.NonPublic | BindingFlags.Static)!;
+            if (!CpEvaluationTransforms.PatchLexicalArray(list, r.parseBits, lex, helper)) return original;
+            r.lexicalArrayReason = "installed: direct fresh lexical arrays";
+            return list;
+        }
+        catch { return original; }
+    }
+    private static T[] ParseLexicalArray<T>(object lexer, string? raw, bool implied, bool trim)
+    {
+        var r = active;
+        if (r?.structureInstalled == true && includeScope && r.structure != null &&
+            r.structure.TryReplay(raw, implied, trim, out var materialized, directArray: true))
+            return (T[])materialized!;
+        bool previous = fusedLexRead; fusedLexRead = true;
+        try { return ((IEnumerable<T>)lexicalArrayFallback!(lexer, raw, implied, trim)).ToArray(); }
+        finally { fusedLexRead = previous; }
+    }
+
+    private void InstallConditionOrder(Type loader)
+    {
+        try
+        {
+            conditionOrder = loader.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .Single(m => m.Name == "TryParseConditions");
+            if (conditionOrder.ReturnType != typeof(bool) || Foreign(conditionOrder))
+            { conditionOrderReason = "foreign or unsupported native condition parser"; return; }
+            harmony.Patch(conditionOrder, transpiler: Hook(nameof(ConditionOrderTranspiler)));
+        }
+        catch (Exception ex)
+        { conditionOrderReason = "refused: " + ex.GetType().Name; if (conditionOrder != null) Unpatch(conditionOrder); }
+    }
+    private static IEnumerable<CodeInstruction> ConditionOrderTranspiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var original = instructions.ToList();
+        var r = active;
+        if (r?.conditionOrder == null) return original;
+        try
+        {
+            var candidate = original.Select(c => new CodeInstruction(c)).ToList();
+            var helper = typeof(CpIncludeRuntime).GetMethod(nameof(OrderConditions), BindingFlags.NonPublic | BindingFlags.Static)!;
+            if (Foreign(r.conditionOrder) || !CpEvaluationTransforms.PatchConditionOrder(candidate, helper))
+            { r.conditionOrderReason = "IL or ownership mismatch"; return original; }
+            r.conditionOrderReason = "installed: stable condition preparation plans"; return candidate;
+        }
+        catch { r.conditionOrderReason = "refused"; return original; }
+    }
+    private static IOrderedEnumerable<KeyValuePair<string, string?>> OrderConditions(
+        IEnumerable<KeyValuePair<string, string?>> input, Func<KeyValuePair<string, string?>, int> selector)
+        => ScoConstructionPlans.Order(input, selector, includeScope);
 
     private void InstallPathSplits(Type loader)
     {
@@ -337,7 +428,7 @@ internal sealed class CpIncludeRuntime
         __state = 0;
         var r = active;
         if (r == null || !includeScope || !r.structureInstalled || r.structure == null || __0 == null) return true;
-        if (r.structure.TryReplay(__0, __1, __2, out var result))
+        if (!fusedLexRead && r.structure.TryReplay(__0, __1, __2, out var result))
         {
             __result = result!;
             return false;
@@ -350,8 +441,9 @@ internal sealed class CpIncludeRuntime
         var r = active;
         if (__state != 0 && r?.structureInstalled == true && __0 != null && __result != null)
         {
+            long elapsed = Stopwatch.GetTimestamp() - __state;
             r.structure?.ObserveOriginal(__state);
-            r.structure?.Capture(__0, __1, __2, __result);
+            r.structure?.Capture(__0, __1, __2, __result, elapsed);
         }
     }
 
@@ -363,15 +455,19 @@ internal sealed class CpIncludeRuntime
         if (r == null || !r.lexicalInstalled || __5?.GetType() != r.include) return;
         try
         {
-            if (r.lexicalGuards.Any(Foreign)) { Interlocked.Increment(ref r.refusedScopes); return; }
+            long guardStart = Stopwatch.GetTimestamp();
+            var snapshot = new CpHookOwnership.Snapshot();
+            if (snapshot.AnyForeign(r.lexicalGuards, Owner))
+            { Interlocked.Increment(ref r.refusedScopes); return; }
             includeScope = true;
             if (r.expressionReason.StartsWith("installed", StringComparison.Ordinal))
             {
-                expressionScope = !r.expressionGuards.Any(Foreign);
+                expressionScope = !snapshot.AnyForeign(r.expressionGuards, Owner);
                 if (!expressionScope) Interlocked.Increment(ref r.expressionRefusals);
             }
-            pathScope = r.splitIterator != null && r.pathReason.StartsWith("installed", StringComparison.Ordinal) && !Foreign(r.splitIterator);
-            (constantsScope, hasModScope) = ScoStaticRuntime.QualifyScope();
+            pathScope = r.splitIterator != null && r.pathReason.StartsWith("installed", StringComparison.Ordinal) && !snapshot.HasForeign(r.splitIterator, Owner);
+            (constantsScope, hasModScope) = ScoStaticRuntime.QualifyScope(snapshot);
+            Interlocked.Add(ref r.scopeGuardTicks, Stopwatch.GetTimestamp() - guardStart);
             Interlocked.Increment(ref r.scopes);
         }
         catch { Interlocked.Increment(ref r.failures); }
@@ -403,7 +499,7 @@ internal sealed class CpIncludeRuntime
     private static bool ValidatePrefix(object __0, ref IEnumerable<string> __result)
     {
         var r = active;
-        if (r == null || !r.validationInstalled || __0?.GetType() != r.model || r.validationGuards.Any(Foreign)) return true;
+        if (r == null || !r.validationInstalled || __0?.GetType() != r.model || new CpHookOwnership.Snapshot().AnyForeign(r.validationGuards, Owner)) return true;
         __result = r.validationGetters == null ? r.ops.InvalidFields(__0, r.properties) : r.ops.InvalidFieldsCompiled(__0, r.properties, r.validationGetters);
         return false;
     }
@@ -414,8 +510,8 @@ internal sealed class CpIncludeRuntime
     internal object Report(bool inspectOwnership = true) => new
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
-        lexicalReason, validationReason, scopes, refusedScopes, failures, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null,
+        lexicalReason, validationReason, scopes, refusedScopes, failures, scopeGuardMs = scopeGuardTicks * 1000d / Stopwatch.Frequency, counters = ops.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(),
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -426,6 +522,8 @@ internal sealed class CpIncludeRuntime
     {
         lexicalInstalled = validationInstalled = structureInstalled = false;
         if (splitIterator != null) Unpatch(splitIterator);
+        if (conditionOrder != null) Unpatch(conditionOrder);
+        foreach (var target in lexicalArrayTargets) Unpatch(target);
         if (placeholders != null) Unpatch(placeholders);
         if (rawTokenText != null) Unpatch(rawTokenText);
         if (active == this) active = null;

@@ -17,8 +17,12 @@ internal static class CpHookOwnership
             .Select(p => p.owner).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
     }
     internal static bool IsObserver(string owner, MethodInfo method) =>
-        owner == CpDetailedProfiler.Owner && method.DeclaringType == typeof(CpDetailedProfiler) &&
-        method.Name is "Prefix" or "EventPrefix" or "Finalizer";
+        (owner == CpDetailedProfiler.Owner && method.DeclaringType == typeof(CpDetailedProfiler) &&
+        method.Name is "Prefix" or "EventPrefix" or "Finalizer") ||
+        (owner == "Mikeyphw.CinderboxPerformance.SCO07SCO08" &&
+        method.DeclaringType?.Assembly == typeof(CpHookOwnership).Assembly &&
+        method.DeclaringType.FullName == "CinderboxPerformance.ScoStaticRuntime" &&
+        method.Name is "ContextPrefix" or "ContextFinalizer");
 
     internal static bool HasForeign(MethodBase method, string owner)
     {
@@ -27,12 +31,38 @@ internal static class CpHookOwnership
             var info = Harmony.GetPatchInfo(method);
             if (info == null) return false;
             // Fast path for the ordinary case, no sorting or array creation.
-            if (info.Owners.Any(x => x != owner && x != CpDetailedProfiler.Owner)) return true;
-            return info.Owners.Contains(CpDetailedProfiler.Owner) &&
+            if (info.Owners.Any(x => x != owner && x != CpDetailedProfiler.Owner &&
+                x != "Mikeyphw.CinderboxPerformance.SCO07SCO08")) return true;
+            return info.Owners.Any(x => x != owner) &&
                 info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)
                     .Any(p => p.owner != owner && !IsObserver(p.owner, p.PatchMethod));
         }
         catch { return true; }
+    }
+
+    // A fresh snapshot per synchronous construction/context boundary avoids
+    // querying Harmony's serialized patch info for every unpatched member.
+    // Never retain this snapshot across independent boundaries.
+    internal sealed class Snapshot
+    {
+        private readonly HashSet<MethodBase>? patched;
+        private readonly Dictionary<(MethodBase, string), bool> inspected = new();
+        internal Snapshot()
+        {
+            try { patched = Harmony.GetAllPatchedMethods().ToHashSet(); }
+            catch { patched = null; }
+        }
+        internal bool HasForeign(MethodBase method, string owner)
+        {
+            if (patched == null) return CpHookOwnership.HasForeign(method, owner);
+            if (!patched.Contains(method)) return false;
+            var key = (method, owner);
+            if (!inspected.TryGetValue(key, out bool result))
+                inspected.Add(key, result = CpHookOwnership.HasForeign(method, owner));
+            return result;
+        }
+        internal bool AnyForeign(IEnumerable<MethodBase> methods, string owner)
+        { foreach (var method in methods) if (HasForeign(method, owner)) return true; return false; }
     }
 
     internal static string Summary(IEnumerable<MethodBase> methods, string owner)

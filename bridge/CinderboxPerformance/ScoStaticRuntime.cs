@@ -15,11 +15,15 @@ internal sealed class ScoStaticRuntime
     private readonly Harmony harmony = new(Owner);
     private static ScoStaticRuntime? active;
     private readonly ScoConstantSetCache sets = new();
-    private MethodInfo? split, contains;
+    private MethodInfo? split, contains, contextUpdate;
+    private ScoContextRuntime? contextSelection;
+    [ThreadStatic] private static bool contextScope;
+    private long constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantOtherBypass, contextScopes;
     private MethodBase[] setGuards = [], hasModGuards = [];
-    private Type? stringType, setType, tokenType, providerType, argumentType;
+    private Type? stringType, literalType, setType, tokenType, providerType, argumentType;
     private Func<object, bool>? ready, mutable, hasTokens;
-    private Func<object, string?>? value, name, raw;
+    private Func<object, string?>? value, literalValue, name, raw;
+    private Func<object, bool>? literalReady;
     private Func<object, object?>? provider, providerValues, normalize;
     private Func<object, string[]>? parsed;
     private object? nativeTrue, nativeFalse;
@@ -39,6 +43,8 @@ internal sealed class ScoStaticRuntime
             Type Need(string name) => cp.GetType(name, true)!;
             r.InstallConstants(Need);
             r.InstallHasMod(Need);
+            r.InstallContext(Need);
+            r.contextSelection = ScoContextRuntime.Install(Need);
             return r;
         }
         catch { active?.Stop(); return null; }
@@ -65,6 +71,7 @@ internal sealed class ScoStaticRuntime
         try
         {
             stringType = need("ContentPatcher.Framework.Conditions.TokenString");
+            literalType = need("ContentPatcher.Framework.Conditions.LiteralString");
             var iface = need("ContentPatcher.Framework.ITokenString");
             var invariant = need("Pathoschild.Stardew.Common.Utilities.IInvariantSet");
             setType = need("Pathoschild.Stardew.Common.Utilities.InvariantSet");
@@ -77,14 +84,17 @@ internal sealed class ScoStaticRuntime
             var pMutable = Property(stringType, "IsMutable", typeof(bool));
             var pTokens = Property(stringType, "HasAnyTokens", typeof(bool));
             var pValue = Property(stringType, "Value", typeof(string));
+            var lReady = Property(literalType, "IsReady", typeof(bool));
+            var lValue = Property(literalType, "Value", typeof(string));
             var invariantSets = need("ContentPatcher.Framework.InvariantSets");
             var from = invariantSets.GetMethod("From", [typeof(IEnumerable<string>)])!;
-            setGuards = [split, pReady.GetMethod!, pMutable.GetMethod!, pTokens.GetMethod!, pValue.GetMethod!, from,
+            setGuards = [split, pReady.GetMethod!, pMutable.GetMethod!, pTokens.GetMethod!, pValue.GetMethod!, lReady.GetMethod!, lValue.GetMethod!, from,
                 .. invariantSets.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name.StartsWith("FromValue", StringComparison.Ordinal))];
             if (setGuards.Any(Foreign)) { constantsReason = "foreign constant owner"; return; }
             ready = Get<bool>(pReady); mutable = Get<bool>(pMutable); hasTokens = Get<bool>(pTokens); value = Get<string?>(pValue);
+            literalReady = Get<bool>(lReady); literalValue = Get<string?>(lValue);
             harmony.Patch(split, prefix: Hook(nameof(ConstantPrefix)), postfix: Hook(nameof(ConstantPostfix)));
-            constantsEnabled = true; constantsReason = "installed: literal ready ordered sets";
+            constantsEnabled = true; constantsReason = "installed: native literal and live ready value sets";
         }
         catch (Exception ex) { constantsReason = "refused: " + ex.GetType().Name; if (split != null) Unpatch(split); }
     }
@@ -134,23 +144,68 @@ internal sealed class ScoStaticRuntime
 
     // Verify guards once per qualified recursive construction scope rather
     // than doing multiple Harmony lookups for every literal expression.
-    internal static (bool Constants, bool HasMod) QualifyScope()
+    internal static (bool Constants, bool HasMod) QualifyScope(CpHookOwnership.Snapshot? snapshot = null)
     {
         var r = active;
-        return r == null ? default : (r.constantsEnabled && !r.setGuards.Any(Foreign),
-            r.hasModEnabled && !r.hasModGuards.Any(Foreign));
+        if (r == null) return default;
+        snapshot ??= new CpHookOwnership.Snapshot();
+        return (r.constantsEnabled && !snapshot.AnyForeign(r.setGuards, Owner),
+            r.hasModEnabled && !snapshot.AnyForeign(r.hasModGuards, Owner));
     }
+
+    private void InstallContext(Func<string, Type> need)
+    {
+        if (!constantsEnabled) return;
+        try
+        {
+            var manager = need("ContentPatcher.Framework.PatchManager");
+            contextUpdate = manager.GetMethod("UpdateContext", [typeof(IGameContentHelper),
+                need("Pathoschild.Stardew.Common.Utilities.IInvariantSet"),
+                need("ContentPatcher.Framework.Conditions.ContextUpdateType")]);
+            if (contextUpdate == null || contextUpdate.ReturnType != typeof(void)) return;
+            // Observer only: no changes to manager queues, state, or exceptions;
+            // CP04's exact transpiler may coexist with this scope marker.
+            harmony.Patch(contextUpdate, prefix: Hook(nameof(ContextPrefix)), finalizer: Hook(nameof(ContextFinalizer)));
+        }
+        catch { if (contextUpdate != null) Unpatch(contextUpdate); contextUpdate = null; }
+    }
+    private static void ContextPrefix(out bool __state)
+    {
+        __state = contextScope;
+        contextScope = false;
+        var r = active;
+        if (r?.constantsEnabled != true) return;
+        try
+        {
+            contextScope = !new CpHookOwnership.Snapshot().AnyForeign(r.setGuards, Owner);
+            if (contextScope) Interlocked.Increment(ref r.contextScopes);
+        }
+        catch { contextScope = false; }
+    }
+    private static Exception? ContextFinalizer(Exception? __exception, bool __state)
+    { contextScope = __state; return __exception; }
 
     private static bool ConstantPrefix(object? __0, object? __1, ref object __result, out string? __state)
     {
         __state = null;
         var r = active;
-        if (r == null || !CpIncludeRuntime.StaticConstantsScope || !r.constantsEnabled || __1 != null ||
-            __0 == null || __0.GetType() != r.stringType) return true;
+        if (r == null || !(CpIncludeRuntime.StaticConstantsScope || contextScope) || !r.constantsEnabled) return true;
+        if (__1 != null) { Interlocked.Increment(ref r.constantNormalizedBypass); return true; }
         try
         {
-            if (r.hasTokens!(__0) || r.mutable!(__0) || !r.ready!(__0)) return true;
-            string? key = r.value!(__0);
+            string? key;
+            if (__0?.GetType() == r.literalType && r.literalReady!(__0))
+            {
+                key = r.literalValue!(__0); Interlocked.Increment(ref r.constantLiteralEligible);
+            }
+            else if (__0?.GetType() == r.stringType && r.ready!(__0) &&
+                (contextScope || (!r.hasTokens!(__0) && !r.mutable!(__0))))
+            {
+                // Native evaluation already happened. Only memoize the pure
+                // split of the CURRENT ready text, never the token value.
+                key = r.value!(__0); Interlocked.Increment(ref r.constantDynamicEligible);
+            }
+            else { Interlocked.Increment(ref r.constantOtherBypass); return true; }
             if (key == null || key.Length > 4096) return true;
             if (r.sets.TryGet(key, out var result)) { __result = result!; return false; }
             __state = key;
@@ -189,12 +244,14 @@ internal sealed class ScoStaticRuntime
         catch { r.hasModEnabled = false; return true; }
     }
 
-    internal object Report() => new { constantsEnabled, constantsReason, constantSets = sets.Report(), hasModEnabled, hasModReason, native = ScoNativeOps.Report() };
+    internal object Report() => new { constantsEnabled, constantsReason, constantSets = sets.Report(), constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantOtherBypass, contextScopes, contextSelection = contextSelection?.Report(), hasModEnabled, hasModReason, native = ScoNativeOps.Report() };
     private void Unpatch(MethodBase m) { try { harmony.Unpatch(m, HarmonyPatchType.All, Owner); } catch { } }
     internal void Stop()
     {
         constantsEnabled = hasModEnabled = false;
         if (split != null) Unpatch(split);
+        if (contextUpdate != null) Unpatch(contextUpdate);
+        contextSelection?.Stop();
         if (contains != null) Unpatch(contains);
         if (active == this) active = null;
     }

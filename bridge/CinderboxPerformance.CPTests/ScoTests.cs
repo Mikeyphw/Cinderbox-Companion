@@ -260,6 +260,53 @@ internal static class ScoTests
         dependency.EndMutation(nested); dependency.EndMutation(mutation);
         dependency.Put(request!, resolvedNames);
         Check(!dependency.TryGet(contextA, rawNames, out _, out _), "stale request cannot republish after mutation");
+        var cheap = new ScoWorkEconomics(4, minimumNativeTicks: 100);
+        for (int i = 0; i < 4; i++) cheap.ObserveNative(10);
+        Check(!cheap.ShouldAttempt && !cheap.ShouldSample, "cheap native bypasses all guards");
+        var expensive = new ScoWorkEconomics(4, minimumNativeTicks: 100);
+        for (int i = 0; i < 4; i++) expensive.ObserveNative(1000);
+        Check(expensive.ShouldAttempt && expensive.AcceptGuard(100), "profitable guard admitted");
+        Check(!expensive.AcceptGuard(1000) && !expensive.ShouldAttempt, "guard cost trips circuit breaker");
+        var adaptive = new ScoDependencyCache(adaptive: true);
+        Check(!adaptive.TryGet(contextA, rawNames, out _, out var firstAdmission) && firstAdmission == null, "first dependency observation bypasses");
+        Check(!adaptive.TryGet(contextA, rawNames, out _, out var repeatedAdmission) && repeatedAdmission != null, "repeat dependency admission");
+        adaptive.Put(repeatedAdmission!, resolvedNames);
+        Check(adaptive.TryGet(contextA, rawNames, out var adaptiveResult, out _) && ReferenceEquals(adaptiveResult, resolvedNames), "adaptive native union hit");
+        for (int i = 0; i < 160; i++)
+        {
+            var key = new HashSet<string> { "Dynamic" + i };
+            adaptive.TryGet(contextA, key, out _, out _);
+            adaptive.TryGet(contextA, key, out _, out var add);
+            adaptive.Put(add!, resolvedNames);
+        }
+        Check(adaptive.TryGet(contextA, rawNames, out _, out _), "adaptive capacity preserves hot initial entry");
+        var items = new[] {
+            new KeyValuePair<string, string?>("other1", "3"), new("HasMod1", "1"),
+            new("other2", "3"), new("HasMod2", "2"), new("HasMod3", "1")
+        };
+        int[] calls = new int[items.Length]; int selectorCalls = 0;
+        int Rank(KeyValuePair<string, string?> item) { calls[selectorCalls++] = Array.IndexOf(items, item); return int.Parse(item.Value!); }
+        var expectedOrder = items.OrderBy(x => int.Parse(x.Value!)).ToArray();
+        var deferredOrder = ScoConstructionPlans.Order(items, Rank, true);
+        Check(selectorCalls == 0 && deferredOrder.SequenceEqual(expectedOrder) &&
+            selectorCalls == items.Length && calls.SequenceEqual(Enumerable.Range(0, items.Length)), "stable plan, exactly one deferred native rank per item");
+        selectorCalls = 0;
+        Check(deferredOrder.SequenceEqual(expectedOrder), "stable plan replay");
+        var invalidRank = items.Select((x, i) => new KeyValuePair<string, string?>(x.Key, (i % 2 == 0 ? -1 : 8).ToString())).ToArray();
+        Check(ScoConstructionPlans.Order(invalidRank, x => int.Parse(x.Value!), true).SequenceEqual(invalidRank.OrderBy(x => int.Parse(x.Value!))), "unexpected rank stable fallback");
+        Check(ScoConstructionPlans.Order(items, x => int.Parse(x.Value!), false).SequenceEqual(expectedOrder), "unqualified order native");
+        object patchA = new(), patchB = new(), patchC = new(), pendingPatch = new();
+        var affected = new Dictionary<string, HashSet<object>>(StringComparer.OrdinalIgnoreCase) { ["A"] = [patchA, patchB], ["B"] = [patchB, patchC] };
+        var pendingSelection = new HashSet<object> { pendingPatch };
+        var rates = new Dictionary<object, int> { [patchA] = 1, [patchB] = 3, [patchC] = 2 };
+        int rateReads = 0;
+        int Rate(object item) { rateReads++; return rates[item]; }
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "a", "B", "missing" }, 1, Rate, _ => true)!.SequenceEqual(new[] { patchA, patchB, pendingPatch }) && rateReads == 3, "changed token union, rate filtering and pending precedence");
+        rateReads = 0;
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A", "B" }, -1, Rate, _ => true)!.SequenceEqual(new[] { patchA, patchB, patchC, pendingPatch }) && rateReads == 0, "All update avoids rate reads");
+        affected["A"].Remove(patchA); rates[patchB] = 2; pendingSelection.Clear(); pendingSelection.Add(patchC);
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A" }, 1, Rate, _ => true)!.SequenceEqual(new[] { patchC }), "live mutation and pending changes, no stale selection");
+        Check(ScoContextOps.Select(affected, pendingSelection, new[] { "A" }, 1, Rate, _ => false) == null, "foreign patch type native fallback");
         // Native Include path templates preserve case-insensitive first
         // occurrence, native token syntax and distinct array identity.
         var paths = new ScoPathCache();

@@ -48,6 +48,27 @@ internal static class CpEvaluationTransforms
         return true;
     }
 
+    internal static bool PatchLexicalArray(List<CodeInstruction> list, MethodInfo parse, Type lex, MethodInfo replacement)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, parse) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, lex) && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], replacement.MakeGenericMethod(lex)); Nop(list[matches[0] + 1]);
+        return true;
+    }
+
+    internal static bool PatchConditionOrder(List<CodeInstruction> list, MethodInfo replacement)
+    {
+        var matches = Enumerable.Range(0, list.Count).Where(i =>
+            IsCall(list[i], typeof(Enumerable), "OrderBy", 2) && list[i].operand is MethodInfo m &&
+            m.IsGenericMethod && m.GetGenericArguments().SequenceEqual(
+                new[] { typeof(KeyValuePair<string, string>), typeof(int) }) && Clean(list, i, 1)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], replacement);
+        return true;
+    }
+
     internal static bool Condition(List<CodeInstruction> list, Type condition)
     {
         var getter = condition.GetProperty("CurrentValues", BindingFlags.Public | BindingFlags.Instance)?.GetMethod;

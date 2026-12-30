@@ -67,6 +67,18 @@ internal static class Cp11Tests
         graph.Clear();
         Check(cache.TryReplay(raw, false, false, out var again) &&
             ((Literal)((Token)((LinkedList<INode>)again!).First!.Value).InputArgs!.Parts[0]).Text == "x", "replays isolated");
+        Check(cache.TryReplay(raw, false, false, out var direct, directArray: true), "direct lexical array replay");
+        var directNodes = (INode[])direct!;
+        ((Token)directNodes[0]).Name = "changed direct";
+        Check(cache.TryReplay(raw, false, false, out var directAgain, directArray: true) &&
+            ((Token)((INode[])directAgain!)[0]).Name == "Nested", "fresh direct array and nodes");
+        var economic = New();
+        economic.Capture(raw, false, false, original, 1);
+        economic.Capture(raw, false, false, original, 1);
+        for (int i = 0; i < 4; i++) Check(economic.TryReplay(raw, false, false, out _, directArray: true), "bounded direct replay sample");
+        Check(!economic.TryReplay(raw, false, false, out _, directArray: true), "slow direct replay declines future admission");
+        economic.Capture(raw, false, false, original, 1);
+        Check(!economic.TryReplay(raw, false, false, out _), "economic negative persists");
         Check(!cache.TryReplay(raw, true, false, out _) && !cache.TryReplay(raw, false, true, out _), "flags included in key");
         Check(!cache.TryReplay(new string('a', 4097), false, false, out _), "oversized source falls back");
         cache.Capture("{{bad}}", false, false, new INode[] { new Literal("fake") });
