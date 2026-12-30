@@ -10,10 +10,11 @@ internal static class ScoContextOps
         IEnumerable<string> changedTokens, int type, Func<T, int> rate, Func<T, bool> qualified) where T : class
     {
         var result = new HashSet<T>(ReferenceEqualityComparer.Instance);
+        long localBuckets = 0, localDuplicates = 0;
         foreach (string token in changedTokens)
         {
             if (!index.TryGetValue(token, out var affected)) continue;
-            Interlocked.Increment(ref tokenBuckets);
+            localBuckets++;
             if (type == -1)
             {
                 // All: native does not read UpdateRate. Union in the same order.
@@ -22,14 +23,16 @@ internal static class ScoContextOps
             }
             foreach (T patch in affected)
             {
+                // Already-admitted references have already passed native type
+                // qualification. Avoid a second type lookup and atomic updates.
+                if (result.Contains(patch)) { localDuplicates++; continue; }
                 if (!qualified(patch)) { Interlocked.Increment(ref fallbacks); return null; }
-                // The exact native getter is a plain field read. A patch already
-                // admitted during this synchronous selection need not be tested twice.
-                if (result.Contains(patch)) { Interlocked.Increment(ref duplicates); continue; }
                 if ((rate(patch) & type) == type) result.Add(patch);
             }
         }
         result.UnionWith(pendingPatches);
+        Interlocked.Add(ref tokenBuckets, localBuckets);
+        Interlocked.Add(ref duplicates, localDuplicates);
         Interlocked.Increment(ref selections);
         Interlocked.Add(ref pending, pendingPatches.Count);
         Interlocked.Add(ref selected, result.Count);

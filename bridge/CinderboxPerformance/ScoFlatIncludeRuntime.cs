@@ -128,11 +128,24 @@ internal sealed class ScoFlatIncludeRuntime
         private sealed record Pending(string Key, ScoFlatIncludePlan.Input[] Input, ScoFlatIncludePlan.Row[] Rows, bool Replay, long Start);
         private readonly ConditionalWeakTable<T[], Pending> pending = new();
 
+        private static bool HasAliasedInputs(T[] inputs)
+        {
+            if (inputs.Length <= 1) return false;
+            if (inputs.Length <= 8)
+            {
+                for (int i = 1; i < inputs.Length; i++)
+                    for (int j = 0; j < i; j++)
+                        if (ReferenceEquals(inputs[i], inputs[j])) return true;
+                return false;
+            }
+            return new HashSet<T>(inputs, ReferenceEqualityComparer.Instance).Count != inputs.Length;
+        }
+
         internal T[] Prepare(object loader, IEnumerable<T> raw, bool qualified)
         {
             if (!qualified || raw is not T[] inputs || inputs.Length is < 1 or > ScoFlatIncludePlan.MaxInputs ||
                 inputs.Any(x => x == null || x.GetType() != typeof(T)) ||
-                new HashSet<T>(inputs, ReferenceEqualityComparer.Instance).Count != inputs.Length)
+                HasAliasedInputs(inputs))
                 return splitNative(loader, raw).ToArray();
             long start = Stopwatch.GetTimestamp();
             ScoFlatIncludePlan.Input[] fields;
@@ -158,7 +171,12 @@ internal sealed class ScoFlatIncludeRuntime
                 for (int i = 0; i < result.Length; i++)
                 {
                     var op = plan.Rows[i];
-                    assign(result[i], op.Target, op.File, op.SplitName);
+                    // Native copy constructor remains authoritative for all
+                    // payload fields. For an original unchanged row avoid
+                    // three redundant qualified auto-property writes.
+                    var input = fields[op.Source];
+                    if (op.Copy || input.Target != op.Target || input.File != op.File || input.Name != op.SplitName)
+                        assign(result[i], op.Target, op.File, op.SplitName);
                 }
                 pending.Add(result, new(key, fields, plan.Rows, true, start));
                 tree?.Record(key, plan);

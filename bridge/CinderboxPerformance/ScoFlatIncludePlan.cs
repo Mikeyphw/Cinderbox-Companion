@@ -25,7 +25,11 @@ internal sealed class ScoFlatIncludePlan
     private readonly string identity;
     private readonly System.Collections.Concurrent.ConcurrentQueue<(string Key, object Value, long Bytes)> publications = new();
     private readonly ScoRecent<string> openedTrees = new(512, 512);
-    private readonly ScoRecent<string> treeSignatures = new(512, 2L * 1024 * 1024);
+    private readonly ScoRecent<Tree> recentTrees = new(128, 8L * 1024 * 1024);
+    private readonly ScoRecent<KeyEntry> keyMemo = new(512, 4L * 1024 * 1024);
+    private readonly ScoRecent<string> delayed = new(512, 512);
+    private sealed record KeyEntry(Input[] Inputs, string Key);
+    private long keyHits, keyMisses, deferredWrites, mergedTrees, unchangedTrees;
     private long pendingBytes, treeReads, treeHits, treeStores, treePlans, treeRefused;
     internal sealed class Tree
     {
@@ -55,13 +59,26 @@ internal sealed class ScoFlatIncludePlan
     internal string? Key(Input[] input)
     {
         if (input.Length is < 1 or > MaxInputs) return null;
+        // Process-local fingerprint is only an accelerator; exact input
+        // equality is mandatory before returning a persisted SHA identity.
+        var hash = new HashCode();
+        foreach (var item in input) hash.Add(item);
+        string memoKey = System.Globalization.CultureInfo.CurrentCulture.Name + "|" + hash.ToHashCode().ToString("x8");
+        lock (gate)
+        {
+            if (keyMemo.TryGet(memoKey, out var known) && known!.Inputs.AsSpan().SequenceEqual(input))
+            { keyHits++; return known.Key; }
+            keyMisses++;
+        }
         var text = new StringBuilder();
         foreach (var item in input)
         {
             Add(text, item.Action); Add(text, item.Target); Add(text, item.File); Add(text, item.Name);
             if (text.Length > MaxPlanBytes / 2) return null;
         }
-        return CpTokenCache.Key("sco-flat-include-v1|" + identity + "|" + System.Globalization.CultureInfo.CurrentCulture.Name, text.ToString());
+        string key = CpTokenCache.Key("sco-flat-include-v1|" + identity + "|" + System.Globalization.CultureInfo.CurrentCulture.Name, text.ToString());
+        lock (gate) keyMemo.Put(memoKey, new(input.ToArray(), key), 128L + text.Length * 2L + input.Length * 128L);
+        return key;
     }
     internal bool TryGet(string key, Input[] input, out Plan? plan)
     {
@@ -70,7 +87,12 @@ internal sealed class ScoFlatIncludePlan
         {
             if (hot.TryGet(key, out var candidate))
             {
-                if (candidate!.Inputs.AsSpan().SequenceEqual(input)) { hotHits++; plan = candidate; return true; }
+                if (candidate!.Inputs.AsSpan().SequenceEqual(input))
+                {
+                    hotHits++; plan = candidate;
+                    if (delayed.TryGet(key, out _) && Publish(key, candidate, candidate.Bytes)) delayed.Remove(key);
+                    return true;
+                }
                 hot.Remove(key); refused++;
             }
             if (absent.TryGet(key, out _)) { misses++; return false; }
@@ -119,7 +141,11 @@ internal sealed class ScoFlatIncludePlan
             if (hot.TryGet(key, out _)) return;
             hot.Put(key, plan, plan.Bytes); absent.Remove(key); stores++;
         }
-        Publish(key, plan, plan.Bytes);
+        // Cheap leaf plans stay in RAM on first sight. Persistence is
+        // earned by a second observation, or by inclusion in a subtree.
+        if (plan.Rows.Length < 8)
+        { lock (gate) { delayed.Put(key, key, 1); deferredWrites++; } }
+        else Publish(key, plan, plan.Bytes);
     }
 
     private string TreeKey(string root) => CpTokenCache.Key("sco-flat-include-tree-v1|" + identity, root);
@@ -159,8 +185,7 @@ internal sealed class ScoFlatIncludePlan
             if (!loaded.Ordered.ContainsKey(root)) { treeRefused++; return; }
             lock (gate)
             {
-                var signature = string.Join("|", loaded.Ordered.Keys);
-                treeSignatures.Put(root, signature, 64 + 2L * signature.Length);
+                recentTrees.Put(root, loaded, loaded.Bytes);
                 foreach (var item in loaded.Ordered)
                 {
                     hot.Put(item.Key, item.Value, item.Value.Bytes);
@@ -177,25 +202,35 @@ internal sealed class ScoFlatIncludePlan
         // The bundle is a flat, ordered tape of native-observed branches.
         // It is only a prefetch hint: each actual branch rechecks its live
         // input shape before replay, so changed branches cannot reuse stale data.
-        string signature = string.Join("|", tree.Ordered.Keys);
         lock (gate)
         {
-            if (treeSignatures.TryGet(tree.Root, out var prior) && prior == signature) return;
-            treeSignatures.Put(tree.Root, signature, 64 + 2L * signature.Length);
+            var root = tree.Root;
+            if (recentTrees.TryGet(root, out var prior))
+            {
+                if (tree.Ordered.Keys.All(prior!.Ordered.ContainsKey))
+                { unchangedTrees++; return; }
+                var combined = new Tree { Root = root };
+                foreach (var item in prior.Ordered) combined.Record(item.Key, item.Value);
+                foreach (var item in tree.Ordered) combined.Record(item.Key, item.Value);
+                if (!combined.Truncated) { tree = combined; mergedTrees++; }
+            }
+            if (Publish(TreeKey(root), tree, tree.Bytes))
+            {
+                recentTrees.Put(root, tree, tree.Bytes);
+                treeStores++;
+            }
         }
-        Publish(TreeKey(tree.Root), tree, tree.Bytes);
-        Interlocked.Increment(ref treeStores);
     }
-    private void Publish(string key, object value, long bytes)
+    private bool Publish(string key, object value, long bytes)
     {
-        // Bound both queued bytes and entries; serialize only on the worker.
-        if (Volatile.Read(ref stopped) != 0) return;
+        if (Volatile.Read(ref stopped) != 0) return false;
         if (Interlocked.Increment(ref pending) > 32)
-        { Interlocked.Decrement(ref pending); Interlocked.Increment(ref dropped); return; }
+        { Interlocked.Decrement(ref pending); Interlocked.Increment(ref dropped); return false; }
         if (Interlocked.Add(ref pendingBytes, bytes) > 16L * 1024 * 1024)
-        { Interlocked.Add(ref pendingBytes, -bytes); Interlocked.Decrement(ref pending); Interlocked.Increment(ref dropped); return; }
+        { Interlocked.Add(ref pendingBytes, -bytes); Interlocked.Decrement(ref pending); Interlocked.Increment(ref dropped); return false; }
         publications.Enqueue((key, value, bytes));
         Kick();
+        return true;
     }
     private void Kick()
     {
@@ -209,9 +244,9 @@ internal sealed class ScoFlatIncludePlan
                     try
                     {
                         var value = item.Value is Plan plan ? Encode(plan) : EncodeTree((Tree)item.Value);
-                        if (!disk.TryWrite(item.Key, value)) Interlocked.Increment(ref diskFailures);
+                        if (!disk.TryWrite(item.Key, value)) PublicationFailed(item);
                     }
-                    catch { Interlocked.Increment(ref diskFailures); }
+                    catch { PublicationFailed(item); }
                     finally { Interlocked.Decrement(ref pending); Interlocked.Add(ref pendingBytes, -item.Bytes); }
                 }
             }
@@ -221,6 +256,18 @@ internal sealed class ScoFlatIncludePlan
                 if (!publications.IsEmpty) Kick();
             }
         });
+    }
+    private void PublicationFailed((string Key, object Value, long Bytes) item)
+    {
+        Interlocked.Increment(ref diskFailures);
+        lock (gate)
+        {
+            if (item.Value is Tree tree && tree.Root != null)
+            {
+                if (recentTrees.TryGet(tree.Root, out var latest) && ReferenceEquals(latest, tree)) recentTrees.Remove(tree.Root);
+            }
+            else if (item.Value is Plan) delayed.Put(item.Key, item.Key, 1);
+        }
     }
     internal void Replayed(int count, int names, long ticks)
     {
@@ -267,7 +314,7 @@ internal sealed class ScoFlatIncludePlan
     {
         lock (gate) return new { hotHits, diskHits, misses, stores, refused, rows, savedSplits, savedNames,
             replayMs = replayTicks * 1000d / Stopwatch.Frequency, compileMs = compileTicks * 1000d / Stopwatch.Frequency,
-            pending, pendingBytes, dropped, diskFailures, treeReads, treeHits, treeStores, treePlans, treeRefused, hot = hot.Report(), disk = disk.Report() };
+            keyHits, keyMisses, deferredWrites, mergedTrees, unchangedTrees, keyMemo = keyMemo.Report(), recentTrees = recentTrees.Report(), pending, pendingBytes, dropped, diskFailures, treeReads, treeHits, treeStores, treePlans, treeRefused, hot = hot.Report(), disk = disk.Report() };
     }
     internal void Stop() => Volatile.Write(ref stopped, 1);
 }

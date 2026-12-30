@@ -22,6 +22,11 @@ internal sealed class CpDetailedProfiler
     private readonly Func<object> adapters;
     private readonly Harmony harmony = new(Owner);
     private readonly CpProfileMetrics metrics = new(partitioned: true);
+    // Separate per-load handler attribution avoids comparing cumulative
+    // four-load sessions with single-load sessions.
+    private CpProfileMetrics loadHandlers = new(partitioned: true);
+    private int loadEpoch;
+    private bool loadHandlerWindow;
     private readonly QualificationWriter writer;
     private readonly ConcurrentDictionary<MethodBase, Target> targets = new();
     private readonly List<string> coverage = [];
@@ -42,7 +47,7 @@ internal sealed class CpDetailedProfiler
     [ThreadStatic] private static int includeDepth;
     [ThreadStatic] private static long childIncludeTicks;
     private readonly record struct Frame(CpDetailedProfiler Runtime, CpProfileKey Key, long Started,
-        int IncludeDepth = 0, long PreviousChildTicks = 0);
+        int IncludeDepth = 0, long PreviousChildTicks = 0, CpProfileMetrics? LoadHandlers = null);
     private object[]? cachedHooks;
 
     private CpDetailedProfiler(IModHelper helper, IMonitor monitor, Func<object> adapters)
@@ -258,7 +263,8 @@ internal sealed class CpDetailedProfiler
         __state = null;
         var r = active;
         if (r == null || !r.targets.TryGetValue(__originalMethod, out var t)) return;
-        __state = new Frame(r, new(t.Phase, t.Pack, t.Method, ""), Stopwatch.GetTimestamp());
+        __state = new Frame(r, new(t.Phase, t.Pack, t.Method, ""), Stopwatch.GetTimestamp(),
+            LoadHandlers: r.loadHandlerWindow && (t.Phase is "SaveLoaded" or "DayStarted") ? r.loadHandlers : null);
     }
 
     private static Exception? Finalizer(Exception? __exception, Frame? __state)
@@ -276,6 +282,7 @@ internal sealed class CpDetailedProfiler
                     if (includeDepth == 0) childIncludeTicks = 0;
                 }
                 f.Runtime.metrics.Record(f.Key, elapsed, __exception != null, self, f.IncludeDepth);
+                f.LoadHandlers?.Record(f.Key, elapsed, __exception != null);
             }
             catch { Interlocked.Increment(ref f.Runtime.failures); }
         return __exception;
@@ -285,13 +292,13 @@ internal sealed class CpDetailedProfiler
     {
         string stage = e.NewStage.ToString();
         if (stages.Count < 128) stages.Add(new { stage, atMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3) });
-        if (stage == "SaveParsed") { RefreshHandlers(); Checkpoint("save-parsed"); }
+        if (stage == "SaveParsed") { loadEpoch++; loadHandlerWindow = true; loadHandlers = new(partitioned: true); RefreshHandlers(); Checkpoint("save-parsed"); }
         else if (stage == "SaveLoadedLocations") Checkpoint("locations-loaded");
     }
     private void OnSaveLoaded(object? s, SaveLoadedEventArgs e) => Checkpoint("save-loaded-handler");
     private void OnDay(object? s, DayStartedEventArgs e) => pending = true;
     private void OnSecond(object? s, OneSecondUpdateTickedEventArgs e)
-    { if (pending) { pending = false; Checkpoint("after-day-start"); } }
+    { if (pending) { pending = false; loadHandlerWindow = false; Checkpoint("after-day-start"); } }
     private void OnTitle(object? s, ReturnedToTitleEventArgs e) => Checkpoint("returned-to-title");
     private void OnAssetReady(object? s, AssetReadyEventArgs e) => trace.Ready(e.Name.Name);
     private void OnInvalidated(object? s, AssetsInvalidatedEventArgs e) => trace.Invalidated(e.Names.Count);
@@ -304,6 +311,8 @@ internal sealed class CpDetailedProfiler
         {
             long captureStart = Stopwatch.GetTimestamp();
             var timingSnapshot = metrics.Capture();
+            var loadHandlerSnapshot = loadHandlers.Capture();
+            int epoch = loadEpoch;
             var assetSnapshot = trace.Capture();
             var stageSnapshot = stages.ToArray();
             var status = Status();
@@ -312,7 +321,7 @@ internal sealed class CpDetailedProfiler
                 method = t.Key.DeclaringType?.FullName + "." + t.Key.Name }).ToArray();
             double captureMs = Math.Round(Stopwatch.GetElapsedTime(captureStart).TotalMilliseconds, 3);
             writer.Enqueue(() => new { schema = 1, kind = "cp09-detailed", checkpoint, status, captureMs,
-                timings = timingSnapshot(), stages = stageSnapshot, assetActivity = assetSnapshot(),
+                timings = timingSnapshot(), loadEpoch = epoch, loadHandlers = loadHandlerSnapshot(), stages = stageSnapshot, assetActivity = assetSnapshot(),
                 adapters = adapterSnapshot, hooks = hookSnapshot });
             monitor.Log("CP09 " + checkpoint + " queued: qualification/" + Path.GetFileName(path), LogLevel.Info);
         }

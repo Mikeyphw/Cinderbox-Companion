@@ -29,6 +29,8 @@ public sealed class ModEntry : Mod
     private string detailedReason = "disabled";
     private string[] optimizerHints = [];
     private object? nativePerformance;
+    private SvoRuntime? svo;
+    private string svoReason = "disabled";
 
     public override void Entry(IModHelper helper)
     {
@@ -105,7 +107,7 @@ public sealed class ModEntry : Mod
             // CP08: package hints do not establish ownership of unrelated hooks.
             // PureBinarySave may replay complete assets outside CP leaf methods; reserve
             // CP05 until its snapshot cache can be positively coordinated.
-            bool finalAssetOverlap = hints.Contains("purebinarysave");
+            bool finalAssetOverlap = hints.Contains("purebinarysave") || SvoRuntime.ReserveAssetCache(Helper);
             // Hand off the one serializer hook to CP if admitted; otherwise SCO owns it.
             sco?.ReleaseStandaloneSource();
             cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, config.ContentPatcherAdaptiveReplay, out cpReason);
@@ -115,6 +117,7 @@ public sealed class ModEntry : Mod
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
             sco?.InstallDependencies(Helper);
             includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, config.SmartContentOptimizer && config.SmartContentOptimizerReplay, out includeReason);
+            svo = SvoRuntime.Install(Helper, out svoReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -125,6 +128,7 @@ public sealed class ModEntry : Mod
             assetCache?.Stop(); assetCache = null;
             visual?.Stop(); visual = null;
             includes?.Stop(); includes = null;
+            svo?.Stop(); svo = null;
             ready = false;
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
@@ -164,7 +168,7 @@ public sealed class ModEntry : Mod
             contentPatcherReason = cpReason, scoReason, sco = sco?.Report(),
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
-            optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
+            optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -243,7 +247,7 @@ public sealed class ModEntry : Mod
         scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
         ownershipEvidence = "not-resampled; installed states and live counters only",
         cpReason, evaluationReason, assetCacheReason, visualReason, includeReason,
-        optimizerHints, nativePerformance, detailedReason,
+        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), detailedReason,
         cpMetrics = cp?.Report(false), evaluationMetrics = evaluation?.Report(false),
         assetMetrics = assetCache?.Report(false), visualMetrics = visual?.Report(false), includeMetrics = includes?.Report(false)
     };
@@ -258,14 +262,14 @@ public sealed class ModEntry : Mod
         adaptiveReplay = cp?.AdaptiveActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
-        optimizerHints, nativePerformance, detailedReason, includeReason, includeMetrics = includes?.Report(),
+        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
 
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
     }
 
     private void OnCpStructure(string command, string[] args)

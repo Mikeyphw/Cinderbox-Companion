@@ -87,6 +87,19 @@ internal static class ScoFlatTests
         var tree = new ScoFlatIncludePlan.Tree { Root = rootKey };
         tree.Record(rootKey, plan); tree.Record(childKey, childPlan);
         cache.CompleteTree(tree);
+        // A different dynamic branch joins (rather than replaces) the earlier
+        // native-observed subtree. Subset observations cannot churn the disk.
+        var otherFields = new[] { new ScoFlatIncludePlan.Input("Load", "other", null, null) };
+        var otherPlan = new ScoFlatIncludePlan.Plan(otherFields, [new(0, false, "other", null, null, "Load other")]);
+        string otherKey = cache.Key(otherFields)!;
+        var otherTree = new ScoFlatIncludePlan.Tree { Root = rootKey };
+        otherTree.Record(rootKey, plan); otherTree.Record(otherKey, otherPlan);
+        cache.CompleteTree(otherTree);
+        cache.CompleteTree(tree);
+        Check(cache.Key(fields.ToArray()) == rootKey &&
+            (long?)JObject.FromObject(cache.Report())["keyHits"] > 0, "exact process-local key memo");
+        Check((long?)JObject.FromObject(cache.Report())["mergedTrees"] == 1 &&
+            (long?)JObject.FromObject(cache.Report())["unchangedTrees"] == 1, "merged subtree and subset dedup");
         var reopened = new ScoFlatIncludePlan(Path.Combine(dir, "flat-tape"), "fixture");
         // Wait only for background publication in this managed fixture; no
         // blocking wait is introduced on the runtime load path.
@@ -99,6 +112,8 @@ internal static class ScoFlatTests
         reopened.OpenTree(new(), rootKey);
         Check(reopened.TryGet(childKey, childFields, out var warmed) && warmed!.Rows.SequenceEqual(childPlan.Rows) &&
             (long?)JObject.FromObject(reopened.Report())["treeHits"] == 1, "persisted recursive bundle warms descendant: " + JObject.FromObject(reopened.Report()));
+        Check(reopened.TryGet(otherKey, otherFields, out var otherWarm) && otherWarm!.Rows.SequenceEqual(otherPlan.Rows),
+            "persistent bundle retains alternative branch without individual publication");
         reopened.Stop();
         cache.Stop();
         Console.WriteLine("SCO recursive flat preparation, native clone identity and persistent tape fixtures passed.");

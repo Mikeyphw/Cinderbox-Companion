@@ -1,0 +1,225 @@
+using System.Diagnostics;
+using System.Reflection;
+using HarmonyLib;
+using StardewModdingAPI;
+using StardewModdingAPI.Events;
+
+namespace CinderboxPerformance;
+
+// PureBinarySave owns its save format, preloader, location index and snapshots.
+// This bridge consumes its exact, already-collected metrics, not private live
+// save objects. No serializer, save file, mod settings or lifecycle is mutated.
+internal sealed class SvoRuntime
+{
+    private static readonly Guid PbsMvid = new("1ef591eb-b3d4-4ff2-b88c-117a536f8b80");
+    private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    private readonly IModHelper helper;
+    private readonly QualificationWriter writer;
+    private readonly Assembly? pbs;
+    private readonly List<(string Name, Func<object> Read)> metrics = [];
+    private readonly List<(string Name, MethodInfo Read)> settings = [];
+    private readonly FieldInfo? configField;
+    private readonly Func<bool>? finished;
+    private readonly object[] ownership;
+    private readonly string reason;
+    private readonly List<object> loads = [];
+    private readonly List<object> stages = [];
+    private long start, readyAt;
+    private int epoch, refusals, failures, attempts;
+    private bool loading;
+    private double priorTotal;
+    private static readonly string[] ReadMetrics =
+    [
+        "LastLoadTotalDurationMs", "LastLoadDiskIoMs", "LastLoadDecompressionMs", "LastLoadDeserializationMs",
+        "LastLoadUsedVanillaXml", "LastLoadBasicInfoTotalMs", "LastLoadDispatchDelayMs", "LastLoadBasicInfoPropagationMs",
+        "LastLoadFarmTypeLoadMs", "LastLoadSetupYieldMs", "LastLoadTaskSyncWaitMs", "LastLoadBasicInfoSyncMs",
+        "LastLoadWorldLocationsInitMs", "LastLoadLocationCount", "LastCpBasicInfoMs", "LastCpLocationsMs",
+        "LastCpLoadedMs", "LastLoadWorldRebuildMs", "LastLoadPostLoadTotalMs", "LastLoadWorldFinalizationMs",
+        "LastLoadSetGraphicsMs", "LastLoadFixProblemsMs", "LastLoadDoMorningStuffMs", "LastLoadAddNpcMs",
+        "LastLoadPlayerEntryResetMs", "LastLoadSaveLoadedEventMs", "LastLoadScreenFadeMs", "LastLoadMenuWaitMs",
+        "LastLoadPlayerImmobilizedMs", "LastLoadPostLoadTickCount", "LastLoadUninstrumentedOverheadMs",
+        "LastLoadDeferredTileSheetMapCount", "LastLoadDeferredMapCount"
+    ];
+    private static readonly string[] ReadSettings =
+    [
+        "UseVanillaXmlLoader", "EnableCpTurbo", "EnableCpAotCache", "EnableCpBatching", "EnableFinalAssetCache",
+        "EnableMapPrewarming", "EnableMapSnapshotCache", "EnableLazyTileSheets", "EnableFastLocationLookup",
+        "EnableSpeculativePreload", "EnableDetailedProfiling", "EnablePureDiskMode", "EnableDeferredXmlMirroring"
+    ];
+
+    private SvoRuntime(IModHelper helper, Assembly? pbs, string reason)
+    {
+        this.helper = helper; this.pbs = pbs; this.reason = reason;
+        writer = new QualificationWriter(Path.Combine(helper.DirectoryPath, "qualification", "svo-latest.json"),
+            _ => Interlocked.Increment(ref failures));
+        ownership = CaptureOwnership(pbs);
+        if (pbs?.ManifestModule.ModuleVersionId == PbsMvid)
+        {
+            try
+            {
+                var benchmark = pbs.GetType("PureBinarySave.Diagnostics.SaveBenchmark", true)!;
+                var patcher = pbs.GetType("PureBinarySave.Patches.SaveGamePatcher", true)!;
+                foreach (string name in ReadMetrics)
+                {
+                    var getter = benchmark.GetProperty(name, Static)?.GetMethod;
+                    if (getter == null || !getter.IsStatic || getter.GetParameters().Length != 0) { refusals++; continue; }
+                    // Prepared typed delegates avoid MethodInfo.Invoke for phase
+                    // snapshots. PBS's own JIT prewarmer remains sole owner.
+                    if (getter.ReturnType == typeof(double))
+                    {
+                        var read = getter.CreateDelegate<Func<double>>();
+                        metrics.Add((name, () => read()));
+                    }
+                    else if (getter.ReturnType == typeof(int))
+                    {
+                        var read = getter.CreateDelegate<Func<int>>();
+                        metrics.Add((name, () => read()));
+                    }
+                    else if (getter.ReturnType == typeof(bool))
+                    {
+                        var read = getter.CreateDelegate<Func<bool>>();
+                        metrics.Add((name, () => read()));
+                    }
+                    else refusals++;
+                }
+                var completion = patcher.GetProperty("IsLoadEnumeratorFinished", Static)?.GetMethod;
+                if (completion?.ReturnType == typeof(bool) && completion.IsStatic)
+                    finished = completion.CreateDelegate<Func<bool>>();
+                var field = patcher.GetField("_config", Static);
+                if (field?.FieldType.FullName == "PureBinarySave.ModConfig")
+                {
+                    configField = field;
+                    foreach (string name in ReadSettings)
+                    {
+                        var getter = field.FieldType.GetProperty(name)?.GetMethod;
+                        if (getter?.ReturnType == typeof(bool) && !getter.IsStatic) settings.Add((name, getter));
+                        else refusals++;
+                    }
+                }
+            }
+            catch { refusals++; }
+        }
+    }
+
+    internal static bool ReserveAssetCache(IModHelper helper)
+    {
+        // A supported PBS config can be changed during the session; do not
+        // grant a competing final cache merely because a flag is currently off.
+        return helper.ModRegistry.IsLoaded("palmhacker13.PureBinarySave");
+    }
+
+    internal static SvoRuntime? Install(IModHelper helper, out string reason)
+    {
+        reason = "PBS absent; native save path retained";
+        if (!ReserveAssetCache(helper)) return null;
+        try
+        {
+            var pbs = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(a => a.GetName().Name == "PureBinarySave");
+            reason = pbs?.ManifestModule.ModuleVersionId == PbsMvid
+                ? "qualified PBS 2.0.14; native ownership, phase delegates"
+                : "unqualified PBS build; ownership inventory only";
+            var r = new SvoRuntime(helper, pbs, reason);
+            helper.Events.Specialized.LoadStageChanged += r.OnStage;
+            helper.Events.GameLoop.OneSecondUpdateTicked += r.OnSecond;
+            helper.Events.GameLoop.ReturnedToTitle += r.OnTitle;
+            return r;
+        }
+        catch { reason = "SVO unavailable; PBS ownership retained"; return null; }
+    }
+
+    private static object[] CaptureOwnership(Assembly? pbs)
+    {
+        if (pbs == null) return [];
+        try
+        {
+            var result = new List<object>();
+            foreach (var target in Harmony.GetAllPatchedMethods())
+            {
+                var info = Harmony.GetPatchInfo(target);
+                if (info == null) continue;
+                var all = info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers).ToArray();
+                if (!all.Any(p => p.PatchMethod.DeclaringType?.Assembly == pbs)) continue;
+                result.Add(new { target = target.DeclaringType?.FullName + "." + target.Name,
+                    pbs = all.Where(p => p.PatchMethod.DeclaringType?.Assembly == pbs)
+                        .Select(p => p.PatchMethod.Name).Distinct().ToArray(),
+                    otherOwners = all.Where(p => p.PatchMethod.DeclaringType?.Assembly != pbs)
+                        .Select(p => p.owner).Distinct().ToArray() });
+                if (result.Count >= 96) break;
+            }
+            return result.ToArray();
+        }
+        catch { return []; }
+    }
+
+    private Dictionary<string, object> Read()
+    {
+        var values = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var metric in metrics)
+        {
+            try
+            {
+                object value = metric.Read();
+                if (value is double d && (!double.IsFinite(d) || d < 0)) continue;
+                values[metric.Name] = value;
+            }
+            catch { failures++; }
+        }
+        return values;
+    }
+    private Dictionary<string, bool> Settings()
+    {
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        try
+        {
+            var config = configField?.GetValue(null);
+            if (config != null)
+                foreach (var setting in settings)
+                    if (setting.Read.Invoke(config, null) is bool value) result[setting.Name] = value;
+        }
+        catch { failures++; }
+        return result;
+    }
+    private static double Total(Dictionary<string, object> values) =>
+        values.TryGetValue("LastLoadTotalDurationMs", out var v) && v is double d ? d : 0;
+
+    private void OnStage(object? sender, LoadStageChangedEventArgs e)
+    {
+        string stage = e.NewStage.ToString();
+        if (stage == "SaveParsed")
+        {
+            epoch++; start = Stopwatch.GetTimestamp(); readyAt = 0; attempts = 0;
+            priorTotal = Total(Read()); loading = true; stages.Clear();
+        }
+        if (!loading) return;
+        if (stages.Count < 32) stages.Add(new { stage, elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds });
+        if (stage == "Ready") readyAt = Stopwatch.GetTimestamp();
+    }
+    private void OnSecond(object? sender, OneSecondUpdateTickedEventArgs e)
+    {
+        if (!loading || readyAt == 0) return;
+        try
+        {
+            var values = Read();
+            bool complete = finished?.Invoke() == true && Total(values) > 0 && Total(values) != priorTotal;
+            if (!complete && ++attempts < 15) return;
+            loading = false;
+            if (loads.Count >= 16) loads.RemoveAt(0);
+            // Do not attribute the previous load's benchmark to this load.
+            loads.Add(new { epoch, complete, stageOrigin = "SaveParsed", stages = stages.ToArray(),
+                pbs = complete ? values : null, settings = Settings() });
+            writer.Enqueue(Report());
+        }
+        catch { loading = false; failures++; }
+    }
+    private void OnTitle(object? sender, ReturnedToTitleEventArgs e) { loading = false; }
+
+    internal object Report() => new { reason, mvid = pbs?.ManifestModule.ModuleVersionId.ToString(),
+        ownership, assetCachePolicy = "PBS reserved for whole session", delegateCount = metrics.Count,
+        refusals, failures, loads = loads.ToArray() };
+    internal void Stop()
+    {
+        helper.Events.Specialized.LoadStageChanged -= OnStage;
+        helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond;
+        helper.Events.GameLoop.ReturnedToTitle -= OnTitle;
+    }
+}
