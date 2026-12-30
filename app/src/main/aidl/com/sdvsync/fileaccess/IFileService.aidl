@@ -23,4 +23,6 @@ interface IFileService {
     void transactGameDeployment(in ParcelFileDescriptor request, in ParcelFileDescriptor response) = 15;
     byte[] readSmapiConsoleWindow() = 16;
     ParcelFileDescriptor openSmapiLogUpload() = 17;
+    byte[] readSmapiConsoleWindowFor(boolean crash) = 18;
+    ParcelFileDescriptor openSmapiLogUploadFor(boolean crash) = 19;
 }

@@ -112,7 +112,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
     var menuOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     var clearOpen by remember { mutableStateOf(false) }
-    var uploadConfirm by remember { mutableStateOf(false) }
+    var uploadConfirm by remember { mutableStateOf<ConsoleUploadTarget?>(null) }
     var uploading by remember { mutableStateOf(false) }
     var uploadedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var uploadError by remember { mutableStateOf<String?>(null) }
@@ -121,21 +121,21 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
         (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
             .setPrimaryClip(ClipData.newPlainText("SMAPI log URL", url))
     }
-    if (uploadConfirm) AlertDialog(onDismissRequest = { uploadConfirm = false },
+    uploadConfirm?.let { target -> AlertDialog(onDismissRequest = { uploadConfirm = null },
         title = { Text("Upload SMAPI log?") },
-        text = { Text("Uploads the complete current log (up to 8 MiB) to smapi.io. Anyone with the link can view it; logs may contain personal information. The link will be copied to your clipboard.") },
+        text = { Text("Uploads the complete selected log (up to 8 MiB): ${if (target.selection.mode == ConsoleMode.DOCUMENT) "Selected document" else target.selection.kind.filename} · ${target.observation.provider}. Sends it to smapi.io. Anyone with the link can view it; logs may contain personal information. The link will be copied to your clipboard.") },
         confirmButton = { TextButton(onClick = {
-            uploadConfirm = false; uploading = true; uploadError = null; uploadedUrl = null
+            uploadConfirm = null; uploading = true; uploadError = null; uploadedUrl = null
             uploadScope.launch {
                 try {
-                    uploadedUrl = engine.uploadCurrentLog()
+                    uploadedUrl = engine.uploadCurrentLog(target)
                     copyUrl(requireNotNull(uploadedUrl))
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { uploadError = "Upload or clipboard failed. Check the log, storage access and internet connection; retry if needed." }
+                catch (_: Exception) { uploadError = "Upload failed or the log changed. Reopen the upload confirmation and check storage access and internet." }
                 finally { uploading = false }
             }
         }) { Text("Upload and copy URL") } },
-        dismissButton = { TextButton(onClick = { uploadConfirm = false }) { Text("Cancel") } })
+        dismissButton = { TextButton(onClick = { uploadConfirm = null }) { Text("Cancel") } }) }
     val archive = state.history.firstOrNull { it.id == historicalId }
     val selected = archive ?: state.current
     val historical = archive != null
@@ -188,6 +188,13 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             Box {
                 InlineAction(Icons.Outlined.MoreVert, "Console options", true, { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ConsoleLogKind.entries.forEach { kind ->
+                        val label = if (kind == ConsoleLogKind.LIVE) "Live log" else "Crash log"
+                        val selectedKind = state.mode != ConsoleMode.DOCUMENT && state.kind == kind
+                        DropdownMenuItem(text = { Text(label + (if (selectedKind) " ✓" else "")) }, onClick = {
+                            menuOpen = false; historicalId = null; engine.selectKind(kind)
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Automatic log discovery") }, onClick = {
                         menuOpen = false; historicalId = null; engine.select(ConsoleMode.AUTO)
                     })
@@ -196,9 +203,8 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
                         menuOpen = false; historicalId = null; folderPicker.launch(null)
                     })
                     DropdownMenuItem(text = { Text(if (uploading) "Uploading log…" else "Upload log to smapi.io") },
-                        enabled = !BuildConfig.CBNX_LAB && !historical && selected != null &&
-                            state.status != ConsoleStatus.NO_LOG && !uploading,
-                        onClick = { menuOpen = false; uploadConfirm = true })
+                        enabled = !BuildConfig.CBNX_LAB && !historical && state.uploadTarget != null && !uploading,
+                        onClick = { menuOpen = false; uploadConfirm = state.uploadTarget })
                     DropdownMenuItem(text = { Text("Retry log access") }, onClick = { menuOpen = false; engine.retry() })
                 }
             }
@@ -210,7 +216,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             state.status == ConsoleStatus.NO_LOG -> "No readable SMAPI log found"
             else -> "Discovering SMAPI logs…"
         }
-        Text(status, color = if (state.status == ConsoleStatus.NO_LOG && !historical) Dark.Warn else Dark.Muted,
+        Text(if (historical) status else "$status · ${if (state.mode == ConsoleMode.DOCUMENT) "Selected document" else state.kind.filename}", color = if (state.status == ConsoleStatus.NO_LOG && !historical) Dark.Warn else Dark.Muted,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbfinal11.console.status"))
         if (!BuildConfig.CBNX_LAB) {
             Row(verticalAlignment = Alignment.CenterVertically) {

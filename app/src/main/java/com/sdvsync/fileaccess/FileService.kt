@@ -114,6 +114,17 @@ class FileService : IFileService.Stub() {
         try { com.sdvsync.console.ConsoleLogFiles.openUpload() }
         catch (_: Exception) { throw RemoteException("SMAPI log unavailable") }
 
+    override fun readSmapiConsoleWindowFor(crash: Boolean): ByteArray =
+        try { com.sdvsync.console.ConsoleLogFiles.privileged(consoleKind(crash)) }
+        catch (_: Exception) { throw RemoteException("SMAPI log unavailable") }
+
+    override fun openSmapiLogUploadFor(crash: Boolean): android.os.ParcelFileDescriptor =
+        try { com.sdvsync.console.ConsoleLogFiles.openUpload(consoleKind(crash)) }
+        catch (_: Exception) { throw RemoteException("SMAPI log unavailable") }
+
+    private fun consoleKind(crash: Boolean) =
+        if (crash) com.sdvsync.console.ConsoleLogKind.CRASH else com.sdvsync.console.ConsoleLogKind.LIVE
+
     override fun destroy() = exitProcess(0)
 
     override fun fileExists(path: String): Boolean = try {

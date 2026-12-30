@@ -252,7 +252,7 @@ internal class ConsoleOverlayView(
         lastState = state
         if (minimized) return
         status.text = when (state.status) {
-            ConsoleStatus.WATCHING -> "Live · ${state.provider ?: "Log"}"
+            ConsoleStatus.WATCHING -> "${if (state.mode == ConsoleMode.DOCUMENT) "Selected document" else state.kind.filename} · ${state.provider ?: "Log"}"
             ConsoleStatus.PAUSED -> "Paused"
             ConsoleStatus.NO_LOG -> if (state.current == null) "Waiting for readable SMAPI log" else "Log unavailable · last output"
             else -> "Discovering SMAPI logs…"

@@ -14,6 +14,7 @@ on:
       - 'scripts/bridge/package_console_bridge.py'
       - 'scripts/devtool/test_cbfinal12_bridge.py'
       - 'scripts/devtool/test_cbsc01_bridge_diagnostics.py'
+      - 'scripts/devtool/test_cbsc02_log_binding.py'
       - 'scripts/devtool/cbnx_device_lab_artifact.py'
       - 'scripts/devtool/test_cbnx_device_lab.py'
       - 'scripts/devtool/test_m3g_devtool_ci.py'
@@ -44,6 +45,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
           python3 -B -m unittest discover -s scripts/devtool -p 'test_cbnx_device_lab.py' -v
           python3 -B -m unittest discover -s scripts/devtool -p 'test_cbsc01_bridge_diagnostics.py' -v
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_cbsc02_log_binding.py' -v
       - name: Provision pinned debug signer (same repository only)
         env:
           CINDERBOX_DEBUG_KEYSTORE_B64: ${{ secrets.CINDERBOX_DEBUG_KEYSTORE_B64 }}

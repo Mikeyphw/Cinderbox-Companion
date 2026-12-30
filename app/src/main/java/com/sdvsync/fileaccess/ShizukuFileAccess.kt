@@ -54,7 +54,7 @@ class ShizukuFileAccess : FileAccessStrategy {
                 )
             )
                 .processNameSuffix("file_service")
-                .version(11)
+                .version(12)
         }
 
         fun isAvailable(): Boolean = try {
