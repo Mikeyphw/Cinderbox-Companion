@@ -30,7 +30,7 @@ class WorkspaceLifecycle(unittest.TestCase):
         self.assertIn("inventoryRevision != fileManager.inventoryChanges.value.revision", model)
         self.assertIn("reconcileInventoryChange(fileManager.inventoryChanges.value)", model)
         manager = self.read("mods/ModFileManager.kt")
-        self.assertIn("publishInventoryChange(installed.takeIf { it.size == entries.size })", manager)
+        self.assertIn("publishInventoryChange(installed.takeIf { it.size == entries.size }, provider = plan.backend.id)", manager)
         self.assertIn("publishInventoryChange()", manager)
 
     def test_saved_tab_has_no_implicit_catalog_or_badge_scan(self):

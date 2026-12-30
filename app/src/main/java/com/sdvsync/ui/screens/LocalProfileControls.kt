@@ -29,7 +29,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
-        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive) return
+        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive || state.inventoryReconciling) return
         busy = true; error = null
         scope.launch {
             try { action() }
@@ -42,8 +42,8 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     LaunchedEffect(busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
         onBusyChanged(busy || state.isApplyingBulkSelection || state.profileTransitionActive)
     }
-    LaunchedEffect(request, busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        if (request != null && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive) {
+    LaunchedEffect(request, busy, state.isApplyingBulkSelection, state.profileTransitionActive, state.inventoryReconciling) {
+        if (request != null && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive && !state.inventoryReconciling) {
             onRequestConsumed()
             model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
@@ -51,7 +51,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     Column(Modifier.fillMaxWidth()) {
         if (showSelector) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                TextButton(onClick = { menu = true }, enabled = !busy && !state.isApplyingBulkSelection && !state.profileRecoveryPending && !state.profileTransitionActive,
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.inventoryReconciling && !state.isApplyingBulkSelection && !state.profileRecoveryPending && !state.profileTransitionActive,
                     modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
                     Icon(Icons.Outlined.Layers, "Active profile")
                     Spacer(Modifier.width(8.dp))
@@ -68,6 +68,8 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
             }
             IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
+        if (state.inventoryReconciling && !state.isLoading)
+            Text("Checking local inventory…", style = MaterialTheme.typography.bodySmall)
         if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && !state.membershipApplying && state.pendingMembership.isEmpty())
             LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.profileRecoveryPending && !state.profileTransitionActive) {

@@ -17,7 +17,9 @@ class Final11C(unittest.TestCase):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         self.assertIn("getAndSet(visible)", vm)
         reentry = vm.split("fun setLocalInventoryVisible", 1)[1].split("private fun reconcileInventoryChange", 1)[0]
-        self.assertIn("cachedDisplayInventory()", reentry)
+        self.assertIn("loadInstalledMods(forceManifestRead = false, skipFresh = true)", reentry)
+        self.assertIn("fileManager.warmDisplayInventory()", vm)
+        self.assertIn("skipFresh && fileManager.cachedDisplayInventory()", vm)
         self.assertNotIn("inventoryEpoch++", reentry)
         self.assertNotIn("directModsState()", reentry)
         self.assertNotIn("inventoryRevision = -1L", reentry)

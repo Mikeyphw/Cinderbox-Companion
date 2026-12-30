@@ -36,6 +36,7 @@ import java.text.DateFormat
 import java.util.Date
 
 internal fun localModRowKey(mod: InstalledMod, duplicate: Boolean = false): String {
+    mod.localInstanceId?.let { return "instance:$it" }
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     return "mod:" + id + if (duplicate) "\u0000" + mod.folderName else ""
 }
@@ -78,9 +79,9 @@ internal fun LocalModInlineRow(
             verticalAlignment = Alignment.CenterVertically) {
             if (selection) Checkbox(checked = id in state.selectedModIds, enabled = !busy && !duplicate,
                 onCheckedChange = { onSelect() })
-            Column(Modifier.weight(1f).combinedClickable(enabled = (!busy || state.membershipApplying && !selection) && (!selection || !duplicate),
+            Column(Modifier.weight(1f).combinedClickable(enabled = (!busy || (state.membershipApplying || state.inventoryReconciling) && !selection) && (!selection || !duplicate),
                 role = Role.Button, onClickLabel = if (selection) "Select mod" else if (open) "Collapse details" else "Expand details",
-                onLongClickLabel = "Select mod", onLongClick = if (duplicate) null else onLongSelect,
+                onLongClickLabel = "Select mod", onLongClick = if (duplicate || busy) null else onLongSelect,
                 onClick = if (selection) onSelect else onExpand)
                 .semantics { if (!selection) stateDescription = if (open) "Expanded" else "Collapsed" }
                 .testTag("cbfinal10.r1.mod.expand").padding(vertical = 6.dp, horizontal = 4.dp)) {
@@ -106,7 +107,7 @@ internal fun LocalModInlineRow(
             }
             if (!selection) {
                 InlineAction(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    if (open) "Collapse details" else "Expand details", !busy || state.membershipApplying, onExpand)
+                    if (open) "Collapse details" else "Expand details", !busy || state.membershipApplying || state.inventoryReconciling, onExpand)
                 Switch(checked = state.pendingMembership[id] ?: mod.enabled, enabled = !duplicate && !toggleBusy, onCheckedChange = onToggle,
                     modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"

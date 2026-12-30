@@ -328,6 +328,25 @@ class ModDataStore(private val context: Context) {
         }
     }
 
+    /** Only same-scope observed external differences may reach the active profile.
+     * A pending transition or changed selection/profile wins over a stale observation. */
+    internal suspend fun reconcileExternalInventory(expected: ProfileSelection,
+        before: List<com.sdvsync.mods.models.InstalledMod>, after: List<com.sdvsync.mods.models.InstalledMod>) {
+        if (expected.pending || !expected.seeded) return
+        val prior = expected.profiles.single { it.id == expected.activeId }
+        val desired = AdvancedLoadoutPolicy.ids(prior)
+        val updated = InventoryIndexPolicy.externalMembership(before, after, desired)
+        if (updated == desired) return
+        context.modDataStore.edit { prefs ->
+            val current = selection(prefs)
+            if (current.pending || !current.seeded || current.activeId != expected.activeId ||
+                current.profiles.singleOrNull { it.id == prior.id } != prior) return@edit
+            prefs[PROFILES_KEY] = PortableProfileCodec.encodeStored(decodedProfiles(prefs).map {
+                if (it.id == prior.id) it.copy(enabledModIds = updated, modifiedAt = System.currentTimeMillis()) else it
+            })
+        }
+    }
+
     /** Entire read/modify/write is one DataStore edit. Invalid old data is never erased. */
     suspend fun saveProfile(profile: ModProfile) {
         context.modDataStore.edit { prefs ->

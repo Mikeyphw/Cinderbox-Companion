@@ -9,7 +9,7 @@ class LocalInventoryDirect(unittest.TestCase):
         manager = read('mods/ModFileManager.kt')
         vm = read('ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('@Volatile private var displaySnapshot', manager)
-        self.assertIn('DisplaySnapshot(revision, installed.toList())', manager)
+        self.assertIn('DisplaySnapshot(revision, indexed ?: it)', manager)
         self.assertIn('cached.mods.filterNot', manager)
         entry = vm.split('fun setLocalInventoryVisible',1)[1].split('private fun reconcileInventoryChange',1)[0]
         self.assertNotIn('invalidateDisplayInventory', entry)
@@ -17,7 +17,7 @@ class LocalInventoryDirect(unittest.TestCase):
         ensure = vm.split('private fun ensureLocalInventory',1)[1].split('fun loadInstalledMods',1)[0]
         self.assertIn('cachedDisplayInventory()', ensure)
         self.assertIn('applyInstalledResults(cached.mods, complete = true)', ensure)
-        self.assertIn('else loadInstalledMods()', ensure)
+        self.assertIn('else loadInstalledMods(forceManifestRead = false)', ensure)
         self.assertIn('fileManager.invalidateDisplayInventory()', vm)
         self.assertIn('if (newInventory) restoreCachedUpdateMetadata()', ensure)
         self.assertIn('observedRevision = fileManager.inventoryChanges.value.revision', vm.split('catch (e: Exception) {\n                AppLogger.e(TAG, "Failed to load mods"',1)[1].split('finally',1)[0])

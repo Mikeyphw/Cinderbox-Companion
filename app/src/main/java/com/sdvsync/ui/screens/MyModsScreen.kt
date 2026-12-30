@@ -164,8 +164,8 @@ fun ApprovedModsScreen(
     }
 
     val localScroll = rememberLazyListState()
-    val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
-    val toggleBlocked = state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
+    val inventoryBusy = state.inventoryReconciling || state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
+    val toggleBlocked = state.inventoryReconciling || state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
         state.isApplyingReview || state.isImportingArchive ||
         (!state.membershipApplying && inventoryBusy)
     val installedMods = state.displayedMods
@@ -224,6 +224,9 @@ fun ApprovedModsScreen(
                                 DropdownMenuItem(text = { Text("Organize") }, onClick = { actionMenu = false; organizationSelection = emptySet(); showOrganization = true },
                                     enabled = !inventoryBusy, modifier = Modifier.testTag("cbwork04.library.organize"))
                                 DropdownMenuItem(text = { Text("Refresh mods") }, onClick = { actionMenu = false; viewModel.loadInstalledMods() }, enabled = !inventoryBusy)
+                                DropdownMenuItem(text = { Text("Rebuild inventory index") }, onClick = {
+                                    actionMenu = false; viewModel.rebuildLocalInventory()
+                                }, enabled = !inventoryBusy)
                                 DropdownMenuItem(text = { Text("Enable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),
                                     onClick = { actionMenu = false; membershipRequest = ProfileMembershipRequest(installedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter(com.sdvsync.mods.AdvancedLoadoutPolicy::validId).toSet(), true) })
                                 DropdownMenuItem(text = { Text("Disable visible mods") }, enabled = !inventoryBusy && installedMods.isNotEmpty(),

@@ -72,8 +72,8 @@ fun ModManagerScreen(
     var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var membershipBusy by remember { mutableStateOf(false) }
-    val membershipBlocked = state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || state.profileTransitionActive || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
-    val toggleBlocked = state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
+    val membershipBlocked = state.inventoryReconciling || state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || state.profileTransitionActive || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
+    val toggleBlocked = state.inventoryReconciling || state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
         state.isApplyingReview || state.isImportingArchive ||
         (!state.membershipApplying && membershipBlocked)
     val duplicateIds = remember(state.installedMods) {

@@ -157,7 +157,7 @@ internal object ModTreePaths {
      * Consuming a manifest does not traverse its assets (even if malformed).
      * Full health scans still diagnose nested manifests and unsafe asset trees.
      */
-    fun reviewManifests(root: File): List<ReviewManifest> {
+    fun reviewManifests(root: File, subtree: String? = null, knownLeaf: (File) -> Boolean = { false }): List<ReviewManifest> {
         require(PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
             "Mods inventory unavailable"
         }
@@ -167,6 +167,15 @@ internal object ModTreePaths {
         var entries = 0
         fun walk(dir: File, depth: Int, safeLayout: Boolean) {
             require(depth <= MAX_DEPTH && !Files.isSymbolicLink(dir.toPath())) { "Unsafe Mods inventory" }
+            // Display-only caller may reuse a positively identified unchanged manifest boundary.
+            // Strict installation/profile callers never supply this shortcut.
+            if (depth > 0 && safeLayout && knownLeaf(dir)) {
+                val manifest = File(dir, "manifest.json")
+                require(++entries <= MAX_ENTRIES && Files.isRegularFile(manifest.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                    manifest.length() in 1..262144L) { "Cached mod boundary changed" }
+                found += ReviewManifest(manifest, true)
+                return
+            }
             val children = requireNotNull(dir.listFiles()) {
                 "Unreadable Mods directory: ${dir.relativeTo(root).invariantSeparatorsPath.ifBlank { "Mods root" }}"
             }
@@ -192,7 +201,16 @@ internal object ModTreePaths {
                 } else require(file.isFile) { "Special Mods entry" }
             }
         }
-        walk(root, 0, true)
+        if (subtree == null) walk(root, 0, true)
+        else {
+            // Scoped display reconciliation only. Resolve the exact relative path
+            // against real organizational parents with the same case/link guards.
+            val folder = resolve(root, subtree)
+            if (Files.notExists(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
+            if (Files.isRegularFile(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
+            require(Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) { "Unknown mod subtree" }
+            walk(folder, subtree.count { it == '/' } + 1, true)
+        }
         return found
     }
 
