@@ -16,6 +16,14 @@ class MaterialYouContrast(unittest.TestCase):
             self.assertIn(f'on{role} = readableColor(on{role}', palette)
         self.assertIn('worst(preferred) >= 4.5f', palette)
 
+    def test_compose_value_class_is_not_used_as_vararg(self):
+        palette = (MAIN/'ui/theme/CinderboxMaterialColors.kt').read_text()
+        self.assertIn('backgrounds: List<Color>', palette)
+        self.assertIn('readableColor(preferred, listOf(background))', palette)
+        self.assertNotRegex(palette, r'vararg\s+\w+\s*:\s*Color')
+        self.assertNotIn(', *surfaces)', palette)
+        self.assertNotIn(', *backgrounds)', palette)
+
     def test_custom_screens_do_not_bypass_active_palette(self):
         for source in (MAIN/'ui').rglob('*.kt'):
             self.assertNotIn('import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark', source.read_text(), str(source))

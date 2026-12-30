@@ -22,6 +22,15 @@ class CinderboxMaterialColorsTest {
         assertTrue(contrastRatio(repaired.onPrimary, green) >= 4.5f)
     }
 
+    @Test fun listAndSingleBackgroundOverloadsAgree() {
+        val preferred = Color.Black
+        val background = Color(0xFF274936)
+        assertEquals(readableColor(preferred, background), readableColor(preferred, listOf(background)))
+        val backgrounds = listOf(background, Color(0xFF101915))
+        val readable = readableColor(preferred, backgrounds)
+        assertTrue(backgrounds.all { contrastRatio(readable, it) >= 4.5f })
+    }
+
     @Test fun customColorsStayLegibleWithDifferentDarkPalettes() {
         for (tone in listOf(Color(0xFF8CD9A8), Color(0xFFB6CBFF), Color(0xFFFFB4A9))) {
             val scheme = contrastSafeScheme(CinderboxDarkTokens.colorScheme.copy(primary = tone))

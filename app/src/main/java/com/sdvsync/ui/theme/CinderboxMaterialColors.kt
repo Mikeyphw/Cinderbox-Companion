@@ -18,7 +18,11 @@ internal fun contrastRatio(foreground: Color, background: Color): Float {
 }
 
 /** Preserve the system tone when readable; choose the strongest neutral otherwise. */
-internal fun readableColor(preferred: Color, vararg backgrounds: Color): Color {
+// Compose Color is a Kotlin value class and cannot be used as a vararg.
+internal fun readableColor(preferred: Color, background: Color): Color =
+    readableColor(preferred, listOf(background))
+
+internal fun readableColor(preferred: Color, backgrounds: List<Color>): Color {
     require(backgrounds.isNotEmpty())
     fun worst(color: Color) = backgrounds.minOf { contrastRatio(color, it) }
     return if (worst(preferred) >= 4.5f) preferred
@@ -26,12 +30,12 @@ internal fun readableColor(preferred: Color, vararg backgrounds: Color): Color {
 }
 
 internal fun contrastSafeScheme(scheme: ColorScheme): ColorScheme = with(scheme) {
-    val surfaces = arrayOf(background, surface, surfaceVariant, surfaceContainerLowest,
+    val surfaces = listOf(background, surface, surfaceVariant, surfaceContainerLowest,
         surfaceContainerLow, surfaceContainer, surfaceContainerHigh, surfaceContainerHighest)
     copy(
         onBackground = readableColor(onBackground, background),
-        onSurface = readableColor(onSurface, *surfaces),
-        onSurfaceVariant = readableColor(onSurfaceVariant, *surfaces),
+        onSurface = readableColor(onSurface, surfaces),
+        onSurfaceVariant = readableColor(onSurfaceVariant, surfaces),
         onPrimary = readableColor(onPrimary, primary),
         onPrimaryContainer = readableColor(onPrimaryContainer, primaryContainer),
         onSecondary = readableColor(onSecondary, secondary),
@@ -60,19 +64,19 @@ internal class CinderboxPalette(private val scheme: ColorScheme) {
     val Paper = scheme.surface
     val Paper2 = scheme.surfaceContainerHigh
     val Paper3 = scheme.surfaceContainerHighest
-    private val backgrounds = arrayOf(Background, Paper, Paper2, Paper3, scheme.surfaceVariant)
-    val Ink = readableColor(scheme.onSurface, *backgrounds)
-    val Muted = readableColor(scheme.onSurfaceVariant, *backgrounds)
+    private val backgrounds = listOf(Background, Paper, Paper2, Paper3, scheme.surfaceVariant)
+    val Ink = readableColor(scheme.onSurface, backgrounds)
+    val Muted = readableColor(scheme.onSurfaceVariant, backgrounds)
     val Faint = Muted // Secondary text remains legible; no lowered-opacity text.
     val Line = scheme.outlineVariant
-    val Forest = readableColor(scheme.primary, *backgrounds)
+    val Forest = readableColor(scheme.primary, backgrounds)
     val Forest2 = Forest
-    val Accent = readableColor(scheme.tertiary, *backgrounds)
+    val Accent = readableColor(scheme.tertiary, backgrounds)
     val Mint = scheme.primaryContainer
     val OnMint = scheme.onPrimaryContainer
-    val Warn = readableColor(CinderboxDarkTokens.Warn, *backgrounds)
+    val Warn = readableColor(CinderboxDarkTokens.Warn, backgrounds)
     val WarnBackground = scheme.tertiaryContainer
-    val Danger = readableColor(scheme.error, *backgrounds)
+    val Danger = readableColor(scheme.error, backgrounds)
     val DangerBackground = scheme.errorContainer
     val Hero = scheme.primaryContainer
 }
