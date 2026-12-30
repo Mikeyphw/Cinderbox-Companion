@@ -19,7 +19,7 @@ import com.sdvsync.steam.ConnectionState
 import com.sdvsync.steam.SteamAuthenticator
 import com.sdvsync.steam.SteamClientManager
 import com.sdvsync.steam.SteamSessionStore
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.BackupListViewModel
 import java.io.File
 import org.koin.compose.koinInject

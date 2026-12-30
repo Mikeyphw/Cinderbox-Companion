@@ -15,7 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdvsync.mods.models.ModProfile
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.GameDownloadViewModel
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import org.koin.androidx.compose.koinViewModel

@@ -75,7 +75,7 @@ import com.sdvsync.mods.api.NexR2Display
 import com.sdvsync.mods.api.NexusIdJumpPolicy
 import com.sdvsync.ui.components.CinderboxBrandTopBar
 import com.sdvsync.ui.policy.WorkspaceTab
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.CatalogSurface
 import com.sdvsync.ui.viewmodels.BrowseCategory
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
@@ -651,7 +651,7 @@ internal fun ModsSmallChip(label: String, selected: Boolean, onClick: () -> Unit
         modifier = Modifier.heightIn(min = 48.dp).selectable(selected = selected,
             role = Role.Button, onClick = onClick)) {
         Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = if (selected) Dark.Forest else Dark.Ink,
+            Text(label, color = if (selected) Dark.OnMint else Dark.Ink,
                 maxLines = 1, style = MaterialTheme.typography.labelSmall)
         }
     }

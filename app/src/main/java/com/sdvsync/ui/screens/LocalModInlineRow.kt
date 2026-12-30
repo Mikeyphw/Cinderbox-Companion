@@ -30,7 +30,7 @@ import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModUpdateInfo
 import com.sdvsync.ui.formatBytes
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.ModManagerState
 import java.text.DateFormat
 import java.util.Date

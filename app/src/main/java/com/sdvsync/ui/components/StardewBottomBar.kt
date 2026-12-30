@@ -30,7 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.sdvsync.R
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 
 /** Stable route keys; these are the five approved dark bottom tabs in fixed order. */
 enum class BottomTab(val route: String, val labelRes: Int, val testTag: String) {
@@ -43,9 +43,10 @@ enum class BottomTab(val route: String, val labelRes: Int, val testTag: String) 
 
 @Composable
 fun StardewBottomBar(selectedTab: BottomTab, onTabSelected: (BottomTab) -> Unit, modifier: Modifier = Modifier) {
+    val line = Dark.Line
     Surface(
         modifier = modifier.fillMaxWidth().testTag("cinderbox.shell.bottomnav")
-            .drawBehind { drawLine(Dark.Line, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx()) },
+            .drawBehind { drawLine(line, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx()) },
         color = Dark.Paper
     ) {
         Row(
@@ -55,7 +56,7 @@ fun StardewBottomBar(selectedTab: BottomTab, onTabSelected: (BottomTab) -> Unit,
         ) {
             BottomTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
-                val tint = if (selected) Dark.Forest else Dark.Muted
+                val tint = if (selected) Dark.OnMint else Dark.Muted
                 Column(
                     modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag(tab.testTag)
                         .selectable(selected = selected, role = Role.Tab, onClick = { onTabSelected(tab) })
@@ -69,7 +70,7 @@ fun StardewBottomBar(selectedTab: BottomTab, onTabSelected: (BottomTab) -> Unit,
                     }
                     Text(stringResource(tab.labelRes),
                         style = MaterialTheme.typography.labelSmall,
-                        color = tint)
+                        color = if (selected) Dark.Forest else tint)
                 }
             }
         }

@@ -18,7 +18,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sdvsync.R
 import com.sdvsync.ui.components.flatFieldColors
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.CatalogSurface
 import com.sdvsync.ui.viewmodels.ModBrowseViewModel
 

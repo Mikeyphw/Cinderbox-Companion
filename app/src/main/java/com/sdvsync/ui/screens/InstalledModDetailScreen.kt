@@ -22,7 +22,7 @@ import com.sdvsync.mods.ModSelectionPolicy
 import com.sdvsync.mods.ModUpdateInsight
 import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.ui.formatBytes
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.InstalledModDetailViewModel
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
 import org.koin.androidx.compose.koinViewModel

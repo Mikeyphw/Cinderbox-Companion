@@ -45,7 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.TextStyle
@@ -103,7 +103,7 @@ fun HomeScreen(
             Surface(modifier = Modifier.testTag("cinderbox.steam.connection-status"),
                 shape = RoundedCornerShape(50), color = Dark.Mint) {
                 Text(if (isSteamConnected) "Steam connected" else "Local mode",
-                    color = Dark.Forest, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    color = Dark.OnMint, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
             }
         }
@@ -132,7 +132,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onConnectSteam, shape = RoundedCornerShape(11.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Dark.Mint, contentColor = Dark.Ink),
+                            colors = ButtonDefaults.buttonColors(containerColor = Dark.Mint, contentColor = Dark.OnMint),
                             modifier = Modifier.testTag("cinderbox.steam.connect")) {
                             Text("Connect Steam", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                         }
@@ -198,7 +198,7 @@ private fun ApprovedHomeTopBar(onOpenOperationCenter: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(color = Dark.Mint, shape = RoundedCornerShape(14.dp)) {
                 Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Text("♨", color = Dark.Accent, style = MaterialTheme.typography.titleLarge)
+                    Text("♨", color = Dark.OnMint, style = MaterialTheme.typography.titleLarge)
                 }
             }
             Spacer(Modifier.width(9.dp))
@@ -226,48 +226,50 @@ private fun ApprovedHomeTopBar(onOpenOperationCenter: () -> Unit) {
 
 @Composable
 private fun ApprovedHomeHero(onOpenMods: () -> Unit) {
+    val palette = Dark
+    val scheme = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth().heightIn(min = 230.dp).clip(RoundedCornerShape(22.dp))
-        .background(Brush.linearGradient(listOf(Dark.Hero, Color(0xFF204936))))) {
+        .background(palette.Hero)) {
         Canvas(Modifier.matchParentSize()) {
             val w = size.width
             val ht = size.height
-            drawCircle(Color(0xFF26513C), radius = w * .148f, center = Offset(w * .82f, ht * .23f))
-            drawCircle(Color(0xFF315B43), radius = w * .108f, center = Offset(w * .82f, ht * .23f))
-            drawCircle(Color(0xFFEFC07E), radius = w * .080f, center = Offset(w * .82f, ht * .23f))
+            drawCircle(scheme.secondaryContainer, radius = w * .148f, center = Offset(w * .82f, ht * .23f))
+            drawCircle(scheme.tertiaryContainer, radius = w * .108f, center = Offset(w * .82f, ht * .23f))
+            drawCircle(scheme.tertiary, radius = w * .080f, center = Offset(w * .82f, ht * .23f))
             val hillBack = Path().apply {
                 moveTo(w * .30f, ht)
                 cubicTo(w * .48f, ht * .52f, w * .90f, ht * .48f, w * 1.12f, ht * .63f)
                 lineTo(w, ht); close()
             }
-            drawPath(hillBack, Color(0xFF30684B))
+            drawPath(hillBack, scheme.secondaryContainer)
             val hillFront = Path().apply {
                 moveTo(w * .86f, ht)
                 cubicTo(w * .68f, ht * .66f, w * .64f, ht * .58f, w * 1.08f, ht * .57f)
                 lineTo(w, ht); close()
             }
-            drawPath(hillFront, Color(0xFF477F59))
-            drawRect(Color(0xFF234C3A), Offset(w * .65f, ht * .66f), Size(w * .022f, ht * .17f))
-            drawCircle(Color(0xFF6BA366), radius = w * .076f, center = Offset(w * .66f, ht * .62f))
+            drawPath(hillFront, scheme.surfaceContainerHighest)
+            drawRect(scheme.surface, Offset(w * .65f, ht * .66f), Size(w * .022f, ht * .17f))
+            drawCircle(scheme.secondary, radius = w * .076f, center = Offset(w * .66f, ht * .62f))
             val roof = Path().apply {
                 moveTo(w * .78f, ht * .68f);lineTo(w * .855f, ht * .63f)
                 lineTo(w * .927f, ht * .68f);close()
             }
-            drawPath(roof, Color(0xFFE4B574))
-            drawRect(Color(0xFFD4A265), Offset(w * .78f, ht * .68f), Size(w * .147f, ht * .10f))
-            drawRect(Color(0xFF8B6039), Offset(w * .835f, ht * .73f), Size(w * .032f, ht * .05f))
+            drawPath(roof, scheme.tertiary)
+            drawRect(scheme.tertiaryContainer, Offset(w * .78f, ht * .68f), Size(w * .147f, ht * .10f))
+            drawRect(scheme.onTertiaryContainer, Offset(w * .835f, ht * .73f), Size(w * .032f, ht * .05f))
         }
-        Column(Modifier.padding(18.dp).fillMaxWidth(.65f)) {
-            Text("A LITTLE PEACE OF MIND", color = Color(0xFFB6D8C0),
+        Column(Modifier.fillMaxWidth(.65f).background(palette.Hero).padding(18.dp)) {
+            Text("A LITTLE PEACE OF MIND", color = palette.OnMint,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.25.sp))
             Spacer(Modifier.height(5.dp))
-            Text("Your valley, beautifully organized.", color = Color.White,
+            Text("Your valley, beautifully organized.", color = palette.OnMint,
                 style = MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold),
                 modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(12.dp))
             Text("Everything important, right where you need it.",
-                color = Color(0xFFC6DECA), style = MaterialTheme.typography.bodySmall)
+                color = palette.OnMint, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(14.dp))
-            Button(onClick = onOpenMods, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF4D7AA), contentColor = Dark.Hero),
+            Button(onClick = onOpenMods, colors = ButtonDefaults.buttonColors(containerColor = scheme.tertiary, contentColor = scheme.onTertiary),
                 shape = RoundedCornerShape(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 13.dp, vertical = 7.dp)) {
                 Text("Explore mods", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
             }

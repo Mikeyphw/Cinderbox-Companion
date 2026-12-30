@@ -199,10 +199,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Color theme", style = MaterialTheme.typography.titleSmall)
-                        Text("The approved Cinderbox appearance", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text("Uses your wallpaper colors on Android 12 and newer", color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("Dark · default", color = MaterialTheme.colorScheme.primary,
+                    Text(if (android.os.Build.VERSION.SDK_INT >= 31) "Material You · dark" else "Dark · default", color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelSmall)
                 }
             }

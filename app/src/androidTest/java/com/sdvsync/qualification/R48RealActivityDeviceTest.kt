@@ -278,7 +278,7 @@ class R48RealActivityDeviceTest {
         checkpoint("settings", "open_app_preferences")
         rule.onNodeWithTag("cinderbox.more.notifications").performScrollTo().performClick()
         rule.onNodeWithText("App preferences").assertIsDisplayed()
-        rule.onNodeWithText("Dark · default").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(if (android.os.Build.VERSION.SDK_INT >= 31) "Material You · dark" else "Dark · default").performScrollTo().assertIsDisplayed()
         checkpoint("settings", "back_to_settings")
         Espresso.pressBack()
         rule.onNodeWithTag("cinderbox.more.notifications").assertExists()

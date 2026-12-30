@@ -3,6 +3,11 @@ package com.sdvsync.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.runtime.remember
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -172,24 +177,41 @@ object SdvSyncThemeExtras {
         get() = LocalAppearanceStyle.current == AppearanceStyle.EARTHY
 }
 
-/** UX-01: SINGLE approved dark appearance. Legacy arguments retained for call compatibility. */
+/** Dark Material You; the classic dark palette is the Android 11 and older fallback. */
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun SdvSyncTheme(
     darkTheme: Boolean = true,
     style: AppearanceStyle = AppearanceStyle.CLASSIC,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val useDynamic = dynamicColor && !LocalInspectionMode.current
+    val scheme = remember(context, configuration, useDynamic) {
+        cinderboxColorScheme(context, useDynamic, CinderboxDarkTokens.colorScheme)
+    }
+    val palette = remember(scheme) { CinderboxPalette(scheme) }
     CompositionLocalProvider(
         // Historic theme key is now an internal compatibility signal for rounded controls.
         LocalAppearanceStyle provides AppearanceStyle.EARTHY,
-        LocalStardewColors provides DarkStardewColors
+        LocalCinderboxPalette provides palette,
+        LocalStardewColors provides DarkStardewColors.copy(
+            pullBlue = readableColor(scheme.primary, scheme.surface),
+            pushGreen = readableColor(scheme.secondary, scheme.surface),
+            synced = readableColor(scheme.secondary, scheme.surface),
+            conflict = readableColor(CinderboxDarkTokens.Warn, scheme.surface),
+            syncError = readableColor(scheme.error, scheme.surface)
+        )
     ) {
         MaterialTheme(
-            colorScheme = CinderboxDarkTokens.colorScheme,
+            colorScheme = scheme,
             typography = R44ProductTypography,
             shapes = R44ProductShapes,
-            content = content
+            // Modifier.background does not supply a content color. Never inherit the
+            // platform's default black text on a custom dark background.
+            content = { CompositionLocalProvider(LocalContentColor provides scheme.onBackground, content = content) }
         )
     }
 }

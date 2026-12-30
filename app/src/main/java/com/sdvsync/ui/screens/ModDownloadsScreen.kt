@@ -51,7 +51,7 @@ import com.sdvsync.mods.ModReviewQueue
 import com.sdvsync.mods.api.NxmRecoveryPolicy
 import com.sdvsync.mods.api.NexusBrowserHandoff
 import com.sdvsync.mods.api.NexusBrowserLauncher
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import org.koin.compose.koinInject
 import org.koin.androidx.compose.koinViewModel
 import com.sdvsync.ui.viewmodels.ModManagerViewModel

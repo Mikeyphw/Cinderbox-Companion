@@ -47,7 +47,7 @@ def check(root=ROOT):
         assert forbidden not in ui,f'NEX_R1_UNSAFE_OPERATION_IN_BROWSE:{forbidden}'
     assert 'cinderbox.screen.discover' in ui, 'NEX_R1_DISCOVER_SURFACE_MISSING'
     assert 'cinderbox.screen.mods' in local and 'cinderbox.mods.advanced' in local, 'NEX_R1_LOCAL_MODS_SURFACE_MISSING'
-    assert 'CinderboxDarkTokens' in ui and 'NexusCatalogFilters' in filters
+    assert 'CinderboxColors' in ui and 'NexusCatalogFilters' in filters
     policy=json.loads(source('docs/security/M3_RELEASE_POLICY.json',root))
     for flag in ('release_enabled','publication_enabled','automatic_device_install','device_qualification_complete'):
         assert policy[flag] is False,f'NEX_R1_RELEASE_GATE_CHANGED:{flag}'

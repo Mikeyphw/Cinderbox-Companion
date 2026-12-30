@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.sdvsync.ui.policy.PrimaryDestination
 import com.sdvsync.ui.policy.PrimaryNavigationPolicy
 import com.sdvsync.ui.policy.WorkspaceTab
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 
 /** One compact toolbar. Non-primary routes are contextual actions, never competing bottom tabs. */
 @Composable
@@ -107,7 +107,7 @@ fun PrimaryBottomBar(selected: PrimaryDestination?, onSelect: (PrimaryDestinatio
                                     Box(Modifier.size(width = 48.dp, height = 40.dp),
                                         contentAlignment = Alignment.Center) {
                                         Icon(primaryIcon(destination), contentDescription = destination.title,
-                                            tint = if (active) Dark.Forest else Dark.Muted,
+                                            tint = if (active) Dark.OnMint else Dark.Muted,
                                             modifier = Modifier.size(24.dp))
                                     }
                                 }

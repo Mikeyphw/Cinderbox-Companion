@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.sdvsync.local.M23InstallationDiscovery
 import com.sdvsync.ui.policy.R43DDestinationPresentation
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.GameDownloadViewModel
 import org.koin.androidx.compose.koinViewModel
 

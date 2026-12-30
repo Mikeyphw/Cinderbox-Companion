@@ -33,7 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sdvsync.console.*
 import com.sdvsync.BuildConfig
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -275,7 +275,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             items(visible) { (line, severity) ->
                 Text(line, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     color = when (severity) {
-                        LogLevel.ERROR -> MaterialTheme.colorScheme.error
+                        LogLevel.ERROR -> Dark.Danger
                         LogLevel.WARN -> Dark.Warn
                         LogLevel.TRACE, LogLevel.DEBUG -> Dark.Muted
                         else -> Dark.Ink

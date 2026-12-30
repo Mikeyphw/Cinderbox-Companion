@@ -41,7 +41,7 @@ import com.sdvsync.ui.components.toHtmlIfFormatted
 import com.sdvsync.mods.api.NexR2Display
 import com.sdvsync.ui.components.BottomTab
 import com.sdvsync.ui.components.StardewBottomBar
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.ModDetailViewModel
 import kotlinx.coroutines.launch
 

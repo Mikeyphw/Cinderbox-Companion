@@ -20,6 +20,9 @@ import android.annotation.SuppressLint
 import com.sdvsync.ui.screens.LogLevel
 import com.sdvsync.ui.screens.logLevel
 import kotlin.math.abs
+import androidx.compose.ui.graphics.toArgb
+import com.sdvsync.ui.theme.CinderboxPalette
+import com.sdvsync.ui.theme.cinderboxColorScheme
 
 /** Native overlay uses the IME only during explicit command entry. */
 @SuppressLint("AppCompatCustomView") // Standalone WindowManager overlay uses platform widgets.
@@ -34,9 +37,11 @@ internal class ConsoleOverlayView(
     private val onCommandFocus: (Boolean) -> Unit = {},
     private val onCommand: (String) -> Boolean = { false }
 ) : FrameLayout(context) {
-    private val ink = Color.rgb(238, 241, 245)
-    private val muted = Color.rgb(183, 190, 204)
-    private val accent = Color.rgb(151, 211, 180)
+    private val palette = CinderboxPalette(cinderboxColorScheme(context))
+    private val ink = palette.Ink.toArgb()
+    private val muted = palette.Muted.toArgb()
+    private val accent = palette.Forest.toArgb()
+    private val panelColor = palette.Background.toArgb()
     private var opacity = initialOpacity.coerceIn(35, 100)
     private var minimized = false
     private var follow = true
@@ -80,7 +85,10 @@ internal class ConsoleOverlayView(
         setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_SEND) { submitCommand(); true } else false }
     }
     private val sendCommand = Button(context).apply {
-        text = "Send"; textSize = 11f; setTextColor(ink); setOnClickListener { submitCommand() }
+        text = "Send"; textSize = 11f
+        backgroundTintList = ColorStateList.valueOf(palette.Mint.toArgb())
+        setTextColor(palette.OnMint.toArgb())
+        setOnClickListener { submitCommand() }
     }
     private var completion = emptyList<String>()
 
@@ -114,7 +122,11 @@ internal class ConsoleOverlayView(
         val next = (state.history + state.suggestions.map { it.name }).distinct()
         if (next != completion) {
             completion = next
-            commandInput.setAdapter(ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, next))
+            commandInput.setDropDownBackgroundDrawable(GradientDrawable().apply { setColor(palette.Paper.toArgb()) })
+            commandInput.setAdapter(object : ArrayAdapter<String>(context, android.R.layout.simple_dropdown_item_1line, next) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    super.getView(position, convertView, parent).also { (it as? TextView)?.setTextColor(ink) }
+            })
         }
     }
     private val followButton = button("follow", "Stop following latest log") {
@@ -222,7 +234,7 @@ internal class ConsoleOverlayView(
         background = GradientDrawable().apply {
             cornerRadius = dp(if (minimized) 28 else 13).toFloat()
             // Transparency applies to the surface, preserving readable text and controls.
-            setColor(Color.argb(if (minimized) 235 else opacity * 255 / 100, 17, 21, 28))
+            setColor(Color.argb(if (minimized) 235 else opacity * 255 / 100, Color.red(panelColor), Color.green(panelColor), Color.blue(panelColor)))
         }
     }
 
@@ -334,8 +346,8 @@ internal class ConsoleOverlayView(
             val (line, severity) = getItem(position)
             row.text = line
             row.setTextColor(when (severity) {
-                LogLevel.ERROR -> Color.rgb(255, 150, 150)
-                LogLevel.WARN -> Color.rgb(255, 209, 128)
+                LogLevel.ERROR -> palette.Danger.toArgb()
+                LogLevel.WARN -> palette.Warn.toArgb()
                 LogLevel.DEBUG, LogLevel.TRACE -> muted
                 else -> ink
             })
