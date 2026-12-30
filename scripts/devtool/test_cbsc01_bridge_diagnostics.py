@@ -57,6 +57,15 @@ class BridgeDiagnosticsContract(unittest.TestCase):
         self.assertIn("CinderboxConsoleBridge.Tests/CinderboxConsoleBridge.Tests.csproj", package)
         self.assertIn("for path in (PROJECT / 'manifest.json', dll)", package)
 
+    def test_console_changes_trigger_canonical_qualification(self):
+        workflow = (ROOT / ".github/workflows/cbnx-device-lab.yml").read_text()
+        for path in ("bridge/CinderboxConsoleBridge/**", "bridge/CinderboxConsoleBridge.Tests/**",
+                     "app/src/main/java/com/sdvsync/console/**", "scripts/bridge/package_console_bridge.py",
+                     "scripts/devtool/test_cbsc01_bridge_diagnostics.py"):
+            self.assertIn(f"- '{path}'", workflow)
+        self.assertIn("uses: ./.github/workflows/build.yml", workflow)
+        self.assertIn("-p 'test_cbsc01_bridge_diagnostics.py'", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

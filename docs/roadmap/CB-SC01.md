@@ -54,4 +54,5 @@ Host source contracts, pure C# reflection/transport-classification fixtures
 cover missing queue, independent catalog, invalid diagnostics and disconnect
 state. Android instrumentation and real Cinderbox runtime are still required.
 Compile references alone cannot establish managed Android Binder availability.
+Console/bridge path changes trigger the existing reusable canonical debug build via the device-lab workflow.
 No release qualification or physical-device success is claimed.

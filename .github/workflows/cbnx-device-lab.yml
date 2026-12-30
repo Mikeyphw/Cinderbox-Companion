@@ -5,6 +5,15 @@ on:
       - 'app/build.gradle.kts'
       - 'app/src/cbnxDevice/**'
       - 'app/src/main/java/com/sdvsync/fileaccess/**'
+      - 'app/src/main/java/com/sdvsync/console/**'
+      - 'app/src/main/java/com/sdvsync/ui/screens/SmapiConsoleScreen.kt'
+      - 'app/src/test/java/com/sdvsync/console/**'
+      - 'app/src/androidTest/java/com/sdvsync/console/**'
+      - 'bridge/CinderboxConsoleBridge/**'
+      - 'bridge/CinderboxConsoleBridge.Tests/**'
+      - 'scripts/bridge/package_console_bridge.py'
+      - 'scripts/devtool/test_cbfinal12_bridge.py'
+      - 'scripts/devtool/test_cbsc01_bridge_diagnostics.py'
       - 'scripts/devtool/cbnx_device_lab_artifact.py'
       - 'scripts/devtool/test_cbnx_device_lab.py'
       - 'scripts/devtool/test_m3g_devtool_ci.py'
@@ -34,6 +43,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
           python3 -B -m unittest discover -s scripts/devtool -p 'test_cbnx_device_lab.py' -v
+          python3 -B -m unittest discover -s scripts/devtool -p 'test_cbsc01_bridge_diagnostics.py' -v
       - name: Provision pinned debug signer (same repository only)
         env:
           CINDERBOX_DEBUG_KEYSTORE_B64: ${{ secrets.CINDERBOX_DEBUG_KEYSTORE_B64 }}
