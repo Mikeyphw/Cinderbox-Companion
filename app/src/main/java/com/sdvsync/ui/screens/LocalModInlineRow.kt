@@ -226,30 +226,12 @@ internal fun InlineAction(icon: ImageVector, label: String, enabled: Boolean, ac
 @Composable
 internal fun LocalModActionDialog(state: ModManagerState, model: com.sdvsync.ui.viewmodels.ModManagerViewModel) {
     val action = state.localModAction ?: return
-    val review = action.review
-    var stopped by remember(review) { mutableStateOf(false) }
+    if (action.backup || action.busy) return
     AlertDialog(
         onDismissRequest = model::dismissLocalModAction,
-        title = { Text(if (action.backup) "Back up ${action.mod.manifest.name}?" else "Remove ${action.mod.manifest.name}?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (action.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                action.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (review != null) {
-                    Text("${review.folder} · ${review.version}")
-                    Text("Access: ${review.provider}. " + if (action.backup) "A verified snapshot will be retained." else "A verified snapshot will be retained before removal.")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = stopped, onCheckedChange = { stopped = it }, enabled = !action.busy)
-                        Text("Cinderbox and Stardew Valley are fully closed")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (review != null) TextButton(onClick = { model.confirmLocalModAction(stopped) },
-                enabled = stopped && !action.busy && !state.profileRecoveryPending) { Text(if (action.backup) "Back up" else "Remove") }
-            else if (!action.busy) TextButton(onClick = { model.reviewLocalModAction(action.mod, action.backup) }) { Text("Review again") }
-        },
-        dismissButton = { TextButton(onClick = model::dismissLocalModAction, enabled = !action.busy) { Text("Cancel") } }
+        title = { Text("Remove ${action.mod.manifest.name}?") },
+        text = { Text("Remove ${action.mod.folderName} from Mods. A verified backup will be retained.") },
+        confirmButton = { TextButton(onClick = { model.confirmLocalModAction(true) }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = model::dismissLocalModAction) { Text("Cancel") } }
     )
 }

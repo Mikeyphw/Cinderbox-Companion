@@ -29,7 +29,7 @@ class Final10Contracts(unittest.TestCase):
         self.assertIn("confirmRoot = true", settings)
         self.assertIn('viewModel.setFileAccessMode("Root")', settings)
         self.assertIn("PasswordVisualTransformation()", settings)
-        self.assertIn("confirmLogout = true", settings)
+        self.assertIn("viewModel.logout(); onLogout()", settings)
         self.assertIn("if (count < state.maxBackups) confirmRetention = count", settings)
         self.assertIn("Apply and prune", settings)
         self.assertNotIn("PixelDivider()", settings)
@@ -55,13 +55,13 @@ class Final10Contracts(unittest.TestCase):
 
     def test_restore_exact_snapshot_and_stopped_guards_remain(self):
         native = read("ui/screens/WorkspaceSteamScreens.kt")
-        self.assertIn("confirmationSave == name", native)
-        self.assertIn("detail.backups.any { it.backupDir == restore }", native)
-        self.assertIn("stopped && mayWrite && confirmationMatches", native)
-        self.assertIn("model.restoreBackup(restore, stopped)", native)
+        self.assertIn("detail.saveFolderName == name", native)
+        self.assertIn("items(detail.backups", native)
+        self.assertIn("if (mayWrite && detail.backups.any", native)
+        self.assertIn("model.restoreBackup(backup.backupDir, true)", native)
         legacy = read("ui/screens/BackupListScreen.kt")
         self.assertIn("state.saveFolderName == saveFolderName", legacy)
-        self.assertIn("viewModel.restoreBackup(backupDir, stopped)", legacy)
+        self.assertIn("viewModel.restoreBackup(backup.backupDir, true)", legacy)
 
     def test_setup_actual_actions_still_explicit(self):
         setup = read("ui/screens/GameDownloadScreen.kt")

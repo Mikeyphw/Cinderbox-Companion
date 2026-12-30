@@ -131,9 +131,7 @@ fun ModManagerScreen(
 
     // Profile dialogs state
     var showSaveProfileDialog by remember { mutableStateOf(false) }
-    var showApplyProfileConfirm by remember { mutableStateOf<ModProfile?>(null) }
     var showDeleteProfileConfirm by remember { mutableStateOf<String?>(null) }
-    var restoreConfirm by remember { mutableStateOf<ModSnapshot?>(null) }
     var showSnapshots by remember { mutableStateOf(false) }
     var groupMenuExpanded by remember { mutableStateOf(false) }
 
@@ -146,18 +144,15 @@ fun ModManagerScreen(
         showHealth = false; healthArchive = null
     }
 
-    var dismissedReview by remember { mutableStateOf<String?>(null) }
-    val reviewKey = "${state.pendingJobId}:${state.pendingDigest}"
-    LaunchedEffect(state.hasPendingReview) { if (!state.hasPendingReview) dismissedReview = null }
-    if (state.hasPendingReview && dismissedReview != reviewKey && !showHealth && !showOrganization) {
+    var resolveArchive by remember { mutableStateOf(false) }
+    if (resolveArchive && state.hasPendingReview && !showHealth && !showOrganization) {
         ModArchiveReviewDialog(
             state = state, matchesHead = state.pendingReceiptReady,
-            onClose = { dismissedReview = reviewKey }, onRefresh = { viewModel.refreshSafetyState() },
-            onInstall = { viewModel.confirmPendingReview(state, it) }, onDiscard = { viewModel.discardPendingReview(state) },
+            onClose = { resolveArchive = false }, onRefresh = { viewModel.refreshSafetyState() },
+            onInstall = { resolveArchive = false; viewModel.confirmPendingReview(state, it) }, onDiscard = { resolveArchive = false; viewModel.discardPendingReview(state) },
             onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
             onBatchPolicy = viewModel::chooseBatchPolicy,
-            onHealth = { showHealth = true },
-            onDependencies = { healthArchive = state.pendingPreview; showHealth = true }
+            onHealth = { showHealth = true }, onDependencies = { healthArchive = state.pendingPreview; showHealth = true }
         )
     }
     if (showSnapshots) {
@@ -166,34 +161,25 @@ fun ModManagerScreen(
                 Column {
                     if (state.snapshots.isEmpty()) Text("No retained mod snapshots")
                     state.snapshots.take(15).forEach { snapshot ->
-                        TextButton(onClick = { showSnapshots = false; restoreConfirm = snapshot }) {
+                        TextButton(onClick = { showSnapshots = false; viewModel.restoreRetainedSnapshot(snapshot.id) }) {
                             Text("Restore ${snapshot.folder} (${snapshot.id.take(8)})")
                         }
                     }
                 }
             }, confirmButton = { TextButton(onClick = { showSnapshots = false }) { Text("Close") } })
     }
-    restoreConfirm?.let { snapshot ->
-        ReviewedModSnapshotDialog(viewModel, snapshot, onClose = { restoreConfirm = null },
-            onConfirm = { review, stopped ->
-                viewModel.restoreRetainedSnapshot(review, stopped)
-                restoreConfirm = null
-            })
-    }
-
-    // CB-MOD10: same exact byte witness, now explicitly reviewed for production.
-    state.bulkPreview?.takeIf { !showOrganization }?.let { preview ->
-        ReviewedBulkDialog(preview, viewModel, state.gameStatusForBulk, state.isCheckingGameStatus, state.isApplyingBulkSelection)
-    }
-
     Scaffold(
         modifier = Modifier.testTag("cinderbox.screen.advanced-mods"),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (state.hasPendingReview && dismissedReview == reviewKey) {
+            if (state.hasPendingReview) {
                 Surface(Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { dismissedReview = null; viewModel.refreshSafetyState() },
-                        modifier = Modifier.navigationBarsPadding()) { Text("Open pending archive review") }
+                    Column {
+                        TextButton(onClick = { viewModel.installPendingArchive() }, enabled = !state.isPreparingReview && !state.isApplyingReview,
+                            modifier = Modifier.navigationBarsPadding()) { Text("Install pending archive") }
+                        if (state.pendingReceiptReady && !state.canInstallReviewed && !state.isPreparingReview && !state.isApplyingReview)
+                            TextButton(onClick = { resolveArchive = true }) { Text("Resolve archive issue") }
+                    }
                 }
             }
         },
@@ -262,9 +248,9 @@ fun ModManagerScreen(
                                 ProfileSection(
                                     profiles = state.profiles,
                                     activeProfileName = state.activeProfileName,
-                                    isApplying = state.isApplyingProfile,
+                                    isApplying = state.isApplyingProfile || state.isApplyingBulkSelection || state.profileTransitionActive,
                                     onSaveCurrent = { showSaveProfileDialog = true },
-                                    onApply = { showApplyProfileConfirm = it },
+                                    onApply = { viewModel.selectWorkspaceProfile(it) },
                                     onDelete = { showDeleteProfileConfirm = it },
                                     onImport = { importProfile.launch(arrayOf("application/json", "text/plain")) },
                                     onExport = { profile ->
@@ -316,9 +302,9 @@ fun ModManagerScreen(
                                 ProfileSection(
                                     profiles = state.profiles,
                                     activeProfileName = state.activeProfileName,
-                                    isApplying = state.isApplyingProfile,
+                                    isApplying = state.isApplyingProfile || state.isApplyingBulkSelection || state.profileTransitionActive,
                                     onSaveCurrent = { showSaveProfileDialog = true },
-                                    onApply = { showApplyProfileConfirm = it },
+                                    onApply = { viewModel.selectWorkspaceProfile(it) },
                                     onDelete = { showDeleteProfileConfirm = it },
                                     onImport = { importProfile.launch(arrayOf("application/json", "text/plain")) },
                                     onExport = { profile ->
@@ -596,26 +582,6 @@ fun ModManagerScreen(
                 viewModel.saveCurrentAsProfile(name)
             }
         )
-    }
-
-    // M7: show exact requested renames and dependency blockers before confirmation.
-    showApplyProfileConfirm?.let { profile ->
-        var plan by remember(profile) { mutableStateOf<com.sdvsync.mods.LoadoutPlan?>(null) }
-        var error by remember(profile) { mutableStateOf<String?>(null) }
-        LaunchedEffect(profile) {
-            runCatching { viewModel.previewAdvancedLoadout(profile, false, false) }
-                .onSuccess { plan = it }.onFailure { error = it.message ?: "Profile review failed" }
-        }
-        val reviewed = plan
-        if (reviewed != null) LoadoutReviewDialog(reviewed, false,
-            onClose = { showApplyProfileConfirm = null }, onCopy = null, onApply = { stopped ->
-                showApplyProfileConfirm = null
-                viewModel.applyProfile(profile, reviewed, stopped)
-            })
-        else AlertDialog(onDismissRequest = { showApplyProfileConfirm = null },
-            title = { Text("Review profile") },
-            text = { if (error == null) CircularProgressIndicator() else Text(error.orEmpty()) },
-            confirmButton = { TextButton(onClick = { showApplyProfileConfirm = null }) { Text("Close") } })
     }
 
     state.pendingPortableProfile?.let { preview ->

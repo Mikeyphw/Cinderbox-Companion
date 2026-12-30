@@ -108,6 +108,18 @@ class ModSafetyTest {
         assertEquals("category notes", File(category, "notes.txt").readText())
     }
 
+    @Test fun stagedReceiptIsExactEvenWhenAnotherArchiveIsAhead() = withDirectories { state, _, _ ->
+        val input = File(state, "archive.zip").apply { writeText("test bytes") }
+        val queue = ModReviewQueue(state)
+        val first = queue.enqueue(input, "First", "nexus", "12", "34", "one")
+        val second = queue.enqueue(input, "Second", "local", "")
+        assertEquals(first, queue.headReceipt())
+        assertThrows(IllegalStateException::class.java) { queue.withReceipt(second) { queue.clear() } }
+        assertEquals(first, queue.headReceipt())
+        queue.withReceipt(first) { queue.clear() }
+        assertEquals(second, queue.headReceipt())
+    }
+
     @Test fun invalidArchiveReceiptCanBeDiscardedWithoutChangingNextHead() = withDirectories { state, _, _ ->
         val input = File(state, "archive.zip").apply { writeText("test bytes") }
         val queue = ModReviewQueue(state)

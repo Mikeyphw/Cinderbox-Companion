@@ -26,7 +26,7 @@ for name in ('selectionMode:', 'selectedModIds:', 'bulkPreview:', 'setGroupMode(
              'ModSelectionPolicy.matches(', 'selectedModIds = emptySet()'):
     assert name in vm, name
 for name in ('Group mods:', 'Select visible', 'Clear selection', 'Enable selected',
-             'Disable selected', 'Bulk preview only', 'No folders were changed',
+             'Disable selected', 'viewModel.changeWorkspaceMembership(state.selectedModIds', 'model.executeOrganization(',
              'viewModel.toggleSelectedMod(', 'state.selectedModIds.size'):
     assert name in ui, name
 # Group preview must remain non-mutating. The legacy profile shortcut was

@@ -25,7 +25,8 @@ class LocalInventoryDirect(unittest.TestCase):
         controls = read('ui/screens/LocalProfileControls.kt')
         self.assertIn('model.changeWorkspaceMembership(request.ids, request.enable', controls)
         self.assertNotIn('model.previewWorkspaceMembership', controls)
-        self.assertIn('LoadoutReviewDialog(approved.plan', controls)
+        self.assertNotIn('LoadoutReviewDialog(', controls)
+        self.assertIn('model.selectWorkspaceProfile(profile, onApplied)', controls)
         vm = read('ui/viewmodels/ModManagerViewModel.kt')
         action = vm.split('fun changeWorkspaceMembership',1)[1].split('suspend fun applyWorkspaceProfile',1)[0]
         self.assertIn('fileManager.previewMembership', action)

@@ -374,6 +374,7 @@ internal class ModReviewQueue(private val root: File) {
             stageProps.outputStream().use { props.store(it, "Redacted mod download receipt") }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }
             check(stageProps.renameTo(data)) { "Cannot publish review receipt" }
+            Receipt(name.take(150), source.take(50), modId.take(100), fileId, digestHex, jobId.take(64), batchManaged)
         } finally {
             if (stage.exists()) stage.delete()
             if (stageProps.exists()) stageProps.delete()

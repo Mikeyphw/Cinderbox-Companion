@@ -310,17 +310,21 @@ class ModDownloadService : Service() {
             val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this) ||
                 DependencyQueue(this).requiresReview(item.source, item.modId, item.fileId) ||
                 AdvancedUpdateStore(this).requiresReview(item.source, item.modId, item.fileId)
-            val autoPreview = if (requireApproval) null else fileManager.previewFromZip(tmp)
+            val gameBlocksInstall = if (requireApproval) false else try {
+                fileManager.requireDirectMutationAllowed()
+                false
+            } catch (_: IllegalStateException) { true }
+            val autoPreview = if (requireApproval || gameBlocksInstall) null else fileManager.previewFromZip(tmp)
             // Even with general approval off, existing mods require an explicit strategy.
-            if (requireApproval || autoPreview?.requiresReplacement != false || autoPreview?.inventoryWarning != null || autoPreview?.storageProvider != "DIRECT") {
+            if (requireApproval || gameBlocksInstall || autoPreview?.requiresReplacement != false || autoPreview?.inventoryWarning != null || autoPreview?.storageProvider != "DIRECT") {
                 ModReviewQueue(filesDir).enqueue(tmp, item.name, item.source, item.modId,
                     item.fileId, item.id, batchManaged = item.forceReview)
                 retainedForReview = true
                 check(journal.update(item.id, "REVIEW_REQUIRED",
-                    detail = "Open Downloads to inspect and approve")) { "Review state changed" }
+                    detail = if (gameBlocksInstall) "Game running; install after closing it" else "Open Downloads to install or resolve a conflict")) { "Review state changed" }
                 ModDownloadManager._progress.value = ModDownloadProgress(
                     state = ModDownloadState.REVIEW_REQUIRED, modName = item.name)
-                postResultNotification(item.id, "Mod ready for review", "Open Downloads to approve or discard")
+                postResultNotification(item.id, "Mod ready to install", "Open Downloads to install or discard")
             } else {
                 // The exact same ZIP, destination fingerprint, archive budget and journaled
                 // atomic installer used by the manual review path remain mandatory.

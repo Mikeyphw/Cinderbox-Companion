@@ -956,6 +956,17 @@ class ModFileManager(
         }
     }
 
+    /** Direct command authorization is separate from process observation.
+     * A positive game observation blocks writes; absence is not a lock on game launch.
+     */
+    suspend fun requireDirectMutationAllowed() {
+        if (!com.sdvsync.BuildConfig.CBNX_LAB) {
+            check(installation.observeGameSession(context) != GameSessionObservation.RUNNING) {
+                "Close Cinderbox and Stardew Valley before changing game files."
+            }
+        }
+    }
+
     @Synchronized fun previewRemoval(folder: String, uniqueId: String): RemovalReview {
         check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
         check(!bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&

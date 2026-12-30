@@ -30,9 +30,9 @@ assert 'fun checkGameStatusForBulk()' in vm
 assert 'fileManager.installation.observeGameSession(context)' in vm
 assert 'OrganizationGameProbe.observe(context)' in (ROOT/'app/src/main/java/com/sdvsync/cinderbox/CinderboxInstallationAdapter.kt').read_text()
 assert 'bulkPreview !== opened' in vm
-assert 'Text("Check game status")' in ui
-assert 'No folders were changed during preview.' in ui
-assert 'Bulk preview only' in ui
+assert 'viewModel.changeWorkspaceMembership(state.selectedModIds' in ui
+assert 'model.executeOrganization(' in ui
+assert 'fileManager.commitOrganization(plan, true, observation)' in vm
 assert 'GameSessionSafety.permitsLiveBulkWrite' not in manager
 assert 'commitIsolatedBulkFixture' in manager
 assert 'bulkTransactions.apply(' not in vm

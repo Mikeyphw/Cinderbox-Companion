@@ -97,12 +97,6 @@ fun SettingsScreen(
         mutableStateOf(SteamBackgroundService.isEnabled(context))
     }
     var confirmRoot by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf(false) }
-    if (!preLogin && state.isLoggedIn && confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false },
-        title = { Text("Disconnect Steam?") },
-        text = { Text("Forget the remembered Steam session. Local saves and backups remain on this device.") },
-        confirmButton = { TextButton(onClick = { confirmLogout = false; viewModel.logout(); onLogout() }) { Text("Disconnect") } },
-        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } })
     val developerPrefs = remember(context) { context.getSharedPreferences("hidden_developer_features", android.content.Context.MODE_PRIVATE) }
     var developerUnlocked by remember { mutableStateOf(developerPrefs.getBoolean("steam_diagnostics_enabled", false)) }
     var developerTaps by rememberSaveable { mutableIntStateOf(0) }
@@ -189,7 +183,7 @@ fun SettingsScreen(
             if (!preLogin && area == SettingsArea.ALL) {
                 R45SectionIntro(
                     "More",
-                    "Appearance, permissions and account settings. Sensitive actions retain their confirmations."
+                    "Appearance, permissions and account settings."
                 )
             }
             if (!preLogin && area == SettingsArea.ALL) {
@@ -569,7 +563,7 @@ fun SettingsScreen(
                 SectionHeader(stringResource(R.string.settings_steam_account))
                 Spacer(Modifier.height(8.dp))
                 WorkspacePrimaryButton(
-                    onClick = { confirmLogout = true },
+                    onClick = { viewModel.logout(); onLogout() },
                     variant = StardewButtonVariant.Danger
                 ) {
                     Text(stringResource(R.string.settings_logout))

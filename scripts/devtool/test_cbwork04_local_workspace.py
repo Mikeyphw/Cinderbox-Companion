@@ -12,7 +12,7 @@ class NativeLocalMods(unittest.TestCase):
         s = self.read("ui/screens/MyModsScreen.kt")
         for marker in ("val installedMods = state.displayedMods", "items(installedMods, key = { localModRowKey(it,",
                        "viewModel::selectVisibleMods", "ProfileMembershipRequest(state.selectedModIds, true)",
-                       "ProfileMembershipRequest(state.selectedModIds, false)", "ReviewedBulkDialog(preview, viewModel",
+                       "ProfileMembershipRequest(state.selectedModIds, false)", "viewModel.installPendingArchive()",
                        "ModOrganizationDialog(viewModel, organizationSelection)", "viewModel.toggleSelectedMod("):
             self.assertIn(marker, s)
         for forbidden in ("installFromZip(", "applyProfile(", "toggleMod(", "deleteRecursively(", "NexusModSource"):
@@ -45,15 +45,14 @@ class NativeLocalMods(unittest.TestCase):
         health = self.read("ui/screens/ModHealthDialog.kt")
         self.assertIn("if (!embedded && initialTab == 0) LaunchedEffect(Unit) { model.scanModHealth() }", health)
 
-    def test_snapshot_restore_requires_confirmation_and_no_unrelated_preview(self):
+    def test_snapshot_restore_direct_and_no_unrelated_preview(self):
         s = self.read("ui/screens/WorkspaceToolsScreen.kt")
-        dialog = self.read("ui/screens/ReviewedModSnapshotDialog.kt")
-        self.assertIn("enabled = stopped && approved != null && !state.isRestoringSnapshot", dialog)
-        self.assertIn("model.previewRetainedSnapshot(snapshot.id)", dialog)
-        self.assertIn("model.restoreRetainedSnapshot(review, stopped)", s)
+        self.assertIn("model.restoreRetainedSnapshot(snapshot.id)", s)
+        self.assertNotIn("ReviewedModSnapshotDialog(", s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
         body = vm.split("fun restoreRetainedSnapshot(", 1)[1].split("fun clearImportMessage", 1)[0]
         self.assertIn("observation != GameSessionObservation.RUNNING", body)
+        self.assertIn("prior ?: fileManager.previewSnapshotRestore(id)", body)
         self.assertIn("pendingPolicyReady = false", body)
         self.assertNotIn("refreshSafetyState()", body)
         self.assertIn("refreshRetainedSnapshots()", body)

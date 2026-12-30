@@ -57,7 +57,7 @@ fun DashboardScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.previewImport(uri)
+            viewModel.importSelectedBundle(uri)
         }
     }
 
@@ -73,56 +73,12 @@ fun DashboardScreen(
         val activity = toastContext as? com.sdvsync.MainActivity
         val pendingUri = activity?.consumePendingImportUri()
         if (pendingUri != null) {
-            viewModel.previewImport(pendingUri)
+            viewModel.importSelectedBundle(pendingUri)
         }
     }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
-    }
-
-    // Import preview dialog
-    state.importPreview?.let { manifest ->
-        val seasonName = when (manifest.save.season) {
-            0 -> stringResource(R.string.save_season_spring)
-            1 -> stringResource(R.string.save_season_summer)
-            2 -> stringResource(R.string.save_season_fall)
-            3 -> stringResource(R.string.save_season_winter)
-            else -> stringResource(R.string.save_season_unknown)
-        }
-        StardewDialog(
-            onDismissRequest = { viewModel.dismissImportPreview() },
-            title = stringResource(R.string.import_preview_title),
-            text = buildString {
-                appendLine(stringResource(R.string.import_preview_farmer, manifest.save.farmerName))
-                appendLine(stringResource(R.string.import_preview_farm, manifest.save.farmName))
-                appendLine(
-                    stringResource(
-                        R.string.import_preview_date,
-                        seasonName,
-                        manifest.save.dayOfMonth,
-                        manifest.save.year
-                    )
-                )
-                if (manifest.mods.isNotEmpty()) {
-                    appendLine()
-                    appendLine(stringResource(R.string.import_preview_mods, manifest.mods.size))
-                }
-            },
-            confirmButton = {
-                StardewButton(
-                    onClick = { viewModel.confirmImport() },
-                    variant = StardewButtonVariant.Action
-                ) {
-                    Text(stringResource(R.string.import_confirm))
-                }
-            },
-            dismissButton = {
-                StardewOutlinedButton(onClick = { viewModel.dismissImportPreview() }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        )
     }
 
     Scaffold(

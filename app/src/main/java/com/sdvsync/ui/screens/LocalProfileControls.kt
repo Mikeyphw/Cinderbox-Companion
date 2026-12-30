@@ -13,7 +13,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.sdvsync.mods.models.ModProfile
 import com.sdvsync.ui.viewmodels.ModManagerViewModel
-import com.sdvsync.ui.viewmodels.WorkspaceProfileReview
 import kotlinx.coroutines.launch
 
 /** One persisted profile selector shared by all local workspace pages. */
@@ -27,8 +26,6 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var manage by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var recoverProfile by remember { mutableStateOf(false) }
-    var review by remember { mutableStateOf<WorkspaceProfileReview?>(null) }
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
@@ -42,11 +39,11 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
         }
     }
     androidx.activity.compose.BackHandler(enabled = busy) { /* Keep the reviewed transaction attached until completion. */ }
-    LaunchedEffect(busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        onBusyChanged(busy || review != null || state.isApplyingBulkSelection || state.profileTransitionActive)
+    LaunchedEffect(busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        onBusyChanged(busy || state.isApplyingBulkSelection || state.profileTransitionActive)
     }
-    LaunchedEffect(request, busy, review, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        if (request != null && !busy && review == null && !state.isApplyingBulkSelection && !state.profileTransitionActive) {
+    LaunchedEffect(request, busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        if (request != null && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive) {
             onRequestConsumed()
             model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
@@ -64,7 +61,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     state.profiles.forEach { profile ->
                         DropdownMenuItem(text = { Text(profile.name + if (profile.id == state.activeProfileId) " (current)" else "") },
-                            onClick = { menu = false; act { review = model.previewWorkspaceProfile(profile) } })
+                            onClick = { menu = false; model.selectWorkspaceProfile(profile, onApplied) })
                     }
                     DropdownMenuItem(text = { Text("Manage profiles") }, onClick = { menu = false; manage = true })
                 }
@@ -77,31 +74,13 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Profile recovery required", color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f))
-                TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { recoverProfile = true }) {
+                TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { act { model.recoverReviewedStorage(true); onApplied() } }) {
                     Text("Recover")
                 }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!showSelector) state.profileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    }
-    if (recoverProfile) {
-        var stopped by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { recoverProfile = false },
-            title = { Text("Recover profile selection") },
-            text = {
-                Column {
-                    Text("Verify the interrupted operation using the original storage provider. Unprovable changes are retained for inspection.")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(stopped, { stopped = it }); Text("The game is fully closed")
-                    }
-                }
-            },
-            confirmButton = { TextButton(enabled = stopped && !busy, onClick = {
-                recoverProfile = false
-                act { model.recoverReviewedStorage(stopped); onApplied() }
-            }) { Text("Recover") } },
-            dismissButton = { TextButton(onClick = { recoverProfile = false }) { Text("Cancel") } })
     }
     if (manage && edit == null && deleting == null) AlertDialog(onDismissRequest = { if (!busy) manage = false },
         title = { Text("Manage profiles") },
@@ -150,11 +129,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
             confirmButton = { TextButton(onClick = { deleting = null; act { model.deleteAdvancedLoadout(profile) } }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
     }
-    review?.let { approved ->
-        LoadoutReviewDialog(approved.plan, false, onClose = { review = null }, onCopy = null,
-            onApply = { stopped -> review = null; act { try { model.applyWorkspaceProfile(approved, stopped) } finally { onApplied() } } },
-            allowNoChanges = true)
-    }
+
 }
 
 private data class ProfileNameAction(val title: String, val initial: String, val profile: ModProfile?, val rename: Boolean)

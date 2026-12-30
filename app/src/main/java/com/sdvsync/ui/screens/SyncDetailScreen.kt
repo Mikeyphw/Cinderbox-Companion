@@ -132,6 +132,15 @@ fun SyncDetailScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            if (state.isPreviewLoading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Checking local and cloud files…")
+            }
+            state.previewError?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = viewModel::retrySync) { Text("Retry") }
+            }
+
             // Action buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -465,41 +474,5 @@ fun SyncDetailScreen(
                 }
             }
         }
-    }
-
-    if (state.isPreviewLoading) {
-        StardewDialog(onDismissRequest = {}, title = "Inspecting cloud and local files",
-            text = "Read-only preview in progress. No save files have been modified.",
-            confirmButton = {}, dismissButton = {})
-    }
-    state.previewError?.let { message ->
-        StardewDialog(onDismissRequest = { viewModel.discardSyncPreview() },
-            title = "Sync preview unavailable", text = message,
-            confirmButton = { StardewOutlinedButton(onClick = { viewModel.discardSyncPreview() }) {
-                Text("Close")
-            } })
-    }
-    state.pendingPreview?.let { preview ->
-        StardewDialog(
-            onDismissRequest = { viewModel.discardSyncPreview() },
-            title = "Review ${if (preview.direction == SyncPreviewDirection.PULL) "cloud → device" else "device → cloud"}",
-            text = buildString {
-                append("${preview.writeCount} files may be added or overwritten.\n")
-                preview.files.take(20).forEach { file ->
-                    append("${file.action}: ${file.name}\n")
-                }
-                if (preview.files.size > 20) append("More entries omitted from display.\n")
-                preview.warnings.forEach { append("$it\n") }
-            },
-            confirmButton = {
-                StardewButton(onClick = { viewModel.approveSyncPreview() },
-                    enabled = !state.isSyncing) { Text("Approve reviewed sync") }
-            },
-            dismissButton = {
-                StardewOutlinedButton(onClick = { viewModel.discardSyncPreview() }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

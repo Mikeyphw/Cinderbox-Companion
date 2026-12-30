@@ -195,12 +195,15 @@ class SyncDetailViewModel(
                 try {
                     val preview = engine.previewChanges(saveFolderName, direction, force)
                     _state.update { it.copy(isPreviewLoading = false, pendingPreview = preview) }
+                    // The selected direction is the command authorization; keep the exact
+                    // preimage recheck and engine conflict result, without a second click.
+                    approveSyncPreview()
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     AppLogger.w(TAG, "Sync preview unavailable", e)
                     _state.update { it.copy(isPreviewLoading = false,
-                        previewError = "Cannot safely preview sync. Nothing was changed.") }
+                        previewError = "Cannot validate sync. Nothing was changed.") }
                 }
             } finally { activity.close() }
         }

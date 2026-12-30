@@ -21,10 +21,10 @@ class InlineLocalMods(unittest.TestCase):
         self.assertNotIn("BorderStroke(", row)
     def test_actions_are_reviewed_and_bound_to_exact_version(self):
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
-        self.assertIn("fileManager.previewRemoval(mod.folderName, mod.manifest.uniqueID)", vm)
-        self.assertIn("check(review.version == mod.manifest.version)", vm)
-        self.assertIn("fileManager.createReviewedSnapshot(review, stopped)", vm)
-        self.assertIn("fileManager.removeReviewed(review, stopped)", vm)
+        self.assertIn("fileManager.previewRemoval(action.mod.folderName, action.mod.manifest.uniqueID)", vm)
+        self.assertIn("check(review.version == action.mod.manifest.version)", vm)
+        self.assertIn("fileManager.createReviewedSnapshot(review, true)", vm)
+        self.assertIn("fileManager.removeReviewed(review, true)", vm)
         self.assertIn("if (!stopped || action.busy", vm)
     def test_loader_is_filtered_in_all_dependency_engines(self):
         for name in ("ModCompatibility", "ModHealth", "ModRequirementsAssessor",

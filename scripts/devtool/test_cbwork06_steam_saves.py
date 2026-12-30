@@ -58,14 +58,14 @@ class SteamSavesWorkspace(unittest.TestCase):
                        "loadGeneration.get()"):
             self.assertIn(marker, vm)
         ui = self.read("ui/screens/WorkspaceSteamScreens.kt")
-        self.assertIn("enabled = stopped && mayWrite", ui)
-        self.assertIn("model.restoreBackup(restore, stopped)", ui)
+        self.assertIn("enabled = mayWrite", ui)
+        self.assertIn("model.restoreBackup(backup.backupDir, true)", ui)
         self.assertIn("index.localKnown && group?.localPresent == true", ui)
 
     def test_account_uses_explicit_auth_and_never_displays_tokens(self):
         src = self.read("ui/screens/WorkspaceSteamScreens.kt").split("fun WorkspaceSteamAccountScreen",1)[1]
         self.assertIn("authenticator.logout()", src)
-        self.assertIn("confirmLogout = true", src)
+        self.assertNotIn("confirmLogout = true", src)
         self.assertIn("session.username", src)
         self.assertIn("session.hasSession()", src)
         for forbidden in ("accessToken", "refreshToken", "loginWithSavedSession", "startDownload", "writeLocalSave"):

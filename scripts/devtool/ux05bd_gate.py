@@ -40,11 +40,11 @@ def check():
     # unified detail page and a deliberately named file-options fallback.
     # Preserve review-only intent, including the explicit file callback.
     for text in ('onReviewFiles', 'onDownloadForReview = viewModel::installFile',
-                 'onDownloadForReview(file.fileId)', 'Download for review',
+                 'onDownloadForReview(file.fileId)', 'Download only',
                  'More file download options', 'nex.r5.review-required'):
         assert text in screen, 'UX05BD_NEX_R5_REVIEW_MISSING:'+text
     assert 'viewModel.installFile(file.fileId)' in old
-    assert 'Download for review' in old
+    assert 'Download only' in old
     service=read('app/src/main/java/com/sdvsync/mods/ModDownloadService.kt')
     assert 'ModReviewQueue(filesDir).enqueue(' in service, 'UX05BD_REVIEW_QUEUE_BYPASSED'
     assert 'state = ModDownloadState.REVIEW_REQUIRED' in service, 'UX05BD_REVIEW_STATE_BYPASSED'

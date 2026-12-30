@@ -35,8 +35,8 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         self.assertNotIn("PixelDivider", detail)
         self.assertIn("DetailDisclosure", detail)
         self.assertIn("ModUpdateInsight.safeUpdateUrl", detail)
-        self.assertIn("viewModel.confirmRemove(stopped)", detail)
-        self.assertIn("viewModel.confirmBackup(stopped)", detail)
+        self.assertIn("viewModel.confirmRemove(true)", detail)
+        self.assertIn("viewModel::showBackupDialog", detail)
         vm = read("ui/viewmodels/InstalledModDetailViewModel.kt")
         self.assertIn("matches.singleOrNull()", vm)
         for vm_path in ("InstalledModDetailViewModel.kt", "ModManagerViewModel.kt"):
@@ -45,8 +45,8 @@ class CorrectiveLibraryContracts(unittest.TestCase):
             self.assertNotIn("fileManager.disableMod(", implementation)
         controls = read("ui/screens/LocalProfileControls.kt")
         self.assertIn("model.changeWorkspaceMembership", controls)
-        self.assertIn("model.applyWorkspaceProfile", controls)
-        self.assertIn("busy || review != null", controls)
+        self.assertIn("model.selectWorkspaceProfile", controls)
+        self.assertIn("busy || state.isApplyingBulkSelection || state.profileTransitionActive", controls)
         self.assertIn("manage && edit == null && deleting == null", controls)
 
     def test_indexed_latest_projection_and_selection_guards(self):

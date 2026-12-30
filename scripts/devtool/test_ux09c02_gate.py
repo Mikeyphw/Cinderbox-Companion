@@ -34,7 +34,7 @@ class SourceTests(unittest.TestCase):
     elif key=='login':
      target.write_text('CinderboxSteamLoginHeader(onBack = onContinueOffline)\nCinderboxSteamLoginIntroduction()\nModifier.testTag("cinderbox.steam-login.screen")\nRoundedCornerShape(12.dp)\n'+'\n'.join(['viewModel.login()', 'viewModel.loginWithQR()', 'viewModel.submit2FA()', 'viewModel.cancelQRLogin()', 'viewModel.tryResumeSession()', 'onOpenSettings']))
     elif key=='mods':
-     target.write_text('CinderboxAdvancedModsHeader(\nonBack = onBack\nonBackups = { viewModel.refreshSafetyState(); showSnapshots = true }\nonUpdates = { viewModel.checkForUpdates() }\nonBrowse = onBrowseClick\nCinderboxAdvancedModsEmpty(\nstate.profiles.isNotEmpty()\nverticalScroll(rememberScrollState())\n'+'\n'.join(['viewModel.confirmPendingReview(state, it)','viewModel.discardPendingReview(state)','viewModel.restoreRetainedSnapshot','viewModel.importFromUri','viewModel.previewPortableImport','ReviewedBulkDialog(']))
+     target.write_text('CinderboxAdvancedModsHeader(\nonBack = onBack\nonBackups = { viewModel.refreshSafetyState(); showSnapshots = true }\nonUpdates = { viewModel.checkForUpdates() }\nonBrowse = onBrowseClick\nCinderboxAdvancedModsEmpty(\nstate.profiles.isNotEmpty()\nverticalScroll(rememberScrollState())\n'+'\n'.join(['viewModel.confirmPendingReview(state, it)','viewModel.discardPendingReview(state)','viewModel.restoreRetainedSnapshot','viewModel.importFromUri','viewModel.previewPortableImport','viewModel.changeWorkspaceMembership(']))
     else:target.write_text('')
   c=json.loads((self.root/PROD['contract']).read_text())
   ref=self.root/'design/cinderbox'/c['reference']['path'];ref.parent.mkdir(parents=True,exist_ok=True)

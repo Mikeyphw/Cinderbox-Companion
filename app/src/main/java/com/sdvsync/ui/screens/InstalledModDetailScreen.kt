@@ -109,6 +109,8 @@ fun InstalledModDetailScreen(
                 }
             }
             state.backupMessage?.let { Text(it, color = Dark.Ink) }
+            state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (state.removalBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (mod.manifest.description.isNotBlank()) Text(mod.manifest.description, color = Dark.Ink,
                 style = MaterialTheme.typography.bodyMedium)
             if (mod.hasConfig == true) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -165,35 +167,13 @@ fun InstalledModDetailScreen(
                 if (mod.manifest.updateKeys.isNotEmpty()) DetailFact("Update keys", mod.manifest.updateKeys.joinToString())
             }
         }
-        // Remove confirmation dialog
         if (state.showRemoveDialog) {
-            val review = state.removalReview
-            var stopped by remember(review) { mutableStateOf(false) }
             AlertDialog(
-                onDismissRequest = { viewModel.dismissRemoveDialog() },
-                title = { Text(if (state.backupMode) "Back up ${mod.manifest.name}?" else "Remove ${mod.manifest.name}?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.removalBusy) CircularProgressIndicator()
-                        state.removalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        if (review != null) {
-                            Text("${review.folder} · ${review.version}")
-                            Text("Access: ${review.provider}. " + if (state.backupMode) "A verified snapshot will be retained." else "A verified snapshot will be retained before removal.")
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = stopped, onCheckedChange = { stopped = it })
-                                Text("Cinderbox and Stardew Valley are fully closed")
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    if (review != null) Button(enabled = stopped && !state.removalBusy,
-                        onClick = { if (state.backupMode) viewModel.confirmBackup(stopped) else viewModel.confirmRemove(stopped) }) { Text(if (state.backupMode) "Back up" else "Remove") }
-                    else if (!state.removalBusy) TextButton(onClick = { if (state.backupMode) viewModel.showBackupDialog() else viewModel.showRemoveDialog() }) { Text("Review again") }
-                },
-                dismissButton = {
-                    TextButton(enabled = !state.removalBusy, onClick = viewModel::dismissRemoveDialog) { Text("Cancel") }
-                }
+                onDismissRequest = viewModel::dismissRemoveDialog,
+                title = { Text("Remove ${mod.manifest.name}?") },
+                text = { Text("Remove ${mod.folderName} from Mods. A verified backup will be retained.") },
+                confirmButton = { TextButton(onClick = { viewModel.confirmRemove(true) }) { Text("Remove") } },
+                dismissButton = { TextButton(onClick = viewModel::dismissRemoveDialog) { Text("Cancel") } }
             )
         }
     }

@@ -19,8 +19,8 @@ class M25GroupR1SourceTests(unittest.TestCase):
         ui=read('app/src/main/java/com/sdvsync/ui/screens/ModManagerScreen.kt')
         self.assertIn('state.selectedModIds.size',ui)
         self.assertIn('if (state.selectionMode)',ui)
-        self.assertIn('No folders were changed during preview', read('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt'))
-        self.assertIn('previewSelectedMods', ui)
+        self.assertIn('model.executeOrganization(', read('app/src/main/java/com/sdvsync/ui/screens/ModOrganizationDialog.kt'))
+        self.assertIn('viewModel.changeWorkspaceMembership(state.selectedModIds', ui)
     def test_r43_recovery_and_release_constraints_unchanged(self):
         core=read('app/src/main/java/com/sdvsync/mods/ModSelectionPolicy.kt')
         self.assertIn('ModCompatibility.preview(',core)

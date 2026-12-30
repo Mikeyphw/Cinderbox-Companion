@@ -27,7 +27,7 @@ class ProfileWorkspace(unittest.TestCase):
             self.assertIn(label, screen)
         self.assertIn('ProfileMembershipRequest(setOf(id), enabled)', screen)
         self.assertIn('model.changeWorkspaceMembership', controls)
-        self.assertIn('model.applyWorkspaceProfile(approved, stopped)', controls)
+        self.assertIn('model.selectWorkspaceProfile(profile, onApplied)', controls)
         self.assertIn('LocalProfileControls(model', self.read("ui/screens/WorkspaceToolsScreen.kt"))
         self.assertIn('onOpenNexus = onOpenNexusMod', screen)
         self.assertIn('onOpenNexus(it)', self.read('ui/screens/LocalModInlineRow.kt'))

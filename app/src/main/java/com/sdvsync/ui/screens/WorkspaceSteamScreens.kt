@@ -32,9 +32,6 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
     val detail by model.state.collectAsState()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
-    var confirmRestore by remember { mutableStateOf<File?>(null) }
-    var confirmCreate by remember { mutableStateOf(false) }
-    var confirmationSave by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedSave) {
         if (requestedSave != null) {
             selected = requestedSave
@@ -54,30 +51,6 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
     val matches = name != null && detail.saveFolderName == name
     val mayWrite = matches && !detail.isLoading && !detail.isRestoring && detail.error == null &&
         !index.loading && index.error == null && index.localKnown && group?.localPresent == true
-    val restore = confirmRestore
-    val confirmationMatches = confirmationSave == name && (restore == null || detail.backups.any { it.backupDir == restore })
-    if (confirmCreate || restore != null) {
-        var stopped by remember(name, restore, confirmCreate) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { confirmRestore = null; confirmCreate = false },
-            title = { Text(if (restore == null) "Create local backup?" else "Restore selected backup?") },
-            text = { Column {
-                Text(if (restore == null) "Retain a snapshot of $name. The configured retention limit applies."
-                    else "Restore $name from ${restore.name}. Current save data is backed up before writing; read-back verification and rollback are retained.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(stopped, { stopped = it })
-                    Text("The game is fully closed")
-                }
-            } },
-            confirmButton = { TextButton(enabled = stopped && mayWrite && confirmationMatches, onClick = {
-                if (name != null && mayWrite && confirmationMatches) {
-                    if (restore != null) model.restoreBackup(restore, stopped)
-                    else model.createWorkspaceBackup(name, stopped)
-                }
-                confirmRestore = null
-                confirmCreate = false
-            }) { Text(if (restore == null) "Create backup" else "Restore") } },
-            dismissButton = { TextButton(onClick = { confirmRestore = null; confirmCreate = false }) { Text("Cancel") } })
-    }
     LazyColumn(Modifier.fillMaxSize().background(Dark.Background).testTag("cbwork06.save-backups"),
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -102,7 +75,7 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                     TextButton(onClick = model::clearRestoreResult) { Text("Dismiss") }
                 }
                 detail.currentMetadata?.let { Text("${it.farmerName} · ${it.displayDate}", color = Dark.Muted) }
-                Button(enabled = mayWrite, onClick = { confirmationSave = name; confirmCreate = true },
+                Button(enabled = mayWrite, onClick = { if (name != null && mayWrite) model.createWorkspaceBackup(name, true) },
                     modifier = Modifier.testTag("cbwork06.backups.create")) { Text("Create backup") }
                 if (group?.localPresent != true && !index.loading)
                     Text("A readable current local save is required for safe restoration. Retained backups remain available for inspection.", color = Dark.Warn)
@@ -126,8 +99,8 @@ internal fun WorkspaceSaveBackupsScreen(model: BackupListViewModel, requestedSav
                         Text(backup.timestamp, style = MaterialTheme.typography.titleMedium)
                         Text("${backup.fileCount} files · ${android.text.format.Formatter.formatFileSize(androidx.compose.ui.platform.LocalContext.current, backup.totalSize)}")
                         backup.metadata?.let { Text("${it.farmerName} · ${it.displayDate}") }
-                        TextButton(enabled = mayWrite, onClick = { confirmationSave = name; confirmRestore = backup.backupDir },
-                            modifier = Modifier.testTag("cbwork06.backups.restore")) { Text("Review restore") }
+                        TextButton(enabled = mayWrite, onClick = { if (mayWrite && detail.backups.any { it.backupDir == backup.backupDir }) model.restoreBackup(backup.backupDir, true) },
+                            modifier = Modifier.testTag("cbwork06.backups.restore")) { Text("Restore") }
                     }
                 }
             }
@@ -145,12 +118,6 @@ internal fun WorkspaceSteamAccountScreen(onConnect: () -> Unit, onOpenCloud: () 
     val loggedIn = connection == ConnectionState.LOGGED_IN
     val remembered = runCatching { session.hasSession() }.getOrDefault(false)
     val account = runCatching { session.username }.getOrNull()?.take(100)
-    var confirmLogout by remember { mutableStateOf(false) }
-    if (confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false },
-        title = { Text("Disconnect and forget Steam session?") },
-        text = { Text("Removes locally remembered Steam credentials and stops the Steam connection. Local saves and backups remain on this device.") },
-        confirmButton = { TextButton(onClick = { confirmLogout = false; authenticator.logout() }) { Text("Disconnect") } },
-        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } })
     LazyColumn(Modifier.fillMaxSize().background(Dark.Background).testTag("cbwork06.account"),
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -172,7 +139,7 @@ internal fun WorkspaceSteamAccountScreen(onConnect: () -> Unit, onOpenCloud: () 
                     Text("Connect Steam")
                 }
                 if (remembered || loggedIn || connection == ConnectionState.CONNECTING || connection == ConnectionState.CONNECTED)
-                    OutlinedButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.account.logout"), border = null) {
+                    OutlinedButton(onClick = { authenticator.logout() }, modifier = Modifier.fillMaxWidth().testTag("cbwork06.account.logout"), border = null) {
                         Text("Disconnect and forget session")
                     }
             }

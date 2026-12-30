@@ -133,7 +133,6 @@ fun ApprovedModsScreen(
     var profileBusy by remember { mutableStateOf(false) }
     val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            reviewOpen = true
             viewModel.importFromUri(uri)
         }
     }
@@ -148,18 +147,15 @@ fun ApprovedModsScreen(
             ModArchiveReviewDialog(
                 state = state, matchesHead = state.pendingReceiptReady,
                 onClose = { reviewOpen = false }, onRefresh = viewModel::refreshSafetyState,
-                onInstall = { viewModel.confirmPendingReview(state, it) },
-                onDiscard = { viewModel.discardPendingReview(state) },
+                onInstall = { reviewOpen = false; viewModel.confirmPendingReview(state, it) },
+                onDiscard = { reviewOpen = false; viewModel.discardPendingReview(state) },
                 onMode = viewModel::chooseReplacementMode, onCategory = viewModel::chooseInstallCategory,
                 onBatchPolicy = viewModel::chooseBatchPolicy,
                 onHealth = { healthTab = 0 },
                 onDependencies = { healthArchive = state.pendingPreview; healthTab = 2 }
             )
         }
-        if (!showOrganization && !reviewOpen) state.bulkPreview?.let { preview ->
-            ReviewedBulkDialog(preview, viewModel, state.gameStatusForBulk,
-                state.isCheckingGameStatus, state.isApplyingBulkSelection)
-        }
+
     }
     // Do not keep an empty review session open after a completed/discarded final archive.
     LaunchedEffect(state.hasPendingReview, state.isPreparingReview, state.isImportingArchive) {
@@ -218,8 +214,10 @@ fun ApprovedModsScreen(
                                     actionMenu = false; importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed"))
                                 }, enabled = !inventoryBusy && !state.isImportingArchive && !state.isApplyingReview && !state.isPreparingReview,
                                     modifier = Modifier.testTag("cbwork04.library.import"))
-                                DropdownMenuItem(text = { Text("Review archive") }, onClick = { actionMenu = false; reviewOpen = true; viewModel.openPendingReview() },
-                                    enabled = !inventoryBusy && !state.isApplyingReview, modifier = Modifier.testTag("cbwork04.library.review"))
+                                DropdownMenuItem(text = { Text("Install pending archive") }, onClick = { actionMenu = false; viewModel.installPendingArchive() },
+                                    enabled = !inventoryBusy && state.hasPendingReview && !state.isApplyingReview && !state.isPreparingReview, modifier = Modifier.testTag("cbwork04.library.review"))
+                                if (state.hasPendingReview && !state.isPreparingReview && !state.isApplyingReview && !state.canInstallReviewed)
+                                    DropdownMenuItem(text = { Text("Resolve archive issue") }, onClick = { actionMenu = false; reviewOpen = true; viewModel.openPendingReview() })
                                 DropdownMenuItem(text = { Text("Organize") }, onClick = { actionMenu = false; organizationSelection = emptySet(); showOrganization = true },
                                     enabled = !inventoryBusy, modifier = Modifier.testTag("cbwork04.library.organize"))
                                 DropdownMenuItem(text = { Text("Refresh mods") }, onClick = { actionMenu = false; viewModel.loadInstalledMods() }, enabled = !inventoryBusy)

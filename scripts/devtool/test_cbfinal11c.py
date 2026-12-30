@@ -67,7 +67,7 @@ class Final11C(unittest.TestCase):
         self.assertIn("profileRecoveryPending = selected.pending && !live", vm)
         self.assertIn("kotlinx.coroutines.NonCancellable", vm)
         self.assertIn("Profile selection metadata", vm)
-        self.assertIn("model.recoverReviewedStorage(stopped)", control)
+        self.assertIn("model.recoverReviewedStorage(true)", control)
         self.assertIn("combinedClickable", read("ui/screens/LocalModInlineRow.kt"))
         self.assertIn("startModSelection", vm)
         self.assertIn("state.pendingMembership[id] ?: mod.enabled", read("ui/screens/LocalModInlineRow.kt"))
