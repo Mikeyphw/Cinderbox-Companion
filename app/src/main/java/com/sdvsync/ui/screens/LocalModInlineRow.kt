@@ -60,7 +60,8 @@ internal fun LocalModInlineRow(
     onRemove: () -> Unit,
     onAdvanced: () -> Unit,
     contentPackHostName: String? = null,
-    onLongSelect: () -> Unit = {}
+    onLongSelect: () -> Unit = {},
+    toggleBusy: Boolean = busy
 ) {
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     val requirements = remember(mod.manifest) { ModDependencyPolicy.requirements(mod.manifest) }
@@ -77,7 +78,7 @@ internal fun LocalModInlineRow(
             verticalAlignment = Alignment.CenterVertically) {
             if (selection) Checkbox(checked = id in state.selectedModIds, enabled = !busy && !duplicate,
                 onCheckedChange = { onSelect() })
-            Column(Modifier.weight(1f).combinedClickable(enabled = !busy && (!selection || !duplicate),
+            Column(Modifier.weight(1f).combinedClickable(enabled = (!busy || state.membershipApplying && !selection) && (!selection || !duplicate),
                 role = Role.Button, onClickLabel = if (selection) "Select mod" else if (open) "Collapse details" else "Expand details",
                 onLongClickLabel = "Select mod", onLongClick = if (duplicate) null else onLongSelect,
                 onClick = if (selection) onSelect else onExpand)
@@ -105,11 +106,20 @@ internal fun LocalModInlineRow(
             }
             if (!selection) {
                 InlineAction(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    if (open) "Collapse details" else "Expand details", !busy, onExpand)
-                Switch(checked = state.pendingMembership[id] ?: mod.enabled, enabled = !duplicate && !busy, onCheckedChange = onToggle,
+                    if (open) "Collapse details" else "Expand details", !busy || state.membershipApplying, onExpand)
+                Switch(checked = state.pendingMembership[id] ?: mod.enabled, enabled = !duplicate && !toggleBusy, onCheckedChange = onToggle,
                     modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
+            }
+        }
+        if (state.membershipApplying && id in state.pendingMembership)
+            Text("Applying…", color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = 8.dp))
+        state.membershipErrors[id]?.let { (requested, message) ->
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, color = Dark.Danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(enabled = !toggleBusy && !duplicate, onClick = { onToggle(requested) }) { Text("Retry") }
             }
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 12.dp)

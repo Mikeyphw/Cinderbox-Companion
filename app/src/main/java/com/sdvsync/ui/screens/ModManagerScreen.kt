@@ -73,6 +73,9 @@ fun ModManagerScreen(
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var membershipBusy by remember { mutableStateOf(false) }
     val membershipBlocked = state.isApplyingBulkSelection || state.projectionPending || state.profileRecoveryPending || state.profileTransitionActive || membershipBusy || membershipRequest != null || state.localModAction != null || state.isLoading
+    val toggleBlocked = state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
+        state.isApplyingReview || state.isImportingArchive ||
+        (!state.membershipApplying && membershipBlocked)
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { com.sdvsync.mods.ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
@@ -545,7 +548,8 @@ fun ModManagerScreen(
                                     onExpand = { expandedModKey = if (expandedModKey == key) null else key },
                                     onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
                                 onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
-                                    onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                    onToggle = { enabled -> viewModel.changeWorkspaceMembership(setOf(id), enabled) },
+                                toggleBusy = toggleBlocked,
                                     onOpenNexus = onOpenNexusMod,
                                     onCheckUpdates = viewModel::checkForUpdates,
                                     onBackup = { viewModel.reviewLocalModAction(mod, true) },

@@ -118,12 +118,21 @@ internal class PrivilegedFolderBackend private constructor(
         request(plan("review", moves, kind)).let {
             FolderPhysicalReview(it.getString("root"), it.getString("key"), it.getString("witness"),
                 PrivilegedModFolderWorker.hashes(it),
-                if (kind == BulkMoveKind.PROFILE_TOGGLE) it.getJSONArray("manifestFingerprints").let { rows ->
+                if (kind.profileRename) it.getJSONArray("manifestFingerprints").let { rows ->
                     require(rows.length() == moves.size)
                     (0 until rows.length()).map { index -> rows.getString(index).also { hash ->
                         require(hash.matches(Regex("[0-9a-f]{64}")))
                     } }
                 } else emptyList())
+        }
+
+    override fun manifestFingerprints(paths: List<String>): List<String> =
+        request(JSONObject().put("op", "manifest-fingerprints").put("paths", JSONArray(paths))).let {
+            val rows = it.getJSONArray("manifestFingerprints")
+            require(rows.length() == paths.size)
+            (0 until rows.length()).map { index -> rows.getString(index).also { hash ->
+                require(hash.matches(Regex("[0-9a-f]{64}")))
+            } }
         }
 
     override fun validate(moves: List<ProfileFolderMove>, kind: BulkMoveKind) {

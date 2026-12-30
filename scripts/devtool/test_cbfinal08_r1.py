@@ -12,7 +12,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
             self.assertNotIn(old, row)
         inline = read("ui/screens/LocalModInlineRow.kt")
         self.assertIn("LocalModInlineRow(", row)
-        self.assertIn("ProfileMembershipRequest", row)
+        self.assertIn("viewModel.changeWorkspaceMembership", row)
         for required in ("Switch(", "Icons.Outlined.Warning", "Icons.Outlined.SystemUpdate",
                          "Icons.Outlined.Settings", "Icons.Outlined.Extension",
                          "contentDescription"):
@@ -28,7 +28,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         for screen in ("MyModsScreen.kt", "InstalledModDetailScreen.kt", "ModManagerScreen.kt"):
             ui = read("ui/screens/" + screen)
             self.assertIn("LocalProfileControls(", ui)
-            self.assertIn("ProfileMembershipRequest(", ui)
+            self.assertIn(".changeWorkspaceMembership(", ui)
             self.assertNotIn("viewModel.toggleMod(", ui)
         detail = read("ui/screens/InstalledModDetailScreen.kt")
         self.assertNotIn("StardewCard", detail)

@@ -9,7 +9,10 @@ data class LoadoutPlan(val source: ModProfile, val target: ModProfile, val inclu
                        val omitted: Set<String>, val missing: Set<String>, val ambiguous: Set<String>,
                        val issues: List<String>, val preview: ModProfilePreview,
                        val provider: String? = null, val filesystemWitness: String? = null,
-                       val displayRevision: Long? = null) {
+                       val displayRevision: Long? = null,
+                       val membershipChanges: Map<String, Boolean>? = null,
+                       val membershipErrors: Map<String, String> = emptyMap(),
+                       val membershipGuardIds: Set<String> = emptySet()) {
     val canSwitch: Boolean get() = preview.blockers.isEmpty()
 }
 

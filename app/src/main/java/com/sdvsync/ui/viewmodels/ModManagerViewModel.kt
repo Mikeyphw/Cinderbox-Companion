@@ -173,6 +173,8 @@ data class ModManagerState(
     val profileRecoveryPending: Boolean = false,
     val profileTransitionActive: Boolean = false,
     val pendingMembership: Map<String, Boolean> = emptyMap(),
+    val membershipApplying: Boolean = false,
+    val membershipErrors: Map<String, Pair<Boolean, String>> = emptyMap(),
     val autoEnableNewMods: Boolean = true,
     val isApplyingProfile: Boolean = false,
     val compatibilityIssues: List<ModCompatibilityIssue> = emptyList(),
@@ -1696,41 +1698,108 @@ class ModManagerViewModel(
             WorkspaceProfileReview(source, plan, state.activeId, AdvancedLoadoutPolicy.ids(source) - observed.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet())
         }
 
+    // Main-thread queue: distinct gestures remain ordered. Only adjacent unstarted
+    // commands for exactly the same roots can coalesce; mixed gestures cannot turn
+    // into one accidental disable-priority batch.
+    private data class MembershipCommand(val roots: Map<String, Boolean>, val callbacks: List<() -> Unit>)
+    private val membershipQueue = ArrayDeque<MembershipCommand>()
+    private fun queuedMembershipIds(): Set<String> = membershipQueue.flatMap { it.roots.keys }.toSet()
+    private var membershipInFlight = emptyMap<String, Boolean>()
+
+    private fun updateMembershipOverlay() {
+        val snapshot = fileManager.cachedDisplayInventory()
+        var current = snapshot?.mods ?: _state.value.installedMods
+        val commands = listOf(membershipInFlight) + membershipQueue.map { it.roots }
+        val overlay = linkedMapOf<String, Boolean>()
+        if (current.isEmpty()) {
+            commands.forEach { overlay.putAll(it) }
+        } else {
+            var graph = snapshot?.requiredGraph ?: com.sdvsync.mods.RequiredDependencyGraph(current)
+            commands.filter { it.isNotEmpty() }.forEach { roots ->
+                val changes = graph.resolve(roots).changes
+                overlay.putAll(changes)
+                if (changes.isNotEmpty()) {
+                    current = current.map { mod ->
+                        changes[ModSelectionPolicy.normalized(mod.manifest.uniqueID)]?.let { enable ->
+                            val path = com.sdvsync.mods.ModTreePaths.membershipToggle(mod.folderName, enable)
+                            mod.copy(enabled = enable, folderName = path)
+                        } ?: mod
+                    }
+                    graph = com.sdvsync.mods.RequiredDependencyGraph(current)
+                }
+            }
+        }
+        _state.update { it.copy(pendingMembership = overlay) }
+    }
+
     fun changeWorkspaceMembership(ids: Set<String>, enable: Boolean, onComplete: () -> Unit = {}) {
-        if (ids.isEmpty() || _state.value.isApplyingBulkSelection ||
-            (localInventoryVisible.get() && (_state.value.isLoading || _state.value.projectionPending)) ||
-            _state.value.profileRecoveryPending || _state.value.profileTransitionActive) { onComplete(); return }
-        _state.update { it.copy(isApplyingBulkSelection = true, profileMessage = null,
-            pendingMembership = ids.associate { id -> ModSelectionPolicy.normalized(id) to enable }) }
+        val state = _state.value
+        if (ids.isEmpty() || state.profileRecoveryPending ||
+            (!state.membershipApplying && (state.isApplyingBulkSelection || state.profileTransitionActive || state.isApplyingReview || state.isImportingArchive ||
+                (localInventoryVisible.get() && state.isLoading))) || state.localModAction != null) { onComplete(); return }
+        val requested = ids.map(ModSelectionPolicy::normalized).toSet()
+        val command = MembershipCommand(requested.associateWith { enable }, listOf(onComplete))
+        val previous = membershipQueue.lastOrNull()
+        if (previous != null && previous.roots.keys == requested) {
+            membershipQueue.removeLast()
+            membershipQueue.addLast(command.copy(callbacks = previous.callbacks + onComplete))
+        } else membershipQueue.addLast(command)
+        _state.update { it.copy(membershipErrors = it.membershipErrors - requested, profileMessage = null) }
+        updateMembershipOverlay()
+        if (state.membershipApplying) return
+        _state.update { it.copy(isApplyingBulkSelection = true, membershipApplying = true) }
         viewModelScope.launch {
-            var committed = false
+            var confirmed = emptyMap<String, Boolean>()
             try {
-                val review = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val displayed = fileManager.cachedDisplayInventory()?.mods ?: fileManager.listInstalledModsForDisplay()
-                    val selection = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(displayed).filter(AdvancedLoadoutPolicy::validId).toSet())
-                    check(selection.seeded && !selection.pending) { "Profile is not ready; refresh storage" }
-                    val source = selection.profiles.single { it.id == selection.activeId }
-                    val (plan, current) = fileManager.previewMembership(source, ids.map(ModSelectionPolicy::normalized).toSet(), enable)
-                    check(plan.canSwitch) { (plan.preview.blockers.map { it.message } + plan.issues).joinToString("; ").ifBlank { "Mod requirements or folder identities block this change" } }
-                    WorkspaceProfileReview(source, plan, selection.activeId,
-                        AdvancedLoadoutPolicy.ids(source) - current.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet(), current)
+                while (membershipQueue.isNotEmpty()) {
+                    val command = membershipQueue.removeFirst()
+                    val batch = command.roots
+                    val callbacks = command.callbacks
+                    membershipInFlight = batch
+                    updateMembershipOverlay()
+                    try {
+                        val review = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            val displayed = fileManager.cachedDisplayInventory()?.mods ?: fileManager.listInstalledModsForDisplay()
+                            val selection = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(displayed).filter(AdvancedLoadoutPolicy::validId).toSet())
+                            check(selection.seeded && !selection.pending) { "Profile is not ready; refresh storage" }
+                            val source = selection.profiles.single { it.id == selection.activeId }
+                            val (plan, current) = fileManager.previewMembership(source, batch.keys, true, batch)
+                            check(plan.canSwitch) { (plan.preview.blockers.map { it.message } + plan.issues).joinToString("; ").ifBlank { "Folder identities block this change" } }
+                            WorkspaceProfileReview(source, plan, selection.activeId,
+                                AdvancedLoadoutPolicy.ids(source) - current.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet(), current)
+                        }
+                        // Invalid roots do not prevent valid independent closures from deploying.
+                        val count = if (review.plan.membershipErrors.isNotEmpty() && review.plan.preview.steps.isEmpty()) 0
+                            else applyWorkspaceProfile(review, stopped = true)
+                        confirmed = confirmed + review.plan.membershipChanges.orEmpty()
+                        kotlinx.coroutines.withContext(Dispatchers.Default) {
+                            reconcileInventoryChange(fileManager.inventoryChanges.value)
+                            ensureLocalInventory()
+                        }
+                        _state.update { latest ->
+                            val failures = review.plan.membershipErrors.filterKeys { it !in queuedMembershipIds() }
+                                .mapValues { (id, message) -> batch.getValue(id) to message }
+                            latest.copy(membershipErrors = latest.membershipErrors + failures,
+                                profileMessage = if (failures.isNotEmpty()) "${failures.size} request(s) need attention"
+                                    else if (review.plan.issues.isNotEmpty()) "$count mod folder(s) changed · ${review.plan.issues.joinToString("; ")}"
+                                    else if (count == 0) "Already in requested state" else "$count mod folder(s) changed")
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        val message = error.message ?: "Could not change mod state"
+                        _state.update { latest -> latest.copy(profileMessage = message,
+                            membershipErrors = latest.membershipErrors + batch.filterKeys { it !in queuedMembershipIds() }.mapValues { it.value to message }) }
+                    } finally {
+                        membershipInFlight = emptyMap()
+                        updateMembershipOverlay()
+                        callbacks.forEach { runCatching { it() } }
+                    }
                 }
-                // The explicitly labelled toggle action is the user's request to change
-                // membership. A detected running game is still refused by applyWorkspaceProfile.
-                val count = applyWorkspaceProfile(review, stopped = true)
-                committed = true
-                kotlinx.coroutines.withContext(Dispatchers.Default) {
-                    reconcileInventoryChange(fileManager.inventoryChanges.value)
-                    ensureLocalInventory()
-                }
-                _state.update { it.copy(profileMessage = if (count == 0) "Already in requested state" else "$count mod(s) " + if (enable) "enabled" else "disabled") }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                _state.update { it.copy(profileMessage = error.message ?: "Could not change mod state") }
             } finally {
-                _state.update { it.copy(isApplyingBulkSelection = false,
-                    pendingMembership = if (committed && it.projectionPending) it.pendingMembership else emptyMap()) }
-                onComplete()
+                membershipQueue.clear()
+                membershipInFlight = emptyMap()
+                _state.update { it.copy(isApplyingBulkSelection = false, membershipApplying = false,
+                    pendingMembership = if (it.projectionPending) confirmed else emptyMap()) }
             }
         }
     }

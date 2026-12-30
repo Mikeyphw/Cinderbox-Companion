@@ -165,6 +165,9 @@ fun ApprovedModsScreen(
 
     val localScroll = rememberLazyListState()
     val inventoryBusy = state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
+    val toggleBlocked = state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
+        state.isApplyingReview || state.isImportingArchive ||
+        (!state.membershipApplying && inventoryBusy)
     val installedMods = state.displayedMods
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -204,9 +207,9 @@ fun ApprovedModsScreen(
                 if (state.error == null && (!state.isLoading || state.installedMods.isNotEmpty())) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextField(value = state.searchQuery, onValueChange = viewModel::setSearchQuery,
-                            enabled = !state.isLoading && !profileBusy, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Search installed mods") },
+                            enabled = !state.isLoading && (!profileBusy || state.membershipApplying), singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) }, placeholder = { Text("Search installed mods") },
                             modifier = Modifier.weight(1f).testTag("cbmod11.local.search"), colors = com.sdvsync.ui.components.flatFieldColors())
-                        IconButton(onClick = { filtersOpen = true }, enabled = !profileBusy) { Icon(Icons.Outlined.FilterList, "Search, filters and sort", tint = if (state.filter != ModFilter.ALL || state.updatableOnly || state.groupMode != ModGroupMode.ALL || state.sortOrder != ModSortOrder.NAME || state.sortReversed || state.groupBySort) Dark.Forest else Dark.Ink) }
+                        IconButton(onClick = { filtersOpen = true }, enabled = !profileBusy || state.membershipApplying) { Icon(Icons.Outlined.FilterList, "Search, filters and sort", tint = if (state.filter != ModFilter.ALL || state.updatableOnly || state.groupMode != ModGroupMode.ALL || state.sortOrder != ModSortOrder.NAME || state.sortReversed || state.groupBySort) Dark.Forest else Dark.Ink) }
                         Box {
                             IconButton(onClick = { actionMenu = true }) { Icon(Icons.Outlined.MoreVert, "Mod actions") }
                             DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
@@ -329,7 +332,8 @@ fun ApprovedModsScreen(
                                 onExpand = { expandedModKey = if (expandedModKey == key) null else key },
                                 onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
                                 onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
-                                onToggle = { enabled -> membershipRequest = ProfileMembershipRequest(setOf(id), enabled) },
+                                onToggle = { enabled -> viewModel.changeWorkspaceMembership(setOf(id), enabled) },
+                                toggleBusy = toggleBlocked,
                                 onOpenNexus = onOpenNexusMod,
                                 onCheckUpdates = viewModel::checkForUpdates,
                                 onBackup = { viewModel.reviewLocalModAction(mod, true) },

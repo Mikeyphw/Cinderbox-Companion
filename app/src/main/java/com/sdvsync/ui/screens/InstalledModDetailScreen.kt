@@ -64,7 +64,7 @@ fun InstalledModDetailScreen(
         LocalProfileControls(profileModel, onAdvanced = {}, request = request,
             onRequestConsumed = { request = null }, onBusyChanged = { profileBusy = it },
             showSelector = false, onApplied = viewModel::refreshAfterMembership)
-        if (state.isLoading || profileBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.isLoading || profileBusy && !profileState.membershipApplying) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (mod == null) {
             if (!state.isLoading) {
                 Text(state.loadError ?: "Mod not found", color = MaterialTheme.colorScheme.error)
@@ -74,6 +74,9 @@ fun InstalledModDetailScreen(
         }
         val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
             !profileState.profileRecoveryPending && !profileState.profileTransitionActive && !state.removalBusy && !state.showRemoveDialog
+        val canToggle = !state.isLoading && state.loadError == null && !profileState.profileRecoveryPending &&
+            !state.removalBusy && !state.showRemoveDialog && (canAct || profileState.membershipApplying)
+        val membershipId = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
         val nexusId = ProfileWorkspacePolicy.nexusId(mod)
             ?: state.metadata?.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
 
@@ -88,11 +91,21 @@ fun InstalledModDetailScreen(
                     Text(profileState.activeProfileName ?: "Default", color = Dark.Muted,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canAct,
-                    onCheckedChange = { request = ProfileMembershipRequest(setOf(ModSelectionPolicy.normalized(mod.manifest.uniqueID)), it) },
+                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canToggle,
+                    onCheckedChange = { profileModel.changeWorkspaceMembership(setOf(membershipId), it, viewModel::refreshAfterMembership) },
                     modifier = Modifier.testTag("cbfinal08.detail.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
+            }
+            if (profileState.membershipApplying && membershipId in profileState.pendingMembership)
+                Text("Applying…", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            profileState.membershipErrors[membershipId]?.let { (requested, message) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, color = Dark.Danger, modifier = Modifier.weight(1f))
+                    TextButton(enabled = canToggle, onClick = {
+                        profileModel.changeWorkspaceMembership(setOf(membershipId), requested, viewModel::refreshAfterMembership)
+                    }) { Text("Retry") }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 nexusId?.let { id -> IconButton(onClick = { onOpenNexusMod(id) }) {

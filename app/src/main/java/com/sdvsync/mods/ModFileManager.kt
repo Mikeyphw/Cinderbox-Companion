@@ -115,7 +115,9 @@ class ModFileManager(
     private val _inventoryChanges = MutableStateFlow(InventoryChange(0))
     val inventoryChanges = _inventoryChanges.asStateFlow()
 
-    data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>)
+    data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>) {
+        internal val requiredGraph by lazy { RequiredDependencyGraph(mods) }
+    }
     @Volatile private var displaySnapshot: DisplaySnapshot? = null
 
     /** Shared display state survives navigation/ViewModel recreation. Never a write witness. */
@@ -436,18 +438,35 @@ class ModFileManager(
         val engine = profileFolderEngine(provider).first
         val moves = plan.preview.steps.map { ProfileFolderMove(it.fromFolder, it.toFolder) }
         val physical = if (undo) engine.reviewUndo(plan.preview.fingerprint)
-            else engine.review(moves, plan.preview.fingerprint, BulkMoveKind.PROFILE_TOGGLE)
+            else engine.review(moves, plan.preview.fingerprint, if (plan.membershipChanges != null) BulkMoveKind.PROFILE_MEMBERSHIP else BulkMoveKind.PROFILE_TOGGLE)
         check(physical.moves.toSet() == moves.toSet() &&
-            physical.kind in setOf(BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE)) {
+            physical.kind in setOf(BulkMoveKind.TOGGLE, BulkMoveKind.PROFILE_TOGGLE, BulkMoveKind.PROFILE_MEMBERSHIP)) {
             "Previous profile operation does not match the reviewed inverse"
         }
-        if (physical.kind == BulkMoveKind.PROFILE_TOGGLE) {
+        if (physical.kind.profileRename) {
             val byFolder = current.associateBy { it.folderName }
             check(physical.manifestFingerprints == physical.moves.map { move ->
                 ModCompatibility.fingerprint(listOf(requireNotNull(byFolder[move.from])))
             }) { "Selected mod manifest changed; refresh the library before retrying" }
         }
         return physical
+    }
+
+    /** Membership inverses restore exact old paths (including legacy suffixes), not
+     * a newly computed dot rename or normalization of duplicate copies. */
+    private fun membershipUndoPlan(profile: ModProfile, current: List<InstalledMod>,
+                                   provider: String, receipt: ProfileSwitchReceipt): LoadoutPlan {
+        val inverse = profileFolderEngine(provider).first.reviewUndo(ModCompatibility.fingerprint(current))
+        check(inverse.kind == BulkMoveKind.PROFILE_MEMBERSHIP)
+        val byFolder = current.associateBy { it.folderName }
+        val steps = inverse.moves.map { move ->
+            val mod = requireNotNull(byFolder[move.from])
+            ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, move.from, move.to, !mod.enabled)
+        }
+        val preview = ModProfilePreview(ModCompatibility.fingerprint(current), steps, emptyList())
+        check(AdvancedLoadoutPolicy.afterFingerprint(current, preview) == receipt.before) { "Previous folder image changed" }
+        return LoadoutPlan(profile, profile.copy(enabledModIds = receipt.oldIds), emptySet(), emptySet(),
+            emptySet(), emptySet(), emptyList(), preview)
     }
 
     /** Fresh complete inventory and physical byte witness. No mutation until confirm. */
@@ -459,24 +478,39 @@ class ModFileManager(
         val observed = profileInventoryReview(provider)
         val current = observed.mods
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE")
-        val proposed = AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
+        val proposed = if (undo != null && profileFolderEngine(provider).first.undoKind() == BulkMoveKind.PROFILE_MEMBERSHIP)
+            membershipUndoPlan(profile, current, provider, undo)
+        else AdvancedLoadoutPolicy.plan(profile, current, includeRequired, omitMissing)
         val plan = proposed.copy(issues = proposed.issues + listOfNotNull(observed.warning))
         val physical = physicalProfileReview(plan, provider, undo != null, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness))
     }
 
+    private fun verifyMembershipGuards(plan: LoadoutPlan, current: List<InstalledMod>, provider: String) {
+        if (plan.membershipGuardIds.isEmpty()) return
+        val byId = current.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
+        val guards = plan.membershipGuardIds.sorted().map { id ->
+            requireNotNull(byId[id]?.singleOrNull()).also { check(it.enabled) }
+        }
+        val actual = profileFolderEngine(provider).first.manifestFingerprints(guards.map { it.folderName })
+        check(actual == guards.map { ModCompatibility.fingerprint(listOf(it)) }) {
+            "A required enabled mod changed; refresh the inventory and retry"
+        }
+    }
+
     /** Catalog rows choose the paths only; every changed manifest and rename is physically
      * verified by the selected provider. Explicit refresh discovers external additions. */
-    @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean): Pair<LoadoutPlan, List<InstalledMod>> {
+    @Synchronized fun previewMembership(source: ModProfile, ids: Set<String>, enabled: Boolean,
+                                      requests: Map<String, Boolean> = ids.associateWith { enabled }): Pair<LoadoutPlan, List<InstalledMod>> {
         recoverBeforeOrganization()
         val provider = archiveBackend().id
         val snapshot = cachedDisplayInventory()
         val current = snapshot?.mods?.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
             ?: profileInventoryReview(provider, ids).mods
-        val byId = current.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
-        require(ids.isNotEmpty() && ids.all { byId[it]?.size == 1 }) { "Selected mod is missing, duplicated or has an invalid ID" }
-        val target = ProfileWorkspacePolicy.membership(source, current, ids, enabled)
-        val plan = AdvancedLoadoutPolicy.plan(target, current, false, false)
+        val result = (snapshot?.requiredGraph ?: RequiredDependencyGraph(current)).resolve(requests)
+        val plan = RequiredDependencyGraph.plan(source, current, result.changes).copy(membershipErrors = result.errors, issues = result.warnings,
+            membershipGuardIds = result.unchangedPrerequisites)
+        verifyMembershipGuards(plan, current, provider)
         val physical = physicalProfileReview(plan, provider, false, current)
         return plan.copy(provider = provider, filesystemWitness = physical?.let(::physicalWitness),
             displayRevision = snapshot?.revision) to current
@@ -501,8 +535,12 @@ class ModFileManager(
         } else profileInventory(provider)
         if (undo != null) check(profileSwitches.read() == undo && undo.status(current) == "UNDO_AVAILABLE" &&
             AdvancedLoadoutPolicy.ids(plan.target) == undo.oldIds) { "Previous switch changed" }
-        val fresh = AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
+        val fresh = if (undo != null && profileFolderEngine(provider).first.undoKind() == BulkMoveKind.PROFILE_MEMBERSHIP)
+            membershipUndoPlan(plan.source, current, provider, undo)
+        else plan.membershipChanges?.let { RequiredDependencyGraph.plan(plan.source, current, it) }
+            ?: AdvancedLoadoutPolicy.plan(plan.target, current, false, false)
         check(plan.canSwitch && fresh.canSwitch && fresh.preview == plan.preview) { "Loadout or inventory changed; review again" }
+        verifyMembershipGuards(plan, current, provider)
         if (fresh.preview.steps.isEmpty()) return 0 to current
         val physical = requireNotNull(physicalProfileReview(fresh, provider, undo != null, current))
         check(physicalWitness(physical) == plan.filesystemWitness) { "Reviewed folder contents changed" }

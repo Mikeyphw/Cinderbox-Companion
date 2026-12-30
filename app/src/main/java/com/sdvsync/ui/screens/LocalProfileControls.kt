@@ -68,7 +68,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
             }
             IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
-        if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && state.pendingMembership.isEmpty())
+        if ((busy || state.isApplyingBulkSelection || state.profileTransitionActive) && !state.membershipApplying && state.pendingMembership.isEmpty())
             LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.profileRecoveryPending && !state.profileTransitionActive) {
             Row(verticalAlignment = Alignment.CenterVertically) {

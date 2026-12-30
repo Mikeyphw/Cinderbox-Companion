@@ -95,6 +95,20 @@ internal object ModTreePaths {
         }
     }
 
+    /** Legacy suffixes are accepted for enable and for the exact inverse in recovery. */
+    fun membershipToggle(path: String, enable: Boolean): String {
+        require(valid(path) && !hiddenParent(path))
+        if (!enable) return toggle(path, false)
+        if (path.substringAfterLast('/').startsWith(".")) return toggle(path, true).also { require(!it.endsWith(".disabled")) }
+        val leaf = path.substringAfterLast('/')
+        require(leaf.endsWith(".disabled"))
+        return path.removeSuffix(".disabled").also { require(valid(it)) }
+    }
+
+    fun membershipPair(from: String, to: String): Boolean =
+        runCatching { membershipToggle(from, true) == to }.getOrDefault(false) ||
+        runCatching { membershipToggle(to, true) == from }.getOrDefault(false)
+
     fun category(root: File, path: String): String {
         if (path.isBlank()) return ""
         require(!disabled(path)) { "Hidden categories are not install destinations" }
