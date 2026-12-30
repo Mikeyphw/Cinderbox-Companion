@@ -53,7 +53,7 @@ internal sealed class ScoRuntime
     private readonly AutoResetEvent wake = new(false);
     private Thread? worker;
     private volatile bool analyze, stopping;
-    private object latestReport = new { schema = 3, pending = true };
+    private object latestReport = new { schema = 4, pending = true };
     private object? lastCompiledReport;
     private long analyzed, reportWrites, reportFailures, workerTicks, lastNativeRead, superseded;
     private readonly Dictionary<string, ScoCompiler.Plan> documents = new(StringComparer.Ordinal);

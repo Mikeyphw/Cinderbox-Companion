@@ -14,7 +14,7 @@ internal sealed class ScoCompiledReplay(string directory)
     private readonly ScoRecent<string> observed = new(8192, 8192);
     private readonly ScoRecent<string> hot = new(256, 8L * 1024 * 1024);
     private readonly ScoRecent<CpReplayTape> templates = new(128, 8L * 1024 * 1024);
-    private long templateHits, templateStores, templateDiskHits, templateDiskStores, economicRefusals, templateRefused, templateQualificationTicks, templateDiskHits, templateDiskStores, economicRefusals;
+    private long templateHits, templateStores, templateDiskHits, templateDiskStores, economicRefusals, templateRefused, templateQualificationTicks;
     private readonly ScoRecent<string> uneconomic = new(4096, 4096);
     private readonly ScoRecent<string> templateAttempts = new(4096, 4096);
     private readonly ScoRecent<string> refused = new(8192, 8192);
