@@ -314,19 +314,19 @@ fun ModDownloadsScreen(
                     Text("$current active · $pausedCount paused · $attention need attention", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (reviewCount > 0) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("$reviewCount ready to install", color = Dark.Warn, modifier = Modifier.weight(1f))
+                            Text("$reviewCount staged archive(s)", color = Dark.Warn, modifier = Modifier.weight(1f))
                             Button(onClick = showReview, enabled = !reviewState.isPreparingReview && !reviewState.isApplyingReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text("Install next") }
                         }
                     }
                     if (reviewState.isPreparingReview || reviewState.isApplyingReview) LinearProgressIndicator(Modifier.fillMaxWidth())
                     reviewState.importMessage?.let { Text(it, color = Dark.Ink) }
-                    if (reviewCount > 0 && previewMatchesCurrentArchive && !reviewState.canInstallReviewed &&
+                    if (reviewCount > 0 && previewMatchesCurrentArchive && (!reviewState.canInstallReviewed || reviewState.importMessage != null) &&
                         !reviewState.isPreparingReview && !reviewState.isApplyingReview)
                         TextButton(onClick = { reviewOpen = true }) { Text("Resolve archive issue") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Hold downloads for manual installation", color = Dark.Ink)
-                            Text(if (approvalRequired) "Archives wait for an Install action" else "Validated archives may install automatically",
+                            Text(if (approvalRequired) "Archives wait for an Install action" else "Explicit downloads install when safe; conflicts stay queued",
                                 color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked = approvalRequired, onCheckedChange = { checked ->

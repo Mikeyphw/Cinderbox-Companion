@@ -246,10 +246,17 @@ class ModDataStore(private val context: Context) {
 
     /** Serialize logical gestures in the same preferences transaction as selection. */
     internal suspend fun stageDeployment(scope: String, profileId: String? = null,
-        requests: Map<String, Boolean> = emptyMap(), mods: List<com.sdvsync.mods.models.InstalledMod> = emptyList()) {
+        requests: Map<String, Boolean> = emptyMap(), mods: List<com.sdvsync.mods.models.InstalledMod> = emptyList(),
+        archivePrerequisites: Boolean = false) {
         context.modDataStore.edit { prefs ->
             val state = selection(prefs)
             check(state.seeded && (!state.pending || state.deployment != null)) { "Profile recovery required" }
+            if (archivePrerequisites) {
+                // Never overwrite a concurrent profile switch, manual workflow or pending intent.
+                if (!state.automatic || state.pending || state.deployment != null || state.desired.profileId != state.activeId)
+                    return@edit
+                check(requests.isNotEmpty() && requests.values.all { it }) { "Archive prerequisite request must enable only" }
+            }
             check(state.deployment == null || state.deployment.scope == scope) { "Mods storage changed; restore the original scope or discard pending changes" }
             require(requests.keys.all(AdvancedLoadoutPolicy::validId)) { "Invalid mod identity" }
             val prior = state.desired

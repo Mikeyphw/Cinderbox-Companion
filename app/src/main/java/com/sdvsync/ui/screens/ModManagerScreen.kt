@@ -186,7 +186,7 @@ fun ModManagerScreen(
                     Column {
                         TextButton(onClick = { viewModel.installPendingArchive() }, enabled = !state.isPreparingReview && !state.isApplyingReview,
                             modifier = Modifier.navigationBarsPadding()) { Text("Install pending archive") }
-                        if (state.pendingReceiptReady && !state.canInstallReviewed && !state.isPreparingReview && !state.isApplyingReview)
+                        if (state.pendingReceiptReady && (!state.canInstallReviewed || state.importMessage != null) && !state.isPreparingReview && !state.isApplyingReview)
                             TextButton(onClick = { resolveArchive = true }) { Text("Resolve archive issue") }
                     }
                 }

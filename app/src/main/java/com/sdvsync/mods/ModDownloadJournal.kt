@@ -265,6 +265,19 @@ class ModDownloadJournal(private val context: Context) {
         true
     }
 
+    /** Only a still-authorized exact staged receipt may claim a queued install. */
+    internal fun beginRequestedInstall(receipt: ModReviewQueue.Receipt): Boolean = synchronized(lock) {
+        if (receipt.autoScope == null || receipt.batchManaged == true) return@synchronized false
+        val rows = parse()
+        val index = rows.indexOfFirst { it.id == receipt.jobId && it.source == receipt.source &&
+            it.modId == receipt.modId && it.fileId == receipt.fileId && it.status in setOf("REVIEW_REQUIRED", "BLOCKED") }
+        if (index < 0) return@synchronized false
+        rows[index] = rows[index].copy(status = "INSTALLING", updatedAt = System.currentTimeMillis(),
+            detail = "Installing exact staged archive with rollback protection")
+        write(rows)
+        true
+    }
+
     /** Only pending jobs may change order; validation and installation are immutable. */
     fun moveQueued(id: String, delta: Int): Boolean = synchronized(lock) {
         if (delta != -1 && delta != 1) return@synchronized false

@@ -9,7 +9,8 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         source = (ROOT / 'app/src/main/java/com/sdvsync/mods/ModFileManager.kt').read_text(encoding='utf-8')
         preview = source.split('val changes = incomingManifests.map { (manifestFile, manifest) ->', 1)[1].split(
             'val preview = ModArchivePreview(digest, changes,', 1)[0]
-        self.assertIn('val matches = currentMods.filter', preview)
+        self.assertIn('val matches = byIdentity[manifest.uniqueID.lowercase(Locale.ROOT)].orEmpty()', preview)
+        self.assertIn('val byIdentity = currentMods.groupBy', source)
         self.assertIn('require(matches.size <= 1)', preview)
         self.assertIn('check(!exists || matches.isNotEmpty())', preview)
         self.assertNotIn('check(!target.exists() || existing != null)', preview)
@@ -26,7 +27,7 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
         self.assertEqual(1, plan.count('scanInventoryForReview('))
         self.assertIn('target.walkTopDown()', plan)
         self.assertIn('destinationFingerprint(changes.map { it.folder })', plan)
-        commit = fm.split('fun installFromZip(zipFile: File, approvedReviewKey', 1)[1].split('private fun extractZip(', 1)[0]
+        commit = fm.split('fun installFromZip(zipFile: File, approvedReviewKey', 1)[1].split('internal fun installRequestedArchive(', 1)[0]
         self.assertEqual(1, commit.count('prepareArchivePlan('))
         self.assertNotIn('extractZip(', commit)
         self.assertNotIn('scanInventory', commit)
@@ -69,7 +70,8 @@ class M9PreviewKotlinSourceContract(unittest.TestCase):
     def test_dependency_queue_guards_exact_file_and_existing_install_review(self):
         mods = ROOT / 'app/src/main/java/com/sdvsync/mods'
         service = (mods / 'ModDownloadService.kt').read_text()
-        self.assertIn('DependencyQueue(this).requiresReview(item.source, item.modId, item.fileId)', service)
+        self.assertIn('fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId', service)
+        self.assertIn('dependencies.withExactBinding(source, modId, fileId)', (mods / 'ModFileManager.kt').read_text())
         queue = (mods / 'DependencyQueue.kt').read_text()
         self.assertIn('withDependencyBinding { protected ->', queue)
         self.assertIn('prior.uniqueId == file.uniqueId', queue)

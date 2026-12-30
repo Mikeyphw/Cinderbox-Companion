@@ -359,7 +359,8 @@ class ModFileManager(
     }
 
     private data class ArchivePlan(val preview: ModArchivePreview, val entries: List<BatchModEntry>,
-                                   val backend: BatchPhysicalBackend, val transaction: ModBatchTransaction)
+                                   val backend: BatchPhysicalBackend, val transaction: ModBatchTransaction,
+                                   val inventory: List<InstalledMod>, val invalidIds: Set<String>)
 
     /** One extraction and one identity lookup per review or commit, with the same staged sources. */
     private fun prepareArchivePlan(zipFile: File, temporary: File, mode: ModReplacementMode,
@@ -408,12 +409,13 @@ class ModFileManager(
             throw IllegalStateException("Installed Mods inventory: ${e.message ?: "inspection failed"}. Open Mod health to diagnose.", e)
         }
         val currentMods = inventory.mods
+        val byIdentity = currentMods.groupBy { it.manifest.uniqueID.lowercase(Locale.ROOT) }
         val destinationCategory = remote?.category(category) ?: ModTreePaths.category(modsDir, category)
         val changes = incomingManifests.map { (manifestFile, manifest) ->
             val source = requireNotNull(manifestFile.parentFile)
             val name = source.name.takeIf { it != temporary.name }
                 ?: manifest.name.replace(Regex("[^a-zA-Z0-9._\\- ]"), "")
-            val matches = currentMods.filter { it.manifest.uniqueID.equals(manifest.uniqueID, true) }
+            val matches = byIdentity[manifest.uniqueID.lowercase(Locale.ROOT)].orEmpty()
             require(matches.size <= 1) { "Duplicate installed mod ID: ${manifest.uniqueID}" }
             val newName = if (destinationCategory.isEmpty()) name else "$destinationCategory/$name"
             val relative = matches.singleOrNull()?.folderName ?: if (ProfileInstallPreference.autoEnable(context)) newName else ModTreePaths.toggle(newName, false)
@@ -465,7 +467,7 @@ class ModFileManager(
         val entries = changes.zip(sourceFolders).map { (change, source) ->
             BatchModEntry(change.folder, source, overrides[change.uniqueId.lowercase(Locale.ROOT)] ?: mode)
         }
-        return ArchivePlan(preview, entries, backend, transaction)
+        return ArchivePlan(preview, entries, backend, transaction, currentMods, inventory.invalidIds)
     }
 
     /**
@@ -513,7 +515,7 @@ class ModFileManager(
         }.sortedBy { it.manifest.name.lowercase(Locale.ROOT) }
     }
 
-    private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?, val categories: Set<String> = emptySet())
+    private data class ReviewInventory(val mods: List<InstalledMod>, val warning: String?, val categories: Set<String> = emptySet(), val invalidIds: Set<String> = emptySet())
 
     /** Keep the strict bulk/profile inventory separate from destination-scoped installation. */
     private fun scanInventoryForReview(incomingIds: Set<String>, remote: PrivilegedArchiveBackend? = null, rejectInvalidKnownIdentity: Boolean = false, displayCache: Boolean = false): ReviewInventory {
@@ -555,7 +557,7 @@ class ModFileManager(
             "${it.size} unrelated installed manifest(s) could not be used. They will not be changed. " +
                 "Check Mod health: " + it.sorted().take(3).joinToString()
         }
-        return ReviewInventory(mods, warning, display?.second.orEmpty())
+        return ReviewInventory(mods, warning, display?.second.orEmpty(), invalidIds)
     }
 
     /** Queue ordering and exact update identity need manifests, not asset validation. */
@@ -1425,6 +1427,17 @@ class ModFileManager(
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
+            return InstallResult.Success(commitArchivePlan(plan, stopped))
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Atomic mod archive installation rejected", e)
+            return InstallResult.Error(e.message ?: "Batch installation failed")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun commitArchivePlan(plan: ArchivePlan, stopped: Boolean): List<InstalledMod> {
+        val currentReview = plan.preview
             // Commit exactly the sources and destinations resolved in the fresh plan.
             val entries = plan.entries
             check(entries.map { it.targetName } == currentReview.changes.map { it.folder }) {
@@ -1452,14 +1465,47 @@ class ModFileManager(
                 throw failure
             }
             publishInventoryChange(installed.takeIf { it.size == entries.size }, provider = plan.backend.id)
+            check(installed.size == entries.size) { "Committed mods require inventory verification" }
             AppLogger.i(TAG, "Installed mod archive as an atomic batch ($count mods)")
-            return InstallResult.Success(installed)
+            return installed
+    }
+
+    /** The exact fresh plan is both the evidence and the commit input; no second extraction. */
+    @Synchronized internal fun installRequestedArchive(zipFile: File, source: String, modId: String,
+        fileId: String, expectedScope: String, expectedDigest: String? = null,
+        mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
+        beforeCommit: () -> Unit): RequestedArchiveOutcome {
+        var committing = false
+        val temporary = Files.createTempDirectory(context.cacheDir.toPath(), "mod_requested_").toFile()
+        try {
+            if (workspaceDeploymentScope() != expectedScope)
+                return RequestedArchiveOutcome.Deferred("Original Mods storage is unavailable.", true)
+            val plan = prepareArchivePlan(zipFile, temporary, mode, "", emptyMap())
+            val preview = plan.preview
+            check(expectedDigest == null || preview.sha256 == expectedDigest) { "Archive checksum changed" }
+            val updates = AdvancedUpdateStore(context)
+            val dependencies = DependencyQueue(context)
+            return updates.withRequestedBinding(source, modId, fileId, plan.inventory) { exactUpdate, waiting, pins ->
+                if (waiting) return@withRequestedBinding RequestedArchiveOutcome.Deferred("Finish earlier update queue entries first.", true)
+                dependencies.withExactBinding(source, modId, fileId) { dependency, previous ->
+                    val block = AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,
+                        exactUpdate, dependency, previous, pins, plan.invalidIds)
+                    if (block != null) RequestedArchiveOutcome.Deferred(block.message, block.retryable, block.enablePrerequisites, plan.inventory)
+                    else {
+                        updates.verify(plan.inventory, source, modId, fileId, preview)
+                        check(workspaceDeploymentScope() == expectedScope) { "Mods storage changed during install" }
+                        beforeCommit()
+                        committing = true
+                        RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))
+                    }
+                }
+            }
         } catch (e: Exception) {
-            AppLogger.e(TAG, "Atomic mod archive installation rejected", e)
-            return InstallResult.Error(e.message ?: "Batch installation failed")
-        } finally {
-            tempDir.deleteRecursively()
-        }
+            AppLogger.e(TAG, "Requested mod archive rejected", e)
+            val message = e.message?.replace(Regex("[\\r\\n]+"), " ")?.take(260) ?: "Archive installation failed"
+            return if (committing) RequestedArchiveOutcome.Uncertain(message)
+                else RequestedArchiveOutcome.Deferred(message, e is ArchiveGameDeferred || e is ArchiveProfileDeferred)
+        } finally { temporary.deleteRecursively() }
     }
 
     private fun extractZip(zipFile: File, destDir: File): String {

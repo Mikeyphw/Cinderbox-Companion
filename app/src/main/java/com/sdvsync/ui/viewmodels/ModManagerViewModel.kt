@@ -19,6 +19,10 @@ import com.sdvsync.mods.FolderExpansion
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
+import com.sdvsync.mods.RequestedArchiveOutcome
+import com.sdvsync.mods.ArchiveGameDeferred
+import com.sdvsync.mods.ArchiveProfileDeferred
+import com.sdvsync.mods.ModDownloadPreferences
 import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.ProfileInstallPreference
 import com.sdvsync.mods.LocalModSortPolicy
@@ -146,6 +150,7 @@ data class ModManagerState(
     val pendingJobId: String = "",
     val pendingSource: String = "",
     val pendingBatchManaged: Boolean? = null,
+    val pendingQueueId: String? = null,
     val pendingReceiptReady: Boolean = false,
     val pendingReviewError: String? = null,
     val pendingReplacement: ModReplacementMode? = null,
@@ -207,7 +212,7 @@ data class ModManagerState(
         pendingReceiptReady && pendingJobId == receipt.jobId && pendingDigest == receipt.sha256 &&
             pendingModId == receipt.modId && pendingFileId == receipt.fileId &&
             pendingSource == receipt.source && pendingLabel == receipt.name &&
-            pendingBatchManaged == receipt.batchManaged
+            pendingBatchManaged == receipt.batchManaged && pendingQueueId == receipt.queueId
 
     val canDiscardReviewed: Boolean get() = hasPendingReview && pendingReceiptReady && !isPreparingReview && !isApplyingReview
     val canInstallReviewed: Boolean get() = canDiscardReviewed &&
@@ -265,6 +270,7 @@ class ModManagerViewModel(
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoAttempts = mutableMapOf<ModReviewQueue.Receipt, Pair<Long, Long>>()
     private val projectionGeneration = java.util.concurrent.atomic.AtomicLong()
     private var projectionJob: kotlinx.coroutines.Job? = null
     private val listPrefs = context.getSharedPreferences("local_mod_catalog_view_v1", Context.MODE_PRIVATE)
@@ -343,6 +349,14 @@ class ModManagerViewModel(
             while (true) {
                 kotlinx.coroutines.delay(4000)
                 if (localInventoryVisible.get()) startDeploymentWorker()
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(4000)
+                try { resumeRequestedArchive() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (e: Exception) { AppLogger.e(TAG, "Automatic archive resume blocked", e) }
             }
         }
         viewModelScope.launch {
@@ -826,8 +840,150 @@ class ModManagerViewModel(
         }
     }
 
-    internal fun installPendingArchive(receipt: ModReviewQueue.Receipt) =
-        prepareReview(announceEmpty = true, installRequested = true, expectedReceipt = receipt)
+    internal fun installPendingArchive(receipt: ModReviewQueue.Receipt) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Explicit clicks authorize only the exact receipt; batch ASK and legacy
+                // unverified ZIPs retain their explicit review workflow.
+                val scope = fileManager.workspaceDeploymentScope()
+                if (scope == null || batchMembership(receipt) != null ||
+                    !Regex("[a-f0-9]{64}").matches(receipt.sha256)) {
+                    prepareReview(announceEmpty = true, installRequested = true, expectedReceipt = receipt)
+                    return@launch
+                }
+                val authorized = pending.withReceipt(receipt) {
+                    if (receipt.jobId.isNotBlank()) check(ModDownloadJournal(context).list().any {
+                        it.id == receipt.jobId && it.source == receipt.source && it.modId == receipt.modId &&
+                            it.fileId == receipt.fileId && it.status in setOf("REVIEW_REQUIRED", "BLOCKED")
+                    }) { "Archive outcome is uncertain; inspect operation history first" }
+                    // Never redirect an already authorized receipt onto another root.
+                    check(receipt.autoScope == null || receipt.autoScope == scope) { "Restore original Mods storage first" }
+                    pending.authorizeInstall(receipt, scope)
+                }
+                resumeRequestedArchive(expected = authorized)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) { _state.update { it.copy(importMessage = reviewProblem(e)) } }
+        }
+    }
+
+    /** Retry only deliberately authorized receipts, never legacy/manual or uncertain receipts.
+     * A blocked head does not prevent a separately authorized dependency in the backlog.
+     * Metadata and queue advancement follow the same lock ordering as manual review.
+     */
+    private suspend fun resumeRequestedArchive(expected: ModReviewQueue.Receipt? = null) {
+        if (_state.value.isPreparingReview || !reviewAction.compareAndSet(false, true)) return
+        var refresh = false
+        try {
+            val candidates = pending.automaticReceipts()
+            autoAttempts.keys.retainAll(candidates.toSet())
+            if (candidates.isEmpty()) return
+            val revision = fileManager.inventoryChanges.value.revision
+            val now = android.os.SystemClock.elapsedRealtime()
+            val journal = ModDownloadJournal(context)
+            val records = journal.list()
+            val receipt = candidates.firstOrNull { candidate ->
+                (expected == null || expected == candidate) &&
+                    (candidate.source == "local" || candidate.explicitInstall || !ModDownloadPreferences.requiresApproval(context)) &&
+                    (candidate.jobId.isBlank() || records.any {
+                        it.id == candidate.jobId && it.source == candidate.source &&
+                            it.modId == candidate.modId && it.fileId == candidate.fileId &&
+                            it.status in setOf("REVIEW_REQUIRED", "BLOCKED")
+                    }) && (expected != null || autoAttempts[candidate]?.let {
+                        it.first != revision || now - it.second >= 60_000
+                    } != false)
+            } ?: return
+            val scope = requireNotNull(receipt.autoScope)
+            // Scope and positive process observation are inexpensive compared with extraction.
+            if (fileManager.workspaceDeploymentScope() != scope) {
+                autoAttempts[receipt] = revision to now
+                return
+            }
+            try { fileManager.requireDirectMutationAllowed() }
+            catch (e: IllegalStateException) {
+                if (expected != null) _state.update { it.copy(importMessage = "Game running; archive queued until closed.") }
+                return
+            }
+            val profile = dataStore.profileSelection.first()
+            if (profile.pending || profile.deployment != null) return
+            autoAttempts[receipt] = revision to now
+            reviewGeneration.incrementAndGet()
+            _state.update { it.copy(isApplyingReview = true, isPreparingReview = false) }
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
+            try {
+                val result = pending.withAutomaticReceipt(receipt) { archive ->
+                    check(Regex("[a-f0-9]{64}").matches(receipt.sha256)) { "Missing automatic archive checksum" }
+                    val outcome = fileManager.installRequestedArchive(archive, receipt.source, receipt.modId,
+                        receipt.fileId, scope, receipt.sha256,
+                        mode = ModReplacementChoices.mode(receipt.jobId) ?: ModReplacementMode.CLEAN_REPLACE) {
+                        check(receipt.source == "local" || receipt.explicitInstall || !ModDownloadPreferences.requiresApproval(context)) {
+                            "Download-only preference enabled"
+                        }
+                        try { kotlinx.coroutines.runBlocking { fileManager.requireDirectMutationAllowed() } }
+                        catch (_: IllegalStateException) { throw ArchiveGameDeferred() }
+                        val currentProfile = kotlinx.coroutines.runBlocking { dataStore.profileSelection.first() }
+                        if (currentProfile.pending || currentProfile.deployment != null) throw ArchiveProfileDeferred()
+                        // Consume durable automatic permission before the first live write.
+                        pending.disableAuto(receipt)
+                        if (receipt.jobId.isNotBlank()) check(journal.beginRequestedInstall(receipt)) {
+                            "Archive journal cannot authorize installation"
+                        }
+                    }
+                    when (outcome) {
+                        is RequestedArchiveOutcome.Installed -> {
+                            if (receipt.jobId.isNotBlank()) check(journal.update(receipt.jobId, "INSTALLED",
+                                detail = "Automatically installed staged archive; snapshots retained")) {
+                                "Installation requires manual reconciliation"
+                            }
+                            pending.clearAutomatic(receipt)
+                            ModReplacementChoices.forget(receipt.jobId)
+                        }
+                        is RequestedArchiveOutcome.Deferred -> {
+                            if (!outcome.retryable && receipt in pending.automaticReceipts()) pending.disableAuto(receipt)
+                            if (receipt.jobId.isNotBlank()) journal.update(receipt.jobId, "REVIEW_REQUIRED",
+                                detail = outcome.message)
+                        }
+                        is RequestedArchiveOutcome.Uncertain -> {
+                            if (receipt.jobId.isNotBlank()) journal.update(receipt.jobId, "VERIFY_REQUIRED",
+                                detail = "Outcome uncertain; inspect Mods before retry")
+                        }
+                    }
+                    outcome
+                }
+                when (result) {
+                    is RequestedArchiveOutcome.Installed -> {
+                        try {
+                            dataStore.recordInstalledProfileMods(result.mods)
+                            if (receipt.source != "local") result.mods.forEach { mod ->
+                                dataStore.setModMetadata(mod.manifest.uniqueID, com.sdvsync.mods.ModMetadata(
+                                    installedFrom = "${receipt.source}:${receipt.modId}", installedAt = System.currentTimeMillis()))
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (e: Exception) { AppLogger.e(TAG, "Install succeeded, metadata update failed", e) }
+                        _state.update { it.copy(pendingReceiptReady = false, pendingPreview = null,
+                            pendingReplacement = null, importMessage = "Installed: ${result.mods.joinToString { m -> m.manifest.name }}") }
+                        refresh = true
+                    }
+                    is RequestedArchiveOutcome.Deferred -> {
+                        if (result.enablePrerequisites.isNotEmpty()) try {
+                            dataStore.stageDeployment(scope, requests = result.enablePrerequisites.associateWith { true },
+                                mods = result.inventory, archivePrerequisites = true)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (e: Exception) { AppLogger.e(TAG, "Prerequisite deployment deferred", e) }
+                        _state.update { it.copy(importMessage = result.message) }
+                        refresh = expected != null || !result.retryable
+                    }
+                    is RequestedArchiveOutcome.Uncertain -> {
+                        _state.update { it.copy(importMessage = "Installation needs verification: ${result.message}") }
+                        refresh = true
+                    }
+                }
+            } finally { activity.close() }
+        } finally {
+            _state.update { it.copy(isApplyingReview = false) }
+            reviewAction.set(false)
+            if (refresh) refreshSafetyState()
+        }
+    }
 
     fun chooseReplacementMode(mode: ModReplacementMode, applyToBatch: Boolean) =
         prepareReview(mode = mode, applyToBatch = applyToBatch, explicit = true)
@@ -936,7 +1092,7 @@ class ModManagerViewModel(
                         pendingPreview = null, pendingReplacement = null, pendingBatchPolicy = null,
                         pendingPolicyReady = false, pendingLabel = "", pendingJobId = "",
                         pendingDigest = "", pendingModId = "", pendingFileId = "", pendingSource = "",
-                        pendingBatchManaged = null,
+                        pendingBatchManaged = null, pendingQueueId = null,
                         pendingReviewError = if (hasPending) "Review receipt is missing; the archive needs recovery." else null
                     ) else it }
                     return@launch
@@ -951,7 +1107,7 @@ class ModManagerViewModel(
                     pendingLabel = receipt.name, pendingModId = receipt.modId,
                     pendingFileId = receipt.fileId, pendingDigest = receipt.sha256,
                     pendingJobId = receipt.jobId, pendingSource = receipt.source,
-                    pendingBatchManaged = receipt.batchManaged,
+                    pendingBatchManaged = receipt.batchManaged, pendingQueueId = receipt.queueId,
                     pendingPreview = if (same) it.pendingPreview else null,
                     pendingReplacement = if (same) it.pendingReplacement else null,
                     pendingCategory = if (same) it.pendingCategory else "",
@@ -1044,7 +1200,6 @@ class ModManagerViewModel(
             var staged: ModReviewQueue.Receipt? = null
             val temp = File(context.cacheDir, "m5-import-${java.util.UUID.randomUUID()}.zip")
             try {
-                check(!pending.hasPending()) { "A mod is already awaiting review" }
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot read archive")
                 // SAF input is untrusted: enforce the same archive byte budget before staging.
@@ -1059,7 +1214,8 @@ class ModManagerViewModel(
                         target.write(buffer, 0, count)
                     }
                 } }
-                staged = pending.enqueue(temp, "Imported mod archive", "local", "")
+                staged = pending.enqueue(temp, "Imported mod archive", "local", "",
+                    autoScope = fileManager.workspaceDeploymentScope())
                 _state.update { it.copy(importMessage = "Validating archive…") }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Mod import staging failed", e)
@@ -1067,7 +1223,7 @@ class ModManagerViewModel(
             } finally {
                 temp.delete()
                 _state.update { it.copy(isImportingArchive = false) }
-                staged?.let { installPendingArchive(it) } ?: refreshSafetyState()
+                staged?.let { if (it.autoScope != null) resumeRequestedArchive(expected = it) else installPendingArchive(it) } ?: refreshSafetyState()
             }
         }
     }
@@ -1150,6 +1306,8 @@ class ModManagerViewModel(
                                     fileManager.observeInstalledModsForInstallReview(prior.manifests.map { it.uniqueID }.toSet(), prior.storageProvider) else emptyList(),
                                 reviewReceipt.source, reviewReceipt.modId, reviewReceipt.fileId, prior
                             ) {
+                                // An explicit review consumes any earlier automatic permission before a live write.
+                                if (reviewReceipt.autoScope != null) pending.disableAuto(reviewReceipt)
                                 if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
                                     prior.replacementMode, prior.category, prior.replacementOverrides, prior.storageProvider, stopped)
                                 else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)

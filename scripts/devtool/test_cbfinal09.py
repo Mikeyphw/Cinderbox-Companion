@@ -36,7 +36,7 @@ class Final09Contracts(unittest.TestCase):
         service = read("mods/ModDownloadService.kt")
         self.assertLess(manager.index("requireDownloadStorage()"), manager.index("journal.admit("))
         self.assertIn("StoragePreflight.requireWritable(context.cacheDir)", manager)
-        self.assertLess(service.index("fileManager.requireDownloadStorage()"), service.index('autoPreview?.storageProvider != "DIRECT"'))
+        self.assertLess(service.index("fileManager.requireDownloadStorage()"), service.index('fileManager.installRequestedArchive(tmp,'))
         fm = read("mods/ModFileManager.kt")
         archive = fm.split("private fun archiveBackend", 1)[1].split("private fun recoverArchiveBatch", 1)[0]
         self.assertIn("privilegedOrganizationAllowed()", archive)

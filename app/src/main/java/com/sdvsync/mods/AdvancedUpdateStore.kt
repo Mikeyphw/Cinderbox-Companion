@@ -92,6 +92,16 @@ class AdvancedUpdateStore(private val context: Context) {
         AdvancedUpdatePolicy.validateSource(mods, file, pins())
         requireNotNull(NexusBrowserHandoff.createUrl(file.modId, file.fileId))
     }
+    /** Hold the same pin/binding lock from policy classification through exact verification and commit. */
+    internal fun <T> withRequestedBinding(source: String, mod: String, file: String,
+        mods: List<InstalledMod>, action: (Boolean, Boolean, Map<String, String>) -> T): T = synchronized(lock) {
+        val bound = expected(source, mod, file)
+        val queue = if (bound == null) emptyList() else active()
+        val waiting = bound != null && !AdvancedUpdatePolicy.completed(mods, bound) && queue.any { it.exactKey == bound.exactKey } &&
+            queue.firstOrNull { !AdvancedUpdatePolicy.completed(mods, it) } != bound
+        action(bound != null, waiting, pins())
+    }
+
     fun <T> withVerified(mods: List<InstalledMod>, source: String, mod: String, file: String,
                          preview: ModArchivePreview, action: () -> T): T = synchronized(lock) {
         verify(mods, source, mod, file, preview)

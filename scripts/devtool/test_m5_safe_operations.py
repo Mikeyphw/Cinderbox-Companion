@@ -31,10 +31,13 @@ class M5SafeOperationsTest(unittest.TestCase):
         self.assertIn('ModReviewQueue(filesDir).enqueue(', service)
         self.assertIn('ModDownloadPreferences.requiresApproval(this)', service)
         self.assertIn('ModDownloadState.REVIEW_REQUIRED', service)
-        self.assertIn('fileManager.previewFromZip(tmp)', service)
-        self.assertIn('fileManager.installFromZip(tmp, preview.approvalKey)', service)
-        self.assertLess(service.index('fileManager.previewFromZip(tmp)'),
-                        service.index('fileManager.installFromZip(tmp, preview.approvalKey)'))
+        self.assertIn('fileManager.installRequestedArchive(tmp,', service)
+        manager=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
+        auto=manager.split('internal fun installRequestedArchive',1)[1].split('private fun extractZip',1)[0]
+        self.assertEqual(auto.count('prepareArchivePlan('), 1)
+        self.assertLess(auto.index('prepareArchivePlan('), auto.index('commitArchivePlan('))
+        self.assertIn('updates.verify(plan.inventory', auto)
+        self.assertIn('beforeCommit()', auto)
     def test_fail_closed_legacy_mod_install(self):
         src=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
         self.assertIn('fun installFromZip(zipFile: File): InstallResult = InstallResult.Error',src)
