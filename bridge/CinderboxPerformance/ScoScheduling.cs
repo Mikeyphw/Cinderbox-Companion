@@ -19,6 +19,8 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
     }));
     private long bytes, sequence, accepted, replaced, dropped, highWater, taken;
     private bool closed;
+    private Job? inFlight;
+    private bool inFlightSuperseded;
 
     internal bool Offer(string key, string identity, string source, bool root, long nativeTicks)
     {
@@ -29,18 +31,34 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         {
             if (closed) return false;
             var job = new Job(key, identity, source, root, priority, ++sequence);
-            if (pending.TryGetValue(key, out var old))
+            if (inFlight is { } current && current.Key == key && current.Source == source && current.Identity == identity &&
+                current.Root == root && !pending.ContainsKey(key)) { replaced++; return true; }
+            if (inFlight?.Key == key) inFlightSuperseded = true;
+            pending.TryGetValue(key, out var old);
+            if (old != null && old.Source == source && old.Identity == identity && old.Root == root)
             {
-                if (old.Source == source && old.Identity == identity && old.Root == root) { replaced++; return true; }
-                Remove(old); replaced++;
+                if (priority > old.Priority)
+                { Remove(old); job = old with { Priority = priority }; pending.Add(key, job); order.Add(job); bytes += job.Bytes; }
+                replaced++; return true;
             }
-            if (job.Bytes > byteLimit || capacity < 1) { dropped++; return false; }
-            while (pending.Count >= capacity || bytes + job.Bytes > byteLimit)
+            if (job.Bytes > byteLimit || capacity < 1)
+            { if (old != null) Remove(old); dropped++; return false; }
+
+            // Reserve capacity before mutating unrelated entries. Failed admission
+            // must not evict several other jobs and then discover it cannot fit.
+            var victims = new List<Job>();
+            int remaining = pending.Count - (old == null ? 0 : 1);
+            long remainingBytes = bytes - (old?.Bytes ?? 0);
+            foreach (var victim in order.Reverse())
             {
-                var victim = order.Max;
-                if (victim == null || victim.Priority > job.Priority) { dropped++; return false; }
-                Remove(victim); dropped++;
+                if (remaining < capacity && remainingBytes + job.Bytes <= byteLimit) break;
+                if (ReferenceEquals(victim, old)) continue;
+                if (victim.Priority > job.Priority) break;
+                victims.Add(victim); remaining--; remainingBytes -= victim.Bytes;
             }
+            if (old != null) { Remove(old); replaced++; }
+            if (remaining >= capacity || remainingBytes + job.Bytes > byteLimit) { dropped++; return false; }
+            foreach (var victim in victims) { Remove(victim); dropped++; }
             pending.Add(key, job); order.Add(job); bytes += job.Bytes; accepted++;
             highWater = Math.Max(highWater, bytes);
             return true;
@@ -56,13 +74,31 @@ internal sealed class ScoAnalysisQueue(int capacity = 2048, long byteLimit = 64L
         {
             job = order.Min;
             if (closed || job == null) return false;
-            Remove(job); taken++; return true;
+            Remove(job); inFlight = job; inFlightSuperseded = false; taken++; return true;
         }
+    }
+
+    internal bool Complete(Job job)
+    {
+        lock (gate)
+        {
+            bool current = ReferenceEquals(inFlight, job) && !inFlightSuperseded;
+            if (ReferenceEquals(inFlight, job)) { inFlight = null; inFlightSuperseded = false; }
+            return current && !closed && !pending.ContainsKey(job.Key);
+        }
+    }
+
+    // Throttle expensive jobs and recent native reads more than idle work.
+    internal static int YieldMs(long jobTicks, long sinceNativeTicks)
+    {
+        int cost = (int)Math.Clamp(jobTicks * 1000d / Stopwatch.Frequency, 0, 100);
+        bool busy = sinceNativeTicks < Stopwatch.Frequency / 4;
+        return Math.Clamp(busy ? cost * 2 + 2 : cost / 4 + 1, 1, 100);
     }
 
     internal void Close()
     {
-        lock (gate) { closed = true; pending.Clear(); order.Clear(); bytes = 0; }
+        lock (gate) { closed = true; pending.Clear(); order.Clear(); inFlight = null; bytes = 0; }
     }
     internal object Report()
     {

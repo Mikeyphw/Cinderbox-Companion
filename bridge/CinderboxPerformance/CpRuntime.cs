@@ -26,6 +26,7 @@ internal sealed class CpRuntime
     private bool hotConfigured;
     private long scoReplayHits;
     private readonly Type model;
+    private readonly ScoIncludeIdentity? includeIdentity;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
     private readonly JsonSerializerSettings? coreExpected = CreateCoreSettings();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> admissionReasons = new();
@@ -73,6 +74,8 @@ internal sealed class CpRuntime
     private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled, bool adaptiveEnabled)
     {
         this.model = model;
+        includeIdentity = ScoRuntime.NativeTraceRequested ? ScoIncludeIdentity.Create(cp.GetType("ContentPatcher.Framework.Patches.IPatch"),
+            cp.GetType("ContentPatcher.Framework.Patches.IncludePatch")) : null;
         this.cache = cache;
         this.mode = mode;
         this.methods = methods;
@@ -161,14 +164,14 @@ internal sealed class CpRuntime
 
     private sealed record ScopeFrame(int Previous, int Kind, long Start, CpRuntime Runtime, ScoRuntime.IncludeTrace? Trace);
 
-    private static void RootPrefix(out ScopeFrame? __state) => Begin(1, out __state);
-    private static void IncludePrefix(out ScopeFrame? __state) => Begin(2, out __state);
-    private static void Begin(int kind, out ScopeFrame? state)
+    private static void RootPrefix(out ScopeFrame? __state) => Begin(1, null, out __state);
+    private static void IncludePrefix(object __instance, out ScopeFrame? __state) => Begin(2, __instance, out __state);
+    private static void Begin(int kind, object? patch, out ScopeFrame? state)
     {
         state = null;
         var runtime = active;
         if (runtime == null || runtime.mode == CpMode.Off) return;
-        state = new ScopeFrame(scope, kind, Stopwatch.GetTimestamp(), runtime, kind == 2 ? ScoRuntime.EnterInclude() : null);
+        state = new ScopeFrame(scope, kind, Stopwatch.GetTimestamp(), runtime, kind == 2 && patch != null ? ScoRuntime.EnterInclude(runtime.includeIdentity, patch) : null);
         scope = kind;
     }
 
@@ -296,8 +299,8 @@ internal sealed class CpRuntime
             {
                 long diskTicks = diskStart == 0 ? 0 : Stopwatch.GetTimestamp() - diskStart;
                 // Promote only disk-verified trees; isolate before deserializing.
-                if (!fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!))
-                    Interlocked.Increment(ref runtime.hotPromotions);
+                bool promotedHot = !fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!);
+                if (promotedHot) Interlocked.Increment(ref runtime.hotPromotions);
                 // Snapshot only a repeated, validated disk entry, before handing
                 // its tree to any converter. The legacy result remains authoritative.
                 CpReplayTape? candidate = null;
@@ -318,6 +321,7 @@ internal sealed class CpRuntime
                 }
                 long qualificationBuildTicks = qualificationStart == 0 ? 0 : Stopwatch.GetTimestamp() - qualificationStart;
                 object? result;
+                long modelStart = Stopwatch.GetTimestamp();
                 try { result = Replay(token!, type, settings!); }
                 catch
                 {
@@ -328,6 +332,7 @@ internal sealed class CpRuntime
                     }
                     throw;
                 }
+                long modelTicks = Stopwatch.GetTimestamp() - modelStart;
                 if (candidate != null)
                 {
                     // Do not include baseline replay in admission overhead.
@@ -339,9 +344,9 @@ internal sealed class CpRuntime
                     // Do not double-qualify an adaptive tape and a SCO template.
                     // The verified CP disk model is transitively native-qualified
                     // for the identical runtime/settings/source key.
-                    if (!fromHot && !attemptedTape && __state.ScoKey != null &&
+                    if (!fromHot && !promotedHot && !attemptedTape && __state.ScoKey != null &&
                         diskTicks >= Stopwatch.Frequency / 500)
-                        ScoRuntime.Qualify(__state.ScoKey, value, type, settings!, result);
+                        ScoRuntime.Qualify(__state.ScoKey, value, type, settings!, result, diskTicks + modelTicks);
                     __result = result;
                     __state.Replayed = true;
                     Interlocked.Increment(ref runtime.hits);

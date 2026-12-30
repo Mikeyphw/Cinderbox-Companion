@@ -1,4 +1,4 @@
-# SCO04-HF01–HF04 and SCO05–SCO06 (0.13.0-alpha.3)
+# SCO04-HF01–HF04 and SCO05–SCO06 (0.13.0-alpha.3 / audited alpha.4)
 
 Follow-up to the 0.13.0-alpha.2 physical run: 1107 reads, 27 source
 observations, 1080 budget deferrals, 0 persistent plan entries, 0 compact
@@ -49,3 +49,42 @@ remain native/out of scope. Exact-model fixture parity does not prove gameplay
 parity. Keep all existing CP and SCO settings; no new user flags, no console
 commands. Collect SMAPI-latest.txt, CP09 report and sco-reports (including
 sco-latest.json) after the next ordinary play session. No four-arm test required.
+
+## Alpha.4 implementation audit
+
+Checked against the pinned Content Patcher 2.9.1 source at
+b2d750f944dff2c0a540a02dd2af653b09e378c4, in particular
+Framework/Patches/Patch.cs, IncludePatch.cs, IPatch.cs,
+Framework/PatchLoader.cs and ModTokenContext.cs.
+
+- HF01: transactional queue admission, in-flight revision suppression, duplicate
+  priority upgrades, and cost/native-activity dependent throttling. A failed
+  admission no longer evicts unrelated jobs. The bounds remain explicit.
+- HF02: verify actual persistent cache hits (not recompilation) in fixtures,
+  exercise failure on an unavailable directory, and charge in-memory plan
+  capacity for the serialized IR and structural objects rather than source size.
+- HF03: do not qualify SCO on a read already promoted to CP's hot tree or tape.
+  Compare SCO candidate model construction with measured CP disk+model cost;
+  require 20% headroom for that admission route. Soft qualification budget
+  replenishes at 20 ms/sec, at most a 200 ms burst, with debt charged once.
+  This is an admission screen, not proof of fastest end-to-end Android replay.
+- HF04: queue phase request/publication timestamps, refresh latest after phase
+  reports even with no pending analysis; all report IO remains off the game thread.
+- SCO05: actual native parent and index path are read from a qualified IPatch
+  adapter, rather than inferring ancestry from nesting of AttemptLoad calls.
+  Distinct native index paths preserve repeated instances, including independent
+  context reloads; optional native local-name scopes (never values) link resolved
+  dynamic child paths to inherited candidates. Native indices are post split/
+  migration and are *not* treated as authored patch ordinals. Repeated minified
+  JSON can persist a separately parity-qualified parsed template if no CP disk
+  representation was used as its baseline. Reopening reconstructs a fresh
+  immutable tape, not a cached mutable model.
+- SCO06: source field-specific scope visibility follows CP's inherited versus
+  custom local contexts; own LocalTokens are not visible in FromFile, Target or
+  local definitions. Alias resolution is one hop in CP 2.9.1; chains, collisions
+  and cycles are opaque. Inherited and pack-level symbolic candidates are counted
+  separately per observed Include occurrence; no runtime token values cached.
+
+Managed fixtures and Android-reference compilation qualify these mechanisms,
+not actual Android CPU/memory economics or gameplay equivalence. Future CP
+versions remain capability-gated, unknown semantic syntax stays opaque.

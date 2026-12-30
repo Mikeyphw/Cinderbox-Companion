@@ -8,7 +8,7 @@ namespace CinderboxPerformance;
 // rewrites a pack, or shares mutable native models. Unknown constructs are opaque.
 internal static class ScoCompiler
 {
-    internal const string Revision = "sco-ir-v6";
+    internal const string Revision = "sco-ir-v7";
     internal const int MaxChars = 2 * 1024 * 1024;
     internal const int MaxTokens = 32768;
     internal sealed record PatchNode(int Ordinal, string Action, string[] Fields, string? LiteralInclude, bool Opaque, string[]? LocalNames = null, bool Conditional = false, bool UpdateSensitive = false);
@@ -182,7 +182,7 @@ internal sealed class ScoPlanCache(string path)
     private readonly ScoRecent<string> seen = new(4096, 4096);
     private readonly ScoRecent<ScoCompiler.Plan> hot = new(256, 8L * 1024 * 1024);
     private readonly ScoRecent<string> rejected = new(4096, 4096);
-    private long hits, misses, stores, refused, elapsed, publicationFailures, decodeFailures;
+    private long hits, diskHits, misses, stores, refused, elapsed, publicationFailures, decodeFailures;
     internal ScoCompiler.Plan? Get(string identity, string text, bool root)
     {
         long start = Stopwatch.GetTimestamp();
@@ -196,9 +196,17 @@ internal sealed class ScoPlanCache(string path)
             {
                 try
                 {
-                    var result = data?["plan"]?.Type == JTokenType.String
-                        ? System.Text.Json.JsonSerializer.Deserialize<ScoCompiler.Plan>((string)data["plan"]!) : null;
-                    if (result != null && result.LiteralIncludes != null && result.Tokens != null && result.OrderedPatches != null && result.Scope != null) { hits++; hot.Put(key, result, text.Length * 2L); return result; }
+                    string? payload = data?["plan"]?.Type == JTokenType.String ? (string)data["plan"]! : null;
+                    var result = payload == null ? null : System.Text.Json.JsonSerializer.Deserialize<ScoCompiler.Plan>(payload);
+                    if (result != null && result.LiteralIncludes != null && result.Tokens != null && result.OrderedPatches != null &&
+                        result.Scope?.PackSymbols != null && result.Scope.Scopes != null && result.Scope.Unresolved != null)
+                    {
+                        hits++; diskHits++;
+                        // The IR is often larger than the source; budget the actual
+                        // serialized plan plus conservative object overhead.
+                        hot.Put(key, result, EstimateBytes(result, payload!.Length));
+                        return result;
+                    }
                 }
                 catch (System.Text.Json.JsonException) { }
                 decodeFailures++;
@@ -224,15 +232,20 @@ internal sealed class ScoPlanCache(string path)
                     string payload = System.Text.Json.JsonSerializer.Serialize(plan);
                     if (store.TryWrite(key, new JObject { ["plan"] = payload })) stores++;
                     else publicationFailures++;
+                    hot.Put(key, plan, EstimateBytes(plan, payload.Length));
                 }
                 catch (Exception) { publicationFailures++; }
-                hot.Put(key, plan, text.Length * 2L);
             }
             return plan;
         }
         finally { elapsed += Stopwatch.GetTimestamp() - start; }
     }
-    internal object Report() => new { hits, misses, stores, refused, publicationFailures, decodeFailures, elapsedMs = elapsed * 1000d / Stopwatch.Frequency, hot = hot.Report(), disk = store.Report() };
+    private static long EstimateBytes(ScoCompiler.Plan plan, int serializedChars) =>
+        1024 + serializedChars * 2L + 160L * plan.OrderedPatches.Length + 128L * plan.Scope.Scopes.Length +
+        plan.Scope.Scopes.Sum(s => 160L * s.Uses.Length + s.Uses.Sum(u => 4L * u.Definitions.Length));
+    internal (long Hits, long DiskHits, long Stores, long PublicationFailures, long DecodeFailures) Statistics =>
+        (hits, diskHits, stores, publicationFailures, decodeFailures);
+    internal object Report() => new { hits, diskHits, misses, stores, refused, publicationFailures, decodeFailures, elapsedMs = elapsed * 1000d / Stopwatch.Frequency, hot = hot.Report(), disk = store.Report() };
 }
 
 
@@ -241,7 +254,7 @@ internal sealed class ScoPlanCache(string path)
 // document and edge budgets. Dynamic and scoped Include evaluation remains CP.
 internal static class ScoIncludeGraph
 {
-    internal sealed record Summary(int Nodes, int ObservedEdges, int UnobservedEdges, int RepeatedEdges, int CyclicEdges, bool Truncated, int ExpandedOccurrences, int ScopedOccurrences, int InheritedBindings, int MaxDepth);
+    internal sealed record Summary(int Nodes, int ObservedEdges, int UnobservedEdges, int RepeatedEdges, int CyclicEdges, bool Truncated, int ExpandedOccurrences, int ScopedOccurrences, int InheritedBindings, int MaxDepth, int PackBindings, int UnresolvedBindings, int ShadowedBindings);
     internal static Summary Analyze(IReadOnlyDictionary<string, ScoCompiler.Plan> documents)
     {
         var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -279,11 +292,12 @@ internal static class ScoIncludeGraph
                 color[child] = 1; stack.Push((child, 0));
             }
         }
-        int occurrences = 0, scoped = 0, inherited = 0, maxDepth = 0;
+        int occurrences = 0, scoped = 0, inherited = 0, maxDepth = 0, packBindings = 0, unresolvedBindings = 0, shadowed = 0;
         // Expand observed literal occurrences separately, including identical
         // child templates reached through different LocalTokens/When scopes.
         // This is metadata, not a flattened patch list or an evaluation result.
-        void Expand(string key, HashSet<string> ancestry, HashSet<string> parentNames, int depth)
+        void Expand(string key, HashSet<string> ancestry, HashSet<string> parentNames, int depth,
+            bool ancestorConditional, HashSet<string> packNames, Dictionary<string, ScoScopeGraph.Alias> aliases)
         {
             if (depth > 64 || occurrences >= 65536) { truncated = true; return; }
             if (!documents.TryGetValue(key, out var plan) || !ancestry.Add(key)) return;
@@ -299,21 +313,34 @@ internal static class ScoIncludeGraph
                 foreach (string local in patch.LocalNames ?? [])
                 {
                     if (names.Count >= 512) { truncated = true; break; }
-                    names.Add(local);
+                    if (!names.Add(local)) shadowed++;
                 }
-                if (names.Count > 0 || patch.Conditional || patch.UpdateSensitive) scoped++;
-                inherited += childPlan.Scope.Unresolved.Count(names.Contains);
-                Expand(child, ancestry, names, depth + 1);
+                bool conditional = ancestorConditional || patch.Conditional || patch.UpdateSensitive;
+                if (names.Count > 0 || conditional) scoped++;
+                foreach (string reference in childPlan.Scope.Unresolved)
+                {
+                    if (names.Contains(reference)) { inherited++; continue; }
+                    aliases.TryGetValue(reference, out var alias);
+                    if (alias?.Opaque == true) { unresolvedBindings++; continue; }
+                    string target = alias?.Target ?? reference;
+                    if (packNames.Contains(target)) packBindings++;
+                    else unresolvedBindings++;
+                }
+                Expand(child, ancestry, names, depth + 1, conditional, packNames, aliases);
                 if (occurrences >= 65536) break;
             }
             ancestry.Remove(key);
         }
         foreach (string key in documents.Keys.Where(k => k.EndsWith("|content.json", StringComparison.OrdinalIgnoreCase)))
         {
-            Expand(key, new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), 0);
+            var symbols = documents[key].Scope.PackSymbols;
+            var names = new HashSet<string>(symbols.Config.Concat(symbols.Dynamic), StringComparer.OrdinalIgnoreCase);
+            var aliases = new Dictionary<string, ScoScopeGraph.Alias>(StringComparer.OrdinalIgnoreCase);
+            foreach (var alias in symbols.Aliases) aliases.TryAdd(alias.Name, alias);
+            Expand(key, new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase), 0, false, names, aliases);
             if (occurrences >= 65536) break;
         }
-        return new(documents.Count, observed, unobserved, repeated, cycles, truncated, occurrences, scoped, inherited, maxDepth);
+        return new(documents.Count, observed, unobserved, repeated, cycles, truncated, occurrences, scoped, inherited, maxDepth, packBindings, unresolvedBindings, shadowed);
     }
 }
 

@@ -1,6 +1,13 @@
 using CinderboxPerformance;
 internal static class ScoTests
 {
+    private interface IFakePatch
+    {
+        IFakePatch? ParentPatch { get; }
+        string? FromAsset { get; }
+        int[] IndexPath { get; }
+    }
+    private sealed record FakePatch(IFakePatch? ParentPatch, string? FromAsset, int[] IndexPath) : IFakePatch;
     static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
     internal static void Run(string directory)
     {
@@ -122,6 +129,89 @@ internal static class ScoTests
             scopedGraph.ScopedOccurrences >= 2 && scopedGraph.InheritedBindings >= 2,
             "recursive graph preserves repeated context-specific occurrences");
         Check(ScoCompiledReplay.SharedKey("cp-key") != ScoCompiledReplay.SharedKey("other-key"), "shared source key isolation");
+        // Audit: a reopen test must prove a disk hit, not a recompilation.
+        Check(restart.Statistics.DiskHits == 1 && restart.Statistics.Stores == 0,
+            "reopen consumes actual persisted plan");
+        string blocked = Path.Combine(directory, "sco-blocked-path");
+        File.WriteAllText(blocked, "not a directory");
+        var unavailable = new ScoPlanCache(blocked);
+        Check(unavailable.Get("r", "{\"Changes\":[]}", false) != null &&
+            unavailable.Statistics.PublicationFailures == 1, "storage failure remains observable and nonfatal");
+
+        // CP 2.9.1 property and scope rules, including local definitions and
+        // Target/FromFile using inherited context only.
+        const string fieldScopes = """
+        {"Format":"2.9.0","AliasTokenNames":{"One":"Two","Two":"ConfigValue"},
+        "ConfigSchema":{"ConfigValue":{"Default":"x"}},"Changes":[
+            {"Action":"Include","FromFile":"{{Variant}}.json","LocalTokens":{"Variant":"{{Sibling}}","Sibling":"v"},
+             "When":{"Variant":"x","One":"x"}}
+        ]}
+        """;
+        var fields = ScoCompiler.Compile(fieldScopes, true)!.Scope.Scopes.Single();
+        Check(fields.Uses.Any(u => u.Name == "Variant" && u.Field == "FromFile" && u.Kind != "local") &&
+            fields.Uses.Any(u => u.Name == "Sibling" && u.Field == "LocalTokens" && u.Kind != "local") &&
+            fields.Uses.Any(u => u.Name == "Variant" && u.Field == "When" && u.Kind == "local") &&
+            fields.Uses.Any(u => u.Name == "One" && u.Kind == "opaque-alias"),
+            "field-specific visibility and one-hop aliases");
+        const string packRoot = """
+        {"Format":"2.9.0","ConfigSchema":{"Toggle":{"Default":"x"}},
+        "AliasTokenNames":{"A":"Toggle"},"Changes":[{"Action":"Include","FromFile":"child.json"}]}
+        """;
+        var packChild = ScoCompiler.Compile("{\"Changes\":[{\"Action\":\"EditData\",\"Target\":\"{{A}}\"}]}", false)!;
+        var packGraph = ScoIncludeGraph.Analyze(new Dictionary<string, ScoCompiler.Plan>
+        {
+            ["pack|content.json"] = ScoCompiler.Compile(packRoot, true)!,
+            ["pack|child.json"] = packChild
+        });
+        Check(packGraph.PackBindings == 1 && packGraph.UnresolvedBindings == 0,
+            "child receives root alias/config symbolic environment");
+
+        // Native child reload must retain real parent without a nested stack.
+        var identity = ScoIncludeIdentity.Create(typeof(IFakePatch), typeof(FakePatch))!;
+        var parent = new FakePatch(null, "assets/parent.json", [5]);
+        var child = new FakePatch(parent, "assets/child.json", [5, 7]);
+        Check(identity.Capture(child)?.ParentPath == "assets/parent.json" &&
+            identity.Capture(child)?.IndexPath == "5.7" && identity.Capture(parent)?.ParentPath == "content.json",
+            "native patch identity including independent reload");
+        Check(identity.Capture(new FakePatch(new FakePatch(null, "../bad.json", [1]), "x.json", [1, 2])) == null,
+            "unqualified parent path remains unbound");
+
+        // Admission pressure must not silently evict unrelated jobs on failure.
+        var pressure = new ScoAnalysisQueue(3, 2000);
+        Check(pressure.Offer("root", "r", new string('a', 400), true, 0) &&
+            pressure.Offer("low", "r", new string('b', 100), false, 0), "pressure setup");
+        Check(!pressure.Offer("cannot-fit", "r", new string('c', 600), false, 0), "refuse impossible offer");
+        Check(pressure.TryTake(out var first) && first!.Key == "root" && pressure.Complete(first) &&
+            pressure.TryTake(out var second) && second!.Key == "low", "failed offer preserves unrelated entries");
+        var revisions = new ScoAnalysisQueue();
+        Check(revisions.Offer("a", "r", "old", false, 0), "offer old");
+        Check(revisions.TryTake(out var inFlight), "take old");
+        Check(revisions.Offer("a", "r", "new", false, 0) && !revisions.Complete(inFlight!), "superseded result not published");
+        Check(ScoAnalysisQueue.YieldMs(System.Diagnostics.Stopwatch.Frequency / 100, 0) >
+            ScoAnalysisQueue.YieldMs(System.Diagnostics.Stopwatch.Frequency / 100, System.Diagnostics.Stopwatch.Frequency),
+            "busy scheduling is throttled");
+        long clock = 0;
+        var budget = new ScoAdmissionBudget(1000, () => clock);
+        Check(budget.CanSpend(), "initial admission burst"); budget.Charge(250);
+        Check(!budget.CanSpend(), "budget debt"); clock = 4000;
+        Check(budget.CanSpend(), "budget replenishes");
+        Check(!ScoCompiledReplay.Worthwhile(81, 100) && ScoCompiledReplay.Worthwhile(79, 100),
+            "measured CP baseline economics");
+
+        // Minified parsed template should survive an actual restart without a
+        // duplicate native parse or lexical whitespace saving.
+        string minified = "{\"Changes\":[{\"Action\":\"EditData\",\"Entries\":{\"key\":\"" + new string('z', 3000) + "\"}}]}";
+        var minifiedModel = Newtonsoft.Json.JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(minified, settings)!;
+        string minifiedKey = ScoCompiledReplay.Key("minified", minified);
+        string templateDir = Path.Combine(directory, "sco-minified");
+        var minifiedReplay = new ScoCompiledReplay(templateDir);
+        minifiedReplay.Qualify(minifiedKey, minified, minifiedModel.GetType(), settings, minifiedModel);
+        minifiedReplay.Qualify(minifiedKey, minified, minifiedModel.GetType(), settings, minifiedModel);
+        Check(Directory.EnumerateFiles(templateDir, "*.cpt").Count() == 1, "minified parsed template actually persisted");
+        var restoredTemplate = new ScoCompiledReplay(templateDir);
+        Check(restoredTemplate.TryReplay(minifiedKey, minifiedModel.GetType(), settings, out var restored) &&
+            Newtonsoft.Json.Linq.JToken.DeepEquals(minifiedModel, (Newtonsoft.Json.Linq.JToken)restored!) &&
+            !ReferenceEquals(restored, minifiedModel), "persistent parsed template replay");
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }

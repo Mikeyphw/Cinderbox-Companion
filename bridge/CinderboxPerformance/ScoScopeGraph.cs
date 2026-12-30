@@ -6,10 +6,12 @@ namespace CinderboxPerformance;
 // definition candidates; never cache a token value or infer a CP condition result.
 internal static class ScoScopeGraph
 {
-    internal sealed record Use(string Name, string Target, string Kind, int[] Definitions, bool Opaque);
+    internal sealed record Use(string Name, string Target, string Kind, int[] Definitions, bool Opaque, string Field);
+    internal sealed record Alias(string Name, string Target, bool Opaque);
+    internal sealed record Symbols(string[] Config, string[] Dynamic, Alias[] Aliases);
     internal sealed record Scope(int Ordinal, string Kind, string Name, string[] Locals, Use[] Uses);
     internal sealed record Plan(Scope[] Scopes, string[] Unresolved, int References, int LocalBindings,
-        int AliasBindings, int AliasCycles, int DefinitionEdges, int LocalEdges, int LexicalHits, bool Truncated)
+        int AliasBindings, int AliasCycles, int DefinitionEdges, int LocalEdges, int LexicalHits, bool Truncated, Symbols PackSymbols)
     {
         // Graph reports need only unresolved names and aggregate counts, not the full per-field plan.
         internal Plan SummaryOnly() => this with { Scopes = [] };
@@ -46,7 +48,7 @@ internal static class ScoScopeGraph
                 if (name.Length == 0 || name.Length > 256) return;
                 found.Add(new(name, opaque));
             }
-            if (condition && !raw.Contains("{{", StringComparison.Ordinal))
+            if (condition && !raw.TrimStart().StartsWith("{{", StringComparison.Ordinal))
             {
                 int end = raw.IndexOfAny([':', '|', '{', '}']);
                 Add(0, end < 0 ? raw.Length : end, end >= 0);
@@ -69,32 +71,62 @@ internal static class ScoScopeGraph
             return result;
         }
 
-        Use Bind(Lex lex, HashSet<string> local)
+        // CP 2.9.1 ModTokenContext.ResolveAlias is a one-hop lookup.
+        // Chains and cycles are not evidence of transitive native resolution.
+        var aliasOpaque = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool OpaqueAlias(string name)
         {
-            string name = lex.Name, target = name;
-            if (local.Contains(target)) { localBindings++; return new(name, target, "local", [], lex.Opaque); }
-            // Alias direction is source-declared; ambiguous, malformed and cyclic
-            // chains remain opaque. No alias replacement is emitted into CP input.
+            if (aliasOpaque.TryGetValue(name, out bool cached)) return cached;
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string target = name;
             while (aliases.TryGetValue(target, out string? next))
             {
                 if (ambiguous.Contains(target) || !visited.Add(target) || visited.Count > 64 ||
-                    string.IsNullOrWhiteSpace(next) || next.IndexOfAny(['{', '}', ':', '|']) >= 0)
-                { aliasCycles++; return new(name, target, "opaque-alias", [], true); }
+                    string.IsNullOrWhiteSpace(next) || next.IndexOfAny(['{', '}', ':', '|']) >= 0) return aliasOpaque[name] = true;
                 target = next.Trim();
             }
-            if (visited.Count > 0) aliasBindings++;
-            if (local.Contains(target)) { localBindings++; return new(name, target, "local", [], lex.Opaque); }
+            return aliasOpaque[name] = visited.Count > 1;
+        }
+        Use Bind(Lex lex, HashSet<string> local, string field)
+        {
+            string name = lex.Name, target = name;
+            bool ownVisible = field is not ("Target" or "FromFile" or "LocalTokens");
+            // Native Patch.UpdateContext evaluates custom local definitions and
+            // FromFile/Target using inherited context, never their own locals.
+            if (ownVisible && local.Contains(target))
+            { localBindings++; return new(name, target, "local", [], lex.Opaque, field); }
+            if (ambiguous.Contains(target) || (aliases.ContainsKey(target) && OpaqueAlias(target)))
+            { aliasCycles++; return new(name, target, "opaque-alias", [], true, field); }
+            if (aliases.TryGetValue(target, out string? next))
+            {
+                target = next.Trim(); aliasBindings++;
+                // Alias lookup happens in ModTokenContext, after local lookup.
+                // Do not bind the resulting name back into patch-local context.
+            }
             if (definitions.TryGetValue(target, out var candidates))
             {
-                if (candidates.Count > 64) { truncated = true; return new(name, target, "opaque-dynamic", [], true); }
+                if (candidates.Count > 64) { truncated = true; return new(name, target, "opaque-dynamic", [], true, field); }
                 definitionEdges += candidates.Count;
-                return new(name, target, "ordered-dynamic", candidates.ToArray(), lex.Opaque);
+                return new(name, target, "ordered-dynamic", candidates.ToArray(), lex.Opaque, field);
             }
-            if (config.Contains(target)) return new(name, target, "config", [], lex.Opaque);
-            if (Builtins.Contains(target)) return new(name, target, "builtin", [], lex.Opaque);
-            if (!root && unresolved.Count < 512) unresolved.Add(target);
-            return new(name, target, target.Contains('/') ? "external" : "unresolved", [], true);
+            if (config.Contains(target)) return new(name, target, "config", [], lex.Opaque, field);
+            if (Builtins.Contains(target)) return new(name, target, "builtin", [], lex.Opaque, field);
+            if (field == "LocalTokens" && local.Contains(name)) localEdges++; // inherited candidate, not a sibling binding
+            if (!root)
+            {
+                if (unresolved.Count < 512) unresolved.Add(name);
+                else if (!unresolved.Contains(name)) truncated = true;
+            }
+            return new(name, target, target.Contains('/') ? "external" : "unresolved", [], true, field);
+        }
+        static string Field(JToken token, JObject owner)
+        {
+            string field = "";
+            for (JToken? cursor = token; cursor != null && !ReferenceEquals(cursor, owner); cursor = cursor.Parent)
+                if (cursor is JProperty p) field = p.Name;
+            return field.Equals("Target", StringComparison.OrdinalIgnoreCase) ? "Target" :
+                field.Equals("FromFile", StringComparison.OrdinalIgnoreCase) ? "FromFile" :
+                field.Equals("LocalTokens", StringComparison.OrdinalIgnoreCase) ? "LocalTokens" : field;
         }
         void Walk(JObject obj, int ordinal, string kind, string name)
         {
@@ -111,8 +143,7 @@ internal static class ScoScopeGraph
                 foreach (var lex in Scan(raw, condition))
                 {
                     if (++references > Limit) { truncated = true; break; }
-                    Use use = Bind(lex, local); uses.Add(use);
-                    if (use.Kind == "local" && token.Ancestors().OfType<JProperty>().Any(x => x.Name == "LocalTokens")) localEdges++;
+                    uses.Add(Bind(lex, local, Field(token, obj)));
                 }
                 if (truncated) break;
             }
@@ -134,7 +165,10 @@ internal static class ScoScopeGraph
             for (int i = 0; i < changes.Count && !truncated; i++)
                 if (changes[i] is JObject patch) Walk(patch, i, "patch", "");
         return new(scopes.ToArray(), unresolved.ToArray(), references, localBindings, aliasBindings, aliasCycles,
-            definitionEdges, localEdges, lexicalHits, truncated);
+            definitionEdges, localEdges, lexicalHits, truncated,
+            new(config.ToArray(), definitions.Keys.ToArray(),
+                aliases.Select(a => new Alias(a.Key, a.Value.Trim(), OpaqueAlias(a.Key)))
+                    .Concat(ambiguous.Where(a => !aliases.ContainsKey(a)).Select(a => new Alias(a, "", true))).ToArray()));
     }
     private static HashSet<string> Names(JToken? token) => new(
         (token as JObject)?.Properties().Select(p => p.Name) ?? [], StringComparer.OrdinalIgnoreCase);
