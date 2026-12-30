@@ -9,6 +9,8 @@ public sealed class ModEntry : Mod
     private AdapterStatus[] status = [];
     private bool ready;
     private CpRuntime? cp;
+    private ScoRuntime? sco;
+    private string scoReason = "disabled";
     private CpEvaluation? evaluation;
     private CpAssetRuntime? assetCache;
     private CpVisualRuntime? visual;
@@ -31,6 +33,17 @@ public sealed class ModEntry : Mod
     public override void Entry(IModHelper helper)
     {
         config = helper.ReadConfig<PerformanceConfig>();
+        // Install before CP first UpdateTicked, independently of version-pinned CP hooks.
+        sco = ScoRuntime.Install(helper, config.SmartContentOptimizer, config.SmartContentOptimizerReplay, out scoReason);
+        if (sco != null)
+        {
+            helper.Events.GameLoop.UpdateTicked += OnScoStartupTick;
+            helper.Events.GameLoop.SaveLoaded += (_, _) => sco?.Snapshot("save-loaded");
+            helper.Events.GameLoop.DayStarted += (_, _) => sco?.Snapshot("day-started");
+            helper.Events.GameLoop.ReturnedToTitle += (_, _) => sco?.Snapshot("returned-to-title");
+            helper.ConsoleCommands.Add("cb_sco_status", "Write a Smart Content Optimizer analysis report.",
+                (_, _) => sco?.Snapshot("manual"));
+        }
         if (config.QualificationEnabled)
         {
             try { qualification = new CpQualificationRuntime(helper, Monitor, config, QualificationAdapters); }
@@ -48,6 +61,14 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_profile", "Write CP09 detailed profile snapshot.", OnDetailedProfile);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
+    }
+
+    private int scoTicks;
+    private void OnScoStartupTick(object? sender, UpdateTickedEventArgs e)
+    {
+        if (++scoTicks < 2) return;
+        Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
+        sco?.Snapshot("post-initialization");
     }
 
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
@@ -81,7 +102,10 @@ public sealed class ModEntry : Mod
             // PureBinarySave may replay complete assets outside CP leaf methods; reserve
             // CP05 until its snapshot cache can be positively coordinated.
             bool finalAssetOverlap = hints.Contains("purebinarysave");
+            // Hand off the one serializer hook to CP if admitted; otherwise SCO owns it.
+            sco?.ReleaseStandaloneSource();
             cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, config.ContentPatcherAdaptiveReplay, out cpReason);
+            sco?.SetSourceAdapter(cp != null);
             evaluation = CpEvaluation.Install(Helper, Monitor, config.ContentPatcherExpressions, config.ContentPatcherPatchEvaluation, out evaluationReason);
             assetCache = CpAssetRuntime.Install(Helper, config.ContentPatcherAssetCache, finalAssetOverlap, out assetCacheReason);
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
@@ -91,6 +115,7 @@ public sealed class ModEntry : Mod
         catch (Exception ex)
         {
             cp?.Stop(); cp = null;
+            sco?.SetSourceAdapter(false);
             evaluation?.Stop(); evaluation = null;
             assetCache?.Stop(); assetCache = null;
             visual?.Stop(); visual = null;
@@ -107,6 +132,8 @@ public sealed class ModEntry : Mod
         }
         if (config.DetailedProfilingEnabled) qualification?.MarkChanged("CP09 instrumentation enabled; use separate CP07 baseline runs");
         qualification?.Launched();
+        sco?.Snapshot("game-launched");
+        if (sco != null) qualification?.MarkChanged("SCO analysis enabled; separate from existing CP07 benchmark");
         RegisterConfigMenu();
     }
 
@@ -126,10 +153,10 @@ public sealed class ModEntry : Mod
         var report = new
         {
             schema = 1,
-            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true && includes?.AnyActive != true ? "diagnostic" : "cp-supported",
-            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true ? 1 : 0,
+            mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true && includes?.AnyActive != true && sco?.IsActive != true ? "diagnostic" : "cp-supported",
+            activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true || sco?.IsActive == true ? 1 : 0,
             contentPatcher = cp?.Report(),
-            contentPatcherReason = cpReason,
+            contentPatcherReason = cpReason, scoReason, sco = sco?.Report(),
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
             optimizerHints, nativePerformance, detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
@@ -200,6 +227,7 @@ public sealed class ModEntry : Mod
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
             $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10–11: {includeReason}.\n" +
+            $"SCO: {scoReason}.\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
@@ -341,6 +369,8 @@ public sealed class ModEntry : Mod
         {
             try { configMenu?.Unregister(ModManifest); } catch { }
             configMenu = null;
+            Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
+            sco?.Stop(); sco = null;
             detailed?.Stop(); detailed = null;
             qualification?.Stop(); qualification = null;
             cp?.Stop(); evaluation?.Stop(); assetCache?.Stop(); visual?.Stop(); includes?.Stop();

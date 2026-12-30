@@ -29,9 +29,14 @@ class PerformanceFoundation(unittest.TestCase):
                          "PeacefulEnd.CustomCompanions", "ultrasmooth", "purebinarysave"):
             self.assertIn(expected, registry)
         for expected in ("GameLaunched += OnLaunched", "cb_perf_status",
-                         "activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true ? 1 : 0", "schema = 1", "CBPERF_STATUS"):
+                         "activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true || sco?.IsActive == true ? 1 : 0", "schema = 1", "CBPERF_STATUS"):
             self.assertIn(expected, source)
-        for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start(", "UpdateTicked +="):
+        # SCO's optional two-tick startup snapshot is self-unsubscribing;
+        # no perpetual frame hook is permitted.
+        self.assertEqual(source.count("UpdateTicked +="), 1)
+        self.assertIn("UpdateTicked -= OnScoStartupTick", source)
+        self.assertIn("if (++scoTicks < 2) return;", source)
+        for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start("):
             self.assertNotIn(prohibited, source + registry)
 
     def test_reference_extraction_and_desktop_smapi_exclusion(self):

@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/ScoCompiledReplay.cs" Link="ScoCompiledReplay.cs" />
+    <Compile Include="../CinderboxPerformance/ScoCompiler.cs" Link="ScoCompiler.cs" />
     <Compile Include="../CinderboxPerformance/CpTokenCache.cs" Link="CpTokenCache.cs" />
     <Compile Include="../CinderboxPerformance/CpReplayTape.cs" Link="CpReplayTape.cs" />
     <Compile Include="../CinderboxPerformance/CpAdaptiveReplayCache.cs" Link="CpAdaptiveReplayCache.cs" />

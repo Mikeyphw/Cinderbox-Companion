@@ -4,6 +4,12 @@ using Newtonsoft.Json.Linq;
 using System.Text;
 using System.Security.Cryptography;
 
+if (args.Length == 2 && args[0] == "--sco-corpus")
+{
+    Environment.ExitCode = ScoCorpusQualification.Run(args[1]);
+    return;
+}
+
 static void Check(bool ok, string reason) { if (!ok) throw new Exception(reason); }
 string dir = Path.Combine(Path.GetTempPath(), "cb-cp-test-" + Guid.NewGuid().ToString("N"));
 try
@@ -98,6 +104,7 @@ try
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();
+    ScoTests.Run(dir);
     Cp08Cp09Tests.Run();
     Cp10Tests.Run();
     Cp10HotfixTests.Run(dir);

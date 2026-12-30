@@ -82,6 +82,14 @@ internal static class PerformanceMenu
             "Requires CP10 recursive includes. Reconstruct fresh lexer nodes from bounded session-only plans; restart required.",
             c => c.ContentPatcherIncludeStructure, (c, v) => c.ContentPatcherIncludeStructure = v);
 
+        Section("SCO smart content analysis (restart required)");
+        Toggle(nameof(PerformanceConfig.SmartContentOptimizer), "Analyze active Content Patcher packs",
+            "Collect bounded source analysis and candidate metrics through virtual content packs. No semantic transforms are applied yet.",
+            c => c.SmartContentOptimizer, (c, v) => c.SmartContentOptimizer = v);
+        Toggle(nameof(PerformanceConfig.SmartContentOptimizerReplay), "Qualified compiled JSON replay",
+            "Requires SCO and a qualified native serializer (CP JSON mode Off or Profile). Replays compact input only after exact native model parity. CP JSON Replay takes precedence.",
+            c => c.SmartContentOptimizerReplay, (c, v) => c.SmartContentOptimizerReplay = v);
+
         Section("CP09 detailed profiling (restart required)");
         Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",
             "Measure supported CP patch phases and registered save/day handlers. Reports are written after day start or on return to title.",

@@ -33,6 +33,14 @@ internal sealed class CpTokenCache(string directory, long diskBudget = CpTokenCa
         index.Clear(); lru.Clear(); used = 0;
         foreach (var f in files) Track(f.Name, f.Length);
         scans++; indexed = true;
+        // Enforce capacity on reopen as well as publication (e.g. budget changed).
+        while ((used > diskBudget || index.Count > entryBudget) && lru.First is { } victim)
+        {
+            try { File.Delete(Path.Combine(directory, victim.Value)); }
+            catch (IOException) { break; }
+            catch (UnauthorizedAccessException) { break; }
+            Forget(victim.Value); evictions++;
+        }
     }
 
     private void Forget(string name)

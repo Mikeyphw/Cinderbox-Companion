@@ -31,7 +31,7 @@ internal sealed class CpRuntime
 
     // SCore.RunInteractively appends these five stateless converters to the shared
     // Toolkit JsonHelper before constructing content packs. Match exact types/order.
-    private static JsonSerializerSettings? CreateCoreSettings()
+    internal static JsonSerializerSettings? CreateCoreSettings()
     {
         try
         {
@@ -192,16 +192,41 @@ internal sealed class CpRuntime
         internal readonly long Start = Stopwatch.GetTimestamp();
         internal string? Key;
         internal string? Profile;
+        internal string? ScoKey;
         internal bool Replayed;
     }
 
     private static bool JsonPrefix(string value, Type type, JsonSerializerSettings? settings, ref object? __result, out ParseFrame? __state)
     {
         __state = null;
+        ScoRuntime.ObserveJson(value, type);
         var runtime = active;
-        if (runtime == null || scope == 0 || type != runtime.model || runtime.mode == CpMode.Off) return true;
+        if (runtime == null || type != runtime.model || (scope == 0 && !ScoRuntime.CanReplay(type, value))) return true;
         __state = new ParseFrame(runtime, scope == 2);
-        if (runtime.mode != CpMode.Replay) return true;
+        if (runtime.mode != CpMode.Replay)
+        {
+            // SCO compaction is mutually exclusive with CP01/02/12 replay.
+            // A matching native serializer and scoped pack read are mandatory.
+            try
+            {
+                if (ScoRuntime.CanReplay(type, value) && !runtime.methods.Any(HasForeignOwner) &&
+                    runtime.SettingsMatch(settings, out string scoProfile) == null)
+                {
+                    string scoIdentity = runtime.identity + "|" + scoProfile + "|" + CultureInfo.CurrentCulture.Name +
+                        "|" + CultureInfo.CurrentUICulture.Name + "|" + TimeZoneInfo.Local.Id;
+                    __state.ScoKey = ScoCompiledReplay.Key(scoIdentity, value);
+                    __state.Profile = scoProfile;
+                    if (ScoRuntime.TryReplay(__state.ScoKey, type, settings!, out var compiled))
+                    {
+                        __result = compiled;
+                        __state.Replayed = true;
+                        return false;
+                    }
+                }
+            }
+            catch { __state.ScoKey = null; }
+            return true;
+        }
         try
         {
             if (runtime.methods.Any(HasForeignOwner))
@@ -320,6 +345,16 @@ internal sealed class CpRuntime
         {
             Interlocked.Increment(ref runtime.includeParseCalls);
             Interlocked.Add(ref runtime.includeParseTicks, elapsed);
+        }
+        if (__state.ScoKey != null && !__state.Replayed && __result != null && settings != null)
+        {
+            try
+            {
+                if (runtime.mode != CpMode.Replay && runtime.SettingsMatch(settings, out string scoProfile) == null &&
+                    scoProfile == __state.Profile && !runtime.methods.Any(HasForeignOwner))
+                    ScoRuntime.Qualify(__state.ScoKey, value, type, settings, __result);
+            }
+            catch { /* authoritative native result preserved */ }
         }
         if (runtime.mode != CpMode.Replay || __state.Replayed || __state.Key == null || __result == null || settings == null) return;
         long now = Stopwatch.GetTimestamp();
