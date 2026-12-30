@@ -21,15 +21,24 @@ require(MOD+'ModDownloadPreferences.kt', [
     'getBoolean(APPROVAL, false)', 'putBoolean(APPROVAL, enabled)', 'commit()'])
 service=require(MOD+'ModDownloadService.kt', [
     'ModDownloadPreferences.requiresApproval(this)',
-    'fileManager.previewFromZip(tmp)',
-    'fileManager.installFromZip(tmp, preview.approvalKey)',
+    'fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId, authorizedScope,',
+    'fileManager.requireDirectMutationAllowed()', 'RequestedArchiveOutcome.Deferred',
     'ModReviewQueue(filesDir).enqueue(',
     'downloaded && !retainedForReview', 'postResultNotification(',
     'cinderbox_open_downloads', 'cinderbox_download_job_id',
     'resultIdFor(jobId)', 'val safeFailure = when (phase)',
     'if (received > MAX_ARCHIVE_BYTES)',
     'queue.addLast(next)', 'queue.removeFirst()'])
-assert service.index('fileManager.previewFromZip(tmp)') < service.index('fileManager.installFromZip(tmp, preview.approvalKey)')
+manager = text(MOD+'ModFileManager.kt').split('internal fun installRequestedArchive(', 1)[1].split('private fun extractZip(', 1)[0]
+ordered = ['prepareArchivePlan(zipFile, temporary, mode, "", emptyMap())',
+           'AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,',
+           'updates.verify(plan.inventory, source, modId, fileId, preview)',
+           'check(workspaceDeploymentScope() == expectedScope)', 'beforeCommit()',
+           'commitArchivePlan(plan, stopped = false)']
+positions = [manager.index(token) for token in ordered]
+assert positions == sorted(positions), 'CBNX02_ARCHIVE_CHECK_ORDER'
+assert 'dependencies.withExactBinding(source, modId, fileId)' in manager
+assert 'check(expectedDigest == null || preview.sha256 == expectedDigest)' in manager
 assert 'putExtra(EXTRA_URL, url)' in service and 'journal.update(item.id' in service
 review=require(MOD+'ModSafety.kt', [
     'mod-review-pending.zip', 'mod-review-pending.properties',

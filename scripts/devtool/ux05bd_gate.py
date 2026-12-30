@@ -48,8 +48,13 @@ def check():
     service=read('app/src/main/java/com/sdvsync/mods/ModDownloadService.kt')
     assert 'ModReviewQueue(filesDir).enqueue(' in service, 'UX05BD_REVIEW_QUEUE_BYPASSED'
     assert 'state = ModDownloadState.REVIEW_REQUIRED' in service, 'UX05BD_REVIEW_STATE_BYPASSED'
-    assert 'fileManager.previewFromZip(tmp)' in service, 'UX05BD_ARCHIVE_VALIDATION_BYPASSED'
-    assert 'fileManager.installFromZip(tmp, preview.approvalKey)' in service, 'UX05BD_SAFE_INSTALL_BYPASSED'
+    assert 'fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId, authorizedScope,' in service, 'UX05BD_SAFE_INSTALL_BYPASSED'
+    manager=read('app/src/main/java/com/sdvsync/mods/ModFileManager.kt')
+    direct=manager.split('internal fun installRequestedArchive(',1)[1].split('private fun extractZip(',1)[0]
+    for token in ('prepareArchivePlan(zipFile, temporary, mode, "", emptyMap())',
+                  'AutomaticArchivePolicy.check(', 'updates.verify(', 'beforeCommit()'):
+        assert direct.index(token) < direct.index('commitArchivePlan(plan, stopped = false)'), 'UX05BD_ARCHIVE_VALIDATION_BYPASSED:'+token
+    assert 'RequestedArchiveOutcome.Deferred' in service and 'ModDownloadPreferences.requiresApproval(this)' in service
     assert 'ux05bd-detail-fixture.png' in instrument
     assert "ImageChops.difference" in visual
     assert "reference.size==(args.expected_width,args.expected_height)" in visual

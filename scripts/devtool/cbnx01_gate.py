@@ -28,9 +28,15 @@ required_tokens('app/src/main/java/com/sdvsync/ui/viewmodels/ModDetailViewModel.
 required_tokens('app/src/main/java/com/sdvsync/mods/ModDownloadManager.kt',
                 ['@Synchronized', 'ModDownloadService.start(', 'fileId: String = ""'])
 required_tokens('app/src/main/java/com/sdvsync/mods/ModDownloadService.kt',
-                ['ModReviewQueue(filesDir).enqueue(', 'fileManager.previewFromZip(tmp)',
-                 'fileManager.installFromZip(tmp, preview.approvalKey)',
+                ['ModReviewQueue(filesDir).enqueue(', 'fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId, authorizedScope,',
+                 'fileManager.requireDirectMutationAllowed()', 'RequestedArchiveOutcome.Deferred',
                  'ModDownloadPreferences.requiresApproval(this)'])
+required_tokens('app/src/main/java/com/sdvsync/mods/ModFileManager.kt',
+                ['val plan = prepareArchivePlan(zipFile, temporary, mode, "", emptyMap())',
+                 'AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,',
+                 'updates.verify(plan.inventory, source, modId, fileId, preview)',
+                 'check(workspaceDeploymentScope() == expectedScope)',
+                 'RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))'])
 required_tokens('app/src/test/java/com/sdvsync/mods/api/CbNx01HandoffTest.kt',
                 ['selectedModAndFileRemainInBrowserHandoff', 'onlyValidNxmMayStartDownload'])
 # Q01 HF02 ID navigation: source-only contract; Kotlin JVM tests verify parsing.
