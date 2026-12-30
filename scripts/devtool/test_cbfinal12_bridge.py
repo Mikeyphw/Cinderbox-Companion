@@ -21,10 +21,13 @@ class BridgeContract(unittest.TestCase):
 
     def test_native_raw_queue_not_callback_or_shell(self):
         source = (BRIDGE / 'ModEntry.cs').read_text()
-        for term in ('RawCommandQueue', 'CreateDelegate', 'UpdateTicked += OnTick', 'enqueue(request.Command)', 'ack = "queued"', 'protected override void Dispose'):
+        for term in ('RuntimeCompatibility.Probe', 'UpdateTicked += OnTick', 'enqueue(request.Command)', 'ack = "queued"', 'protected override void Dispose'):
             self.assertIn(term, source)
-        self.assertNotIn('Callback.Invoke', source)
-        self.assertNotIn('Process.Start', source)
+        runtime = (BRIDGE / 'RuntimeCompatibility.cs').read_text()
+        for term in ('RawCommandQueue', 'CreateDelegate', 'StardewModdingAPI.Framework.CommandQueue'):
+            self.assertIn(term, runtime)
+        self.assertNotIn('Callback.Invoke', source + runtime)
+        self.assertNotIn('Process.Start', source + runtime)
         self.assertIn('poll_v1', (BRIDGE / 'AndroidBinder.cs').read_text())
         manifest = json.loads((BRIDGE / 'manifest.json').read_text())
         self.assertEqual(manifest['EntryDll'], 'CinderboxConsoleBridge.dll')

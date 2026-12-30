@@ -25,15 +25,35 @@ class ConsoleCommandProvider : ContentProvider() {
         require(request.getInt("version") == 1)
         val session = request.getString("session")
         require(session.matches(Regex("[0-9a-f]{32}")))
-        val catalog = request.optJSONArray("catalog")?.let { a ->
-            require(a.length() <= 512)
-            (0 until a.length()).map { index ->
-                val o = a.getJSONObject(index)
-                CommandSuggestion(o.getString("name").take(128), o.optString("description").take(300))
+        // Missing diagnostic extension is a legacy v1 peer. An invalid extension is
+        // not allowed to claim readiness, even if the wire ready flag is true.
+        var diagnostics = if (request.has("bridge")) {
+            val bridge = request.optJSONObject("bridge")
+            BridgeDiagnostics.fromWire(bridge?.optString("version"), bridge?.optString("smapiAssembly"),
+                bridge?.optString("queue"), bridge?.optString("catalog"))
+        } else null
+        // Catalog is optional metadata, never an authority for command delivery.
+        // A bad catalog clears suggestions rather than rejecting the authenticated poll.
+        var catalog: List<CommandSuggestion>? = null
+        if (!request.isNull("catalog")) {
+            catalog = runCatching {
+                val a = request.getJSONArray("catalog")
+                require(a.length() <= 512)
+                (0 until a.length()).map { index ->
+                    val o = a.getJSONObject(index)
+                    val name = o.getString("name")
+                    val description = o.optString("description")
+                    require(name.length in 1..128 && name.none { it.isISOControl() })
+                    CommandSuggestion(name, description.take(300).filterNot { it.isISOControl() })
+                }
+            }.getOrElse {
+                diagnostics = diagnostics?.copy(catalog = BridgeCatalogStatus.UNAVAILABLE)
+                emptyList()
             }
         }
         val next = consoleCommands.poll(session, request.getBoolean("ready"), catalog,
-            request.optString("ackId").takeIf { it.isNotEmpty() }, request.optString("ack").takeIf { it.isNotEmpty() })
+            request.optString("ackId").takeIf { it.isNotEmpty() }, request.optString("ack").takeIf { it.isNotEmpty() },
+            diagnostics)
         val result = JSONObject().put("version", 1).put("enabled", consoleCommands.state.value.enabled)
         if (next != null) result.put("id", next.id).put("command", next.command)
         return Bundle().apply { putString("response", result.toString()) }

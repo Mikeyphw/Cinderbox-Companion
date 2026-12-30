@@ -309,13 +309,33 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             }) { Text("Review performance mod installation") }
             performanceInstallMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (commandState.ready) "Command bridge ready" else if (commandState.connected) "Game not ready" else "Command bridge", modifier = Modifier.weight(1f))
+                Text(when {
+                    commandState.ready -> "Command bridge ready"
+                    commandState.diagnostics?.allowsCommands == false -> "Bridge incompatible"
+                    commandState.connected -> "Game not ready"
+                    else -> "Command bridge"
+                }, modifier = Modifier.weight(1f))
                 Switch(checked = commandState.enabled, onCheckedChange = { consoleCommands.enable(it) })
             }
             if (commandState.enabled) {
                 Text(commandState.feedback, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                if (!commandState.connected) {
-                    Text("Install Cinderbox Console Bridge in Mods and restart Cinderbox.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                val diagnostic = commandState.diagnostics
+                if (commandState.connected) {
+                    if (diagnostic != null) {
+                        Text(diagnostic.label, style = MaterialTheme.typography.bodySmall)
+                        Text(diagnostic.queueMessage,
+                            color = if (diagnostic.allowsCommands) Dark.Muted else Dark.Warn,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbsc01.bridge.compatibility"))
+                        if (diagnostic.catalog == BridgeCatalogStatus.UNAVAILABLE || diagnostic.catalog == BridgeCatalogStatus.UNKNOWN)
+                            Text("Command suggestions unavailable; commands can still be entered manually when ready.",
+                                color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                    } else Text("Legacy bridge · no runtime diagnostics", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                val upgradeLegacy = commandState.connected && diagnostic == null
+                if (!commandState.connected || upgradeLegacy) {
+                    Text(if (upgradeLegacy) "Update to bundled bridge ${BridgeDiagnostics.BUNDLED_VERSION} for compatibility diagnostics, then restart Cinderbox."
+                        else "Install and enable the bridge mod, then restart Cinderbox. If installed, check SMAPI logs for CB_CONSOLE_BRIDGE diagnostic codes.",
+                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (hasBridgeAsset) TextButton(enabled = !stagingBridge, onClick = {
                         stagingBridge = true
                         uploadScope.launch {

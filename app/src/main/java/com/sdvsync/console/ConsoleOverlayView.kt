@@ -102,7 +102,12 @@ internal class ConsoleOverlayView(
     fun renderCommands(state: CommandBridgeState) {
         commandRow.visibility = if (state.enabled) VISIBLE else GONE
         commandFeedback.visibility = if (state.enabled) VISIBLE else GONE
-        commandFeedback.text = if (!state.connected) "Waiting for bridge · enable in Companion" else state.feedback
+        val diagnostic = state.diagnostics
+        commandFeedback.text = when {
+            !state.connected -> "Waiting for bridge · see Companion diagnostics"
+            diagnostic != null && !diagnostic.allowsCommands -> diagnostic.queueMessage
+            else -> state.feedback
+        }
         val ready = state.enabled && state.connected && state.ready && !state.busy
         if (!ready) finishCommandInput()
         commandInput.isEnabled = ready; sendCommand.isEnabled = ready

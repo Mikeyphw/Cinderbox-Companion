@@ -28,4 +28,57 @@ class CommandBrokerTest {
         assertFalse(broker.submit("hello\nworld")); assertFalse(broker.submit("a".repeat(1025))); assertFalse(broker.submit(" "))
         assertTrue(broker.submit("help")); broker.enable(false); assertNull(poll()); assertFalse(broker.state.value.busy)
     }
+    @Test fun incompatibleQueueCannotClaimReadinessButIsConnected() {
+        broker.enable(true)
+        val incompatible = BridgeDiagnostics.fromWire("1.1.0", "4.5.2.0", "queue_signature_mismatch", "ready")
+        assertNull(broker.poll("first", true, listOf(CommandSuggestion("help", "")), null, null, incompatible))
+        assertTrue(broker.state.value.connected)
+        assertFalse(broker.state.value.ready)
+        assertFalse(broker.submit("help"))
+        assertEquals(BridgeQueueStatus.QUEUE_SIGNATURE_MISMATCH, broker.state.value.diagnostics?.queue)
+    }
+
+    @Test fun catalogFailureClearsSuggestionsButDoesNotBlockCommandDelivery() {
+        broker.enable(true)
+        val supported = BridgeDiagnostics.fromWire("1.1.0", "4.5.2.0", "ready", "ready")
+        broker.poll("first", true, listOf(CommandSuggestion("help", "")), null, null, supported)
+        assertEquals(1, broker.state.value.suggestions.size)
+        val unavailable = supported.copy(catalog = BridgeCatalogStatus.UNAVAILABLE)
+        broker.poll("first", true, null, null, null, unavailable)
+        assertTrue(broker.state.value.ready)
+        assertTrue(broker.state.value.suggestions.isEmpty())
+        assertTrue(broker.submit("help"))
+        val request = requireNotNull(broker.poll("first", true, null, null, null, unavailable))
+        assertEquals("help", request.command)
+        assertNull(broker.poll("first", true, null, null, null, unavailable))
+    }
+
+    @Test fun invalidDiagnosticFieldsAreNotDisplayedAndFailClosed() {
+        broker.enable(true)
+        val bad = BridgeDiagnostics.fromWire("token-123", "/private/path", "ready", "ready")
+        assertNull(bad.version)
+        assertNull(bad.smapiAssembly)
+        broker.poll("first", true, null, null, null, bad)
+        assertFalse(broker.state.value.ready)
+        assertFalse(bad.label.contains("token"))
+        val future = BridgeDiagnostics.fromWire("2.0.0", "4.5.2.0", "arbitrary", "newstatus")
+        broker.poll("first", true, null, null, null, future)
+        assertFalse(broker.state.value.ready)
+        assertEquals(BridgeQueueStatus.UNKNOWN, future.queue)
+    }
+
+    @Test fun diagnosticStateDoesNotLeakAcrossDisconnectOrRevocation() {
+        broker.enable(true)
+        val ready = BridgeDiagnostics.fromWire("1.1.0", "4.5.2.0", "ready", "pending")
+        broker.poll("first", true, null, null, null, ready)
+        assertNotNull(broker.state.value.diagnostics)
+        time += 6000
+        broker.expire()
+        assertNull(broker.state.value.diagnostics)
+        assertFalse(broker.state.value.connected)
+        broker.poll("second", true, null, null, null, ready)
+        broker.enable(false)
+        assertNull(broker.state.value.diagnostics)
+        assertFalse(broker.state.value.ready)
+    }
 }

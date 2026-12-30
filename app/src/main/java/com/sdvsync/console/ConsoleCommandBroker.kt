@@ -9,7 +9,8 @@ internal data class CommandSuggestion(val name: String, val description: String)
 internal data class CommandBridgeState(
     val enabled: Boolean = false, val connected: Boolean = false, val ready: Boolean = false,
     val suggestions: List<CommandSuggestion> = emptyList(), val history: List<String> = emptyList(),
-    val feedback: String = "Enable commands to connect the bridge", val busy: Boolean = false
+    val feedback: String = "Enable commands to connect the bridge", val busy: Boolean = false,
+    val diagnostics: BridgeDiagnostics? = null
 )
 internal data class CommandRequest(val id: String, val command: String)
 
@@ -35,7 +36,7 @@ internal class CommandBroker(private val now: () -> Long) {
         if (session != null && now() - lastSeen > 5_000) {
             val uncertain = pending != null && delivered
             pending = null; delivered = false; session = null
-            mutable.value = mutable.value.copy(connected = false, ready = false, busy = false, suggestions = emptyList(),
+            mutable.value = mutable.value.copy(connected = false, ready = false, busy = false, suggestions = emptyList(), diagnostics = null,
                 feedback = if (uncertain) "Command outcome unknown; not retried" else "Bridge disconnected")
         } else if (pending != null && now() - requestedAt > 8_000) {
             pending = null
@@ -55,7 +56,8 @@ internal class CommandBroker(private val now: () -> Long) {
         return true
     }
 
-    @Synchronized fun poll(newSession: String, ready: Boolean, catalog: List<CommandSuggestion>?, ackId: String?, ack: String?): CommandRequest? {
+    @Synchronized fun poll(newSession: String, ready: Boolean, catalog: List<CommandSuggestion>?, ackId: String?, ack: String?,
+        diagnostics: BridgeDiagnostics? = null): CommandRequest? {
         expire()
         if (!mutable.value.enabled) return null
         if (session != newSession) {
@@ -68,8 +70,12 @@ internal class CommandBroker(private val now: () -> Long) {
             pending = null; delivered = false
             mutable.value = mutable.value.copy(busy = false, feedback = if (ack == "queued") "Accepted by SMAPI queue; see live log for output" else "Game rejected command")
         }
-        mutable.value = mutable.value.copy(connected = true, ready = ready, suggestions = catalog ?: mutable.value.suggestions)
-        if (!ready || delivered) return null
+        val canDeliver = ready && diagnostics?.allowsCommands != false
+        val suggestions = if (diagnostics != null && diagnostics.catalog != BridgeCatalogStatus.READY)
+            emptyList() else catalog ?: mutable.value.suggestions
+        mutable.value = mutable.value.copy(connected = true, ready = canDeliver, suggestions = suggestions,
+            diagnostics = diagnostics)
+        if (!canDeliver || delivered) return null
         return pending?.also { delivered = true }
     }
 }
