@@ -32,9 +32,10 @@ not a controlled comparison across mod/configuration changes.
   This may trade first menu opening or route-cache misses for shorter load.
   Disable SaveOptimizerInterop to restore native warmup behavior.
 - SVO06-HF01: track invalidation epochs alongside PBS snapshot settings
-  and actual Harmony ownership, plus native final/map restoration flags. PBS remains authoritative for its final
-  asset and map snapshots; no foreign payload sharing or invalidation
-  mutation yet.
+  and actual Harmony ownership, plus native final/map restoration flags. PBS remains authoritative for its final asset and map snapshots. Fence stale speculative in-memory
+  dictionaries using the exact PBS Clear helpers only after an observed
+  invalidation; native restore and disk snapshots stay intact. No foreign
+  payload sharing.
 
 No cache schemas, source data, installed mods or external configs changed.
 There is no approved device performance claim from these source changes.

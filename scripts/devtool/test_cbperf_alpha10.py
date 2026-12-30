@@ -46,5 +46,11 @@ class Alpha10Contracts(unittest.TestCase):
                          "PreloadedCount", "AssetsInvalidated += r.OnInvalidated",
                          "AssetsInvalidated -= OnInvalidated", "loadInvalidationStart"):
             self.assertIn(required, source)
-        self.assertNotIn("ClearPrewarmed", source)
+        fence = (MOD / "SvoSnapshotFence.cs").read_text()
+        self.assertIn("ConcurrentDictionary<,>", fence)
+        self.assertIn("lane.Reset()", fence)
+        self.assertIn("published != Interlocked.Read(ref r.generation)", fence)
+        self.assertIn("snapshotFence?.Invalidate()", source)
+        self.assertNotIn("File.Delete", fence)
+        self.assertNotIn("ref bool __result", fence)
         self.assertNotIn("File.Delete", source)

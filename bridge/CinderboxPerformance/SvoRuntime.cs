@@ -33,6 +33,7 @@ internal sealed class SvoRuntime
     private long loadInvalidationStart;
     private readonly SvoInteropRuntime? interop;
     private SvoSerializerWarmup? serializerWarmup;
+    private SvoSnapshotFence? snapshotFence;
     private Func<bool>? finalSnapshotRestored, mapSnapshotRestored;
     private double priorTotal;
     private static readonly string[] ReadMetrics =
@@ -141,7 +142,10 @@ internal sealed class SvoRuntime
                 : "unqualified PBS build; ownership inventory only";
             var r = new SvoRuntime(helper, pbs, reason, interop);
             if (optimize && pbs?.ManifestModule.ModuleVersionId == PbsMvid)
+            {
                 r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop);
+                r.snapshotFence = SvoSnapshotFence.Install(pbs);
+            }
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
             helper.Events.Content.AssetsInvalidated += r.OnInvalidated;
             helper.Events.GameLoop.OneSecondUpdateTicked += r.OnSecond;
@@ -242,6 +246,7 @@ internal sealed class SvoRuntime
         Interlocked.Increment(ref invalidationEvents);
         Interlocked.Add(ref invalidatedAssets, e.Names.Count);
         Interlocked.Increment(ref invalidationGeneration);
+        if (e.Names.Count > 0) snapshotFence?.Invalidate();
     }
     private void OnTitle(object? sender, ReturnedToTitleEventArgs e) { loading = false; }
 
@@ -257,13 +262,14 @@ internal sealed class SvoRuntime
     }
 
     internal object Report() => new { reason, mvid = pbs?.ManifestModule.ModuleVersionId.ToString(),
-        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), snapshot = SnapshotStatus(), snapshotInvalidation = new {
+        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), snapshot = SnapshotStatus(), snapshotFence = snapshotFence?.Report(), snapshotInvalidation = new {
             generation = Interlocked.Read(ref invalidationGeneration), events = Interlocked.Read(ref invalidationEvents),
             assets = Interlocked.Read(ref invalidatedAssets) }, assetCachePolicy = "PBS reserved for whole session", delegateCount = metrics.Count,
         refusals, failures, loads = loads.ToArray() };
     internal void Stop()
     {
         serializerWarmup?.Stop();
+        snapshotFence?.Stop();
         helper.Events.Specialized.LoadStageChanged -= OnStage;
         helper.Events.Content.AssetsInvalidated -= OnInvalidated;
         helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond;
