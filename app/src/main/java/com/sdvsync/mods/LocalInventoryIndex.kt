@@ -25,7 +25,8 @@ internal data class InventoryEvidence(val manifestKey: String, val manifestTime:
     val reusable: Boolean get() = manifestKey.isNotBlank() && directoryKey.isNotBlank()
 }
 internal data class InventoryRecord(val mod: InstalledMod, val evidence: InventoryEvidence? = null)
-internal data class InventoryImage(val binding: InventoryBinding, val records: List<InventoryRecord>, val generation: Long = 0) {
+internal data class InventoryImage(val binding: InventoryBinding, val records: List<InventoryRecord>, val generation: Long = 0,
+    val categories: Set<String> = InventoryIndexPolicy.parentCategories(records.map { it.mod.folderName })) {
     val mods get() = records.map { it.mod }
 }
 
@@ -33,7 +34,8 @@ internal data class InventoryImage(val binding: InventoryBinding, val records: L
  * A duplicate UniqueID alone never proves that two physical instances are the same. */
 internal object InventoryIndexPolicy {
     fun reconcile(previous: InventoryImage?, binding: InventoryBinding, observed: List<InventoryRecord>,
-                  renames: Map<String, String> = emptyMap()): InventoryImage {
+                  renames: Map<String, String> = emptyMap(),
+                  categories: Set<String>? = null): InventoryImage {
         val old = previous?.takeIf { it.binding == binding }?.records.orEmpty()
         val byPath = old.associateBy { it.mod.folderName }
         val byDirectory = old.filter { !it.evidence?.directoryKey.isNullOrBlank() }
@@ -64,9 +66,52 @@ internal object InventoryIndexPolicy {
             check(used.add(instance))
             record.copy(mod = mod.copy(localInstanceId = instance))
         }
+        val paths = result.map { it.mod.folderName }.toSet()
+        val normalizedCategories = validCategories((categories ?: previous?.takeIf { it.binding == binding }?.categories.orEmpty()) +
+            parentCategories(paths), paths)
         return InventoryImage(binding, result.sortedWith(compareBy<InventoryRecord> {
             it.mod.manifest.name.lowercase(Locale.ROOT)
-        }.thenBy { it.mod.folderName }), previous?.takeIf { it.binding == binding }?.generation ?: 0)
+        }.thenBy { it.mod.folderName }), previous?.takeIf { it.binding == binding }?.generation ?: 0, normalizedCategories)
+    }
+
+    fun parentCategories(paths: Collection<String>): Set<String> = buildSet {
+        paths.forEach { path ->
+            var parent = path.substringBeforeLast('/', "")
+            while (parent.isNotEmpty()) {
+                if (!add(parent)) break
+                parent = parent.substringBeforeLast('/', "")
+            }
+        }
+    }
+
+    /** A category can never be a manifest boundary or below one. */
+    fun validCategories(categories: Set<String>, mods: Set<String>): Set<String> {
+        require(categories.size <= 250000)
+        val leaves = mods.map { it.lowercase(Locale.ROOT) }.toHashSet()
+        return categories.filterTo(linkedSetOf()) { path ->
+            if (!ModTreePaths.valid(path)) false else {
+                var ancestor = path.lowercase(Locale.ROOT)
+                var clear = true
+                while (ancestor.isNotEmpty() && clear) {
+                    clear = ancestor !in leaves
+                    ancestor = ancestor.substringBeforeLast('/', "")
+                }
+                clear
+            }
+        }
+    }
+
+    /** Exact organization receipts remap category paths (including empty descendants)
+     * without rescanning the tree or guessing from enabled names. */
+    fun categoryPostimage(categories: Set<String>, moves: List<ProfileFolderMove>): Set<String> {
+        val updated = linkedSetOf<String>()
+        for (path in categories) {
+            val move = moves.firstOrNull { it.from.isNotEmpty() && (path == it.from || path.startsWith("${it.from}/")) }
+            if (move == null) updated += path
+            else if (move.to.isNotEmpty()) updated += move.to + path.removePrefix(move.from)
+        }
+        moves.filter { it.from.isEmpty() && it.to.isNotEmpty() }.forEach { updated += it.to }
+        return updated
     }
 
     /** External observation adjusts only changed, uniquely identified installed rows.
@@ -95,7 +140,7 @@ internal object InventoryIndexPolicy {
  * deliberately not owned by this database. Reconciliation commits only changed rows
  * and their edge records atomically; the latest complete scope is published last. */
 internal class LocalInventoryIndex(context: Context, name: String = "local-inventory-v1.db") :
-    SQLiteOpenHelper(context, java.io.File(context.noBackupFilesDir, name).absolutePath, null, 1) {
+    SQLiteOpenHelper(context, java.io.File(context.noBackupFilesDir, name).absolutePath, null, 2) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE scopes(scope TEXT PRIMARY KEY, touched INTEGER NOT NULL, manifest_bytes INTEGER NOT NULL, generation INTEGER NOT NULL)")
@@ -113,13 +158,15 @@ internal class LocalInventoryIndex(context: Context, name: String = "local-inven
             prerequisite TEXT NOT NULL, minimum TEXT, required INTEGER NOT NULL,
             PRIMARY KEY(scope,path,ordinal), FOREIGN KEY(scope,path) REFERENCES mods(scope,path) ON DELETE CASCADE)""")
         db.execSQL("CREATE INDEX edges_reverse ON edges(scope,prerequisite,required)")
+        createCategories(db)
+    }
+    private fun createCategories(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE categories(scope TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(scope,path), FOREIGN KEY(scope) REFERENCES scopes(scope) ON DELETE CASCADE)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Cache schema migrations may rebuild, but must never touch profiles/other DBs.
-        db.execSQL("DROP TABLE IF EXISTS edges")
-        db.execSQL("DROP TABLE IF EXISTS mods")
-        db.execSQL("DROP TABLE IF EXISTS scopes")
-        onCreate(db)
+        // Additive migration retains stable mod instance IDs and scope generations.
+        if (oldVersion == 1 && newVersion == 2) createCategories(db)
+        else error("Unknown inventory index upgrade")
     }
 
     @Synchronized fun read(binding: InventoryBinding, parser: ModManifestParser): InventoryImage? {
@@ -153,11 +200,21 @@ internal class LocalInventoryIndex(context: Context, name: String = "local-inven
             }
         }
         require(ModTreePaths.disjoint(records.map { it.mod.folderName }))
+        val categories = linkedSetOf<String>()
+        db.rawQuery("SELECT path FROM categories WHERE scope=?", arrayOf(binding.key)).use { cursor ->
+            while (cursor.moveToNext()) {
+                require(categories.size < 250000)
+                categories += cursor.getString(0).also { require(ModTreePaths.valid(it)) }
+            }
+        }
+        // v1 images have no category rows until the next metadata observation.
+        val visibleCategories = InventoryIndexPolicy.validCategories(categories +
+            InventoryIndexPolicy.parentCategories(records.map { it.mod.folderName }), records.map { it.mod.folderName }.toSet())
         // The generation must not have changed between the scope and row queries.
         require(db.rawQuery("SELECT generation FROM scopes WHERE scope=?",arrayOf(binding.key)).use {
             it.moveToFirst() && it.getLong(0) == generation
         }) { "Inventory generation changed during read" }
-        return InventoryImage(binding, records, generation)
+        return InventoryImage(binding, records, generation, visibleCategories)
     }
 
     data class WriteResult(val changedRows: Int, val generation: Long)
@@ -180,7 +237,14 @@ internal class LocalInventoryIndex(context: Context, name: String = "local-inven
             }
             check(actualGeneration == (prior?.generation ?: 0L)) { "Inventory index generation changed; reconcile storage" }
             val rebuild = prior == null || rewrite
-            generation = if (rebuild || removed.isNotEmpty() || changed.isNotEmpty()) Math.addExact(actualGeneration,1L) else actualGeneration
+            // Query actual stored rows (v1 migration may have derived parent categories).
+            val storedCategories = linkedSetOf<String>()
+            db.rawQuery("SELECT path FROM categories WHERE scope=?", arrayOf(scope)).use { cursor ->
+                while (cursor.moveToNext()) { require(storedCategories.size < 250000); storedCategories += cursor.getString(0) }
+            }
+            val removedCategories = storedCategories - image.categories
+            val addedCategories = image.categories - storedCategories
+            generation = if (rebuild || removed.isNotEmpty() || changed.isNotEmpty() || removedCategories.isNotEmpty() || addedCategories.isNotEmpty()) Math.addExact(actualGeneration,1L) else actualGeneration
             val scopeValues = ContentValues().apply {
                 put("scope",scope); put("touched",System.currentTimeMillis()); put("manifest_bytes",0L); put("generation",generation)
             }
@@ -220,6 +284,10 @@ internal class LocalInventoryIndex(context: Context, name: String = "local-inven
                         put("required",if (edge.isRequired) 1 else 0)
                     })
                 }
+            }
+            removedCategories.forEach { db.delete("categories","scope=? AND path=?",arrayOf(scope,it)) }
+            addedCategories.forEach { path ->
+                db.insertOrThrow("categories", null, ContentValues().apply { put("scope",scope); put("path",path) })
             }
             scopeValues.put("manifest_bytes",total)
             db.update("scopes",scopeValues,"scope=?",arrayOf(scope))

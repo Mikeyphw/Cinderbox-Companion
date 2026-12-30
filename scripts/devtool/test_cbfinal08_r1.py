@@ -7,7 +7,7 @@ def read(path): return (BASE / path).read_text()
 class CorrectiveLibraryContracts(unittest.TestCase):
     def test_flat_rows_and_icon_controls(self):
         ui = read("ui/screens/MyModsScreen.kt")
-        row = ui.split("items(installedMods, key", 1)[1].split("ModsPane.UPDATES ->", 1)[0]
+        row = ui.split("items(state.folderProjection.rows, key", 1)[1].split("ModsPane.UPDATES ->", 1)[0]
         for old in ("Surface(", "ModsEntry(", 'Text("Nexus")', '"Enabled" else "Disabled"'):
             self.assertNotIn(old, row)
         inline = read("ui/screens/LocalModInlineRow.kt")
@@ -60,7 +60,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         self.assertIn("LocalModSearch.Index(", projection)
         self.assertIn("generation != projectionGeneration.get()", projection)
         self.assertIn("projectionInputs(current) != projectionInputs(state)", projection)
-        self.assertIn("current.selectedModIds.intersect(visibleIds)", projection)
+        self.assertIn("current.selectedModIds.intersect(selectableIds)", projection)
         self.assertIn("projectionPending = false", projection)
         for name in ("selectVisibleMods", "toggleSelectedMod"):
             body = vm.split("fun " + name, 1)[1].split("\n    fun ", 1)[0]

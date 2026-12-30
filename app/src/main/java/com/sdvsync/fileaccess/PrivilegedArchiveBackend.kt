@@ -59,9 +59,19 @@ internal class PrivilegedArchiveBackend(private val context: Context, override v
     }
 
     override fun rootIdentity(): BatchRoot = request("identity") { input, _ -> ArchiveWire.readRoot(input) }
-    fun reviewManifests(): List<ArchiveWire.ManifestRow> = request("inventory") { input, _ ->
+    fun reviewManifests(): List<ArchiveWire.ManifestRow> = request("inventory") { input, _ -> readManifestRows(input) }
+
+    fun displayInventory(): Pair<List<ArchiveWire.ManifestRow>, Set<String>> = request("display-inventory") { input, _ ->
+        val rows = readManifestRows(input)
+        val categories = List(input.readInt().also { require(it in 0..250000) }) {
+            input.readUTF().also { require(ModTreePaths.valid(it)) }
+        }.toSet()
+        rows to categories
+    }
+
+    private fun readManifestRows(input: DataInputStream): List<ArchiveWire.ManifestRow> {
         var bytes = 0L
-        List(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
+        return List(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
             val path = input.readUTF().also { require(it.length <= 2048) }
             val valid = input.readBoolean(); val text = ArchiveWire.readText(input)
             bytes += text.toByteArray(Charsets.UTF_8).size; require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)

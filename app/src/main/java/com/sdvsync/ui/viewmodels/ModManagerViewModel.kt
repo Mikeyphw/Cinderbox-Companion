@@ -10,6 +10,12 @@ import com.sdvsync.installation.InstallationLayoutEvents
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.WorkspaceDeployment
 import com.sdvsync.mods.ModDataStore
+import com.sdvsync.mods.LocalFolderGrouping
+import com.sdvsync.mods.LocalFolderHierarchy
+import com.sdvsync.mods.LocalFolderProjection
+import com.sdvsync.mods.LocalFolderRow
+import com.sdvsync.mods.LocalFolderGroup
+import com.sdvsync.mods.FolderExpansion
 import com.sdvsync.mods.ModUpdatePolicy
 import com.sdvsync.mods.ModUpdateObservation
 import com.sdvsync.mods.ModFileManager
@@ -154,6 +160,11 @@ data class ModManagerState(
     val sortReversed: Boolean = false,
     val groupBySort: Boolean = false,
     val sectionStarts: Map<String, String> = emptyMap(),
+    val folderGrouping: LocalFolderGrouping = LocalFolderGrouping.PHYSICAL,
+    val folderScope: String? = null,
+    val physicalCategories: Set<String> = emptySet(),
+    val folderExpansion: FolderExpansion = FolderExpansion(),
+    val folderProjection: LocalFolderProjection = LocalFolderProjection(),
     val recordedInstallDates: Map<String, Long> = emptyMap(),
     val filter: ModFilter = ModFilter.ALL,
     val searchQuery: String = "",
@@ -259,6 +270,8 @@ class ModManagerViewModel(
         sortOrder = savedEnum("sort", ModSortOrder.entries, ModSortOrder.NAME),
         sortReversed = listPrefs.getBoolean("reverse", false),
         groupBySort = listPrefs.getBoolean("group", false),
+        folderGrouping = savedEnum("folder_grouping", LocalFolderGrouping.entries,
+            if (listPrefs.getBoolean("group", false)) LocalFolderGrouping.SORT else LocalFolderGrouping.PHYSICAL),
         filter = savedEnum("filter", ModFilter.entries, ModFilter.ALL),
         groupMode = savedEnum("type", ModGroupMode.entries, ModGroupMode.ALL),
         updatableOnly = listPrefs.getBoolean("updates", false),
@@ -271,7 +284,7 @@ class ModManagerViewModel(
     private fun saveListPreferences() {
         val state = _state.value
         listPrefs.edit().putString("sort", state.sortOrder.name)
-            .putBoolean("reverse", state.sortReversed).putBoolean("group", state.groupBySort)
+            .putString("folder_grouping", state.folderGrouping.name).putBoolean("reverse", state.sortReversed).putBoolean("group", state.groupBySort)
             .putString("filter", state.filter.name).putString("type", state.groupMode.name)
             .putBoolean("updates", state.updatableOnly)
             .putStringSet("search_fields", state.searchFields.map { it.name }.toSet()).apply()
@@ -563,8 +576,9 @@ class ModManagerViewModel(
                 val warm = fileManager.warmDisplayInventory()
                 if (generation != inventoryGeneration.get()) return@launch
                 if (warm != null) {
-                    _state.update { it.copy(isLoading = false, error = null) }
-                    if (_state.value.installedMods != warm.mods) applyInstalledResults(warm.mods, complete = true)
+                    val folderChanged = _state.value.folderScope != warm.scope || _state.value.physicalCategories != warm.categories
+                    _state.update { it.copy(isLoading = false, error = null).withFolderInventory(warm.scope, warm.categories) }
+                    if (_state.value.installedMods != warm.mods || folderChanged) applyInstalledResults(warm.mods, complete = true, warm = warm)
                     if (skipFresh && fileManager.cachedDisplayInventory() != null && !fileManager.needsInventoryReconciliation()) {
                         observedRevision = fileManager.inventoryChanges.value.revision
                         _state.update { it.copy(inventoryReconciling = false) }
@@ -572,7 +586,8 @@ class ModManagerViewModel(
                         refreshCachedUpdateMetadata(warm.mods, generation)
                         return@launch
                     }
-                } else _state.update { it.copy(isLoading = true, installedMods = emptyList(), displayedMods = emptyList()) }
+                } else _state.update { it.copy(isLoading = true, installedMods = emptyList(), displayedMods = emptyList(),
+                    folderProjection = LocalFolderProjection()).withFolderInventory(null, emptySet()) }
                 val priorSelection = if (warm != null) try { dataStore.profileSelection.first() }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (failure: Exception) { AppLogger.e(TAG, "Profile metadata unavailable for reconciliation", failure); null }
@@ -608,6 +623,7 @@ class ModManagerViewModel(
                         ignoredUpdates = current(it.ignoredUpdates), selectedModIds = it.selectedModIds.intersect(
                             mods.groupingBy { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) }.eachCount().filterValues { count -> count == 1 }.keys),
                         bulkPreview = null, isLoading = false, inventoryReconciling = false, compatibilityIssues = ModCompatibility.audit(mods))
+                        .withFolderInventory(fileManager.verifiedInventoryScope(), fileManager.cachedDisplayInventory()?.categories.orEmpty())
                 }
                 updateDisplayedMods()
                 loadProfiles()
@@ -623,7 +639,8 @@ class ModManagerViewModel(
                 _state.update {
                     if (generation == inventoryGeneration.get()) it.copy(isLoading = false,
                         error = e.message ?: "Failed to load mods", inventoryReconciling = false, installedMods = emptyList(),
-                        displayedMods = emptyList(), projectionPending = false, updates = emptyMap(), rawUpdates = emptyMap(),
+                        displayedMods = emptyList(), folderProjection = LocalFolderProjection(), physicalCategories = emptySet(), folderScope = null,
+                        projectionPending = false, updates = emptyMap(), rawUpdates = emptyMap(),
                         ignoredUpdates = emptyMap(), compatibilityIssues = emptyList(),
                         selectedModIds = emptySet(), selectionMode = false, bulkPreview = null) else it
                 }
@@ -1049,7 +1066,7 @@ class ModManagerViewModel(
         }
     }
 
-    private fun applyInstalledResults(installed: List<InstalledMod>, complete: Boolean = false) {
+    private fun applyInstalledResults(installed: List<InstalledMod>, complete: Boolean = false, warm: ModFileManager.WarmInventory? = null) {
         if (_state.value.isLoading || _state.value.error != null) return
         val folders = installed.map { it.folderName }.toSet()
         _state.update { state ->
@@ -1064,6 +1081,8 @@ class ModManagerViewModel(
                 selectedModIds = state.selectedModIds.intersect(mods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
                     .eachCount().filterValues { it == 1 }.keys),
                 bulkPreview = null, compatibilityIssues = ModCompatibility.audit(mods))
+                .withFolderInventory(warm?.scope ?: fileManager.verifiedInventoryScope(),
+                    warm?.categories ?: fileManager.cachedDisplayInventory()?.categories.orEmpty())
         }
         updateDisplayedMods()
     }
@@ -1285,6 +1304,63 @@ class ModManagerViewModel(
         _state.update { it.copy(importMessage = null) }
     }
 
+    private fun folderExpansion(scope: String?, grouping: LocalFolderGrouping): FolderExpansion {
+        if (scope == null) return FolderExpansion()
+        val key = "folder_expansion_:$scope:${grouping.name}"
+        return FolderExpansion(listPrefs.getBoolean("$key:default", true),
+            listPrefs.getStringSet("$key:exceptions", null)?.toSet().orEmpty())
+    }
+
+    private fun ModManagerState.withFolderInventory(scope: String?, categories: Set<String>): ModManagerState {
+        return copy(folderScope = scope, physicalCategories = categories,
+            selectedModIds = if (scope == folderScope) selectedModIds else emptySet(),
+            folderExpansion = if (scope == folderScope) folderExpansion else this@ModManagerViewModel.folderExpansion(scope, folderGrouping))
+    }
+
+    fun setFolderGrouping(grouping: LocalFolderGrouping) {
+        _state.update { it.copy(folderGrouping = grouping, groupBySort = grouping == LocalFolderGrouping.SORT,
+            folderExpansion = folderExpansion(it.folderScope, grouping), projectionPending = true) }
+        saveListPreferences()
+        updateDisplayedMods()
+    }
+
+    private fun changeFolderExpansion(transform: (FolderExpansion) -> FolderExpansion) {
+        val state = _state.value
+        if (state.folderScope == null || state.searchQuery.isNotBlank()) return
+        val expansion = transform(state.folderExpansion)
+        val key = "folder_expansion_:${state.folderScope}:${state.folderGrouping.name}"
+        listPrefs.edit().putBoolean("$key:default", expansion.defaultExpanded)
+            .putStringSet("$key:exceptions", expansion.exceptions).apply()
+        _state.update { if (it.folderScope == state.folderScope && it.folderGrouping == state.folderGrouping)
+            it.copy(folderExpansion = expansion, projectionPending = true) else it }
+        updateDisplayedMods()
+    }
+
+    fun toggleFolder(key: String) = changeFolderExpansion { it.toggle(key) }
+    fun expandAllFolders(expand: Boolean) = changeFolderExpansion { FolderExpansion(expand) }
+
+    private fun currentFolder(group: LocalFolderGroup): ModManagerState? {
+        val state = _state.value
+        if (state.projectionPending || state.folderScope == null ||
+            state.folderScope != fileManager.verifiedInventoryScope() ||
+            state.folderProjection.rows.none { it is LocalFolderRow.Header && it.group == group }) return null
+        return state
+    }
+
+    fun changeFolderMembership(group: LocalFolderGroup, enable: Boolean) {
+        val state = currentFolder(group) ?: return
+        if (group.eligibleIds.isEmpty()) return
+        stageWorkspaceGesture(null, group.eligibleIds.associateWith { enable }, {}, state.folderScope, group.physicalPath)
+    }
+
+    fun setFolderSelection(group: LocalFolderGroup, select: Boolean) {
+        if (currentFolder(group) == null) return
+        _state.update { state ->
+            val ids = if (select) state.selectedModIds + group.eligibleIds else state.selectedModIds - group.eligibleIds
+            if (ids.size <= ModSelectionPolicy.MAX_SELECTION) state.copy(selectionMode = true, selectedModIds = ids, bulkPreview = null) else state
+        }
+    }
+
     fun setFilter(filter: ModFilter) {
         _state.update { it.copy(filter = filter, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         saveListPreferences()
@@ -1294,7 +1370,10 @@ class ModManagerViewModel(
     fun setSortOrder(order: ModSortOrder) {
         _state.update { it.copy(sortOrder = order, sortReversed = if (it.sortOrder == order) it.sortReversed else false,
             groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
-            groupBySort = it.groupBySort && order.canGroup, projectionPending = true) }
+            groupBySort = it.groupBySort && order.canGroup, projectionPending = true,
+            folderGrouping = if (it.folderGrouping == LocalFolderGrouping.SORT && !order.canGroup) LocalFolderGrouping.NONE else it.folderGrouping,
+            folderExpansion = if (it.folderGrouping == LocalFolderGrouping.SORT && !order.canGroup)
+                folderExpansion(it.folderScope, LocalFolderGrouping.NONE) else it.folderExpansion) }
         saveListPreferences()
         updateDisplayedMods()
     }
@@ -1308,6 +1387,8 @@ class ModManagerViewModel(
     fun setGroupBySort(group: Boolean) {
         _state.update { it.copy(groupBySort = group && it.sortOrder.canGroup,
             groupMode = if (it.groupMode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else it.groupMode,
+            folderGrouping = if (group && it.sortOrder.canGroup) LocalFolderGrouping.SORT else LocalFolderGrouping.NONE,
+            folderExpansion = folderExpansion(it.folderScope, if (group && it.sortOrder.canGroup) LocalFolderGrouping.SORT else LocalFolderGrouping.NONE),
             projectionPending = true) }
         saveListPreferences()
         updateDisplayedMods()
@@ -1334,7 +1415,10 @@ class ModManagerViewModel(
     fun setGroupMode(mode: ModGroupMode) {
         _state.update { it.copy(groupMode = if (mode == ModGroupMode.BY_AUTHOR) ModGroupMode.ALL else mode,
             sortOrder = if (mode == ModGroupMode.BY_AUTHOR) ModSortOrder.AUTHOR else it.sortOrder,
-            groupBySort = if (mode == ModGroupMode.BY_AUTHOR) true else it.groupBySort, projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
+            groupBySort = if (mode == ModGroupMode.BY_AUTHOR) true else it.groupBySort,
+            folderGrouping = if (mode == ModGroupMode.BY_AUTHOR) LocalFolderGrouping.AUTHOR else it.folderGrouping,
+            folderExpansion = if (mode == ModGroupMode.BY_AUTHOR) folderExpansion(it.folderScope, LocalFolderGrouping.AUTHOR) else it.folderExpansion,
+            projectionPending = true, selectedModIds = emptySet(), bulkPreview = null) }
         saveListPreferences()
         updateDisplayedMods()
     }
@@ -1360,10 +1444,10 @@ class ModManagerViewModel(
 
     fun selectVisibleMods() {
         _state.update { old ->
-            if (old.projectionPending || !old.selectionMode || old.displayedMods.size > ModSelectionPolicy.MAX_SELECTION) old
+            if (old.projectionPending || !old.selectionMode || old.folderProjection.visibleMods.size > ModSelectionPolicy.MAX_SELECTION) old
             else {
                 val unique = old.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.eachCount()
-                old.copy(selectedModIds = old.displayedMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+                old.copy(selectedModIds = old.folderProjection.visibleMods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
                     .filter { unique[it] == 1 && AdvancedLoadoutPolicy.validId(it) }.toSet(), bulkPreview = null)
             }
         }
@@ -1458,11 +1542,28 @@ class ModManagerViewModel(
 
     fun executeOrganization(request: OrganizationRequest) {
         runOrganizationAction(true) { observation ->
+            check(!dataStore.profileSelection.first().pending) { "Finish profile recovery before organizing folders" }
             check(observation != GameSessionObservation.RUNNING) { "Close the game before changing mod folders" }
             val plan = fileManager.previewOrganization(request)
             fileManager.requireDirectMutationAllowed()
-            fileManager.commitOrganization(plan, true, observation)
+            fileManager.commitOrganization(plan, true, observation).also { count ->
+                if (count > 0 && request.expectedScope != null) remapFolderExpansion(request.expectedScope, plan.steps)
+            }
         }
+    }
+
+    private fun remapFolderExpansion(scope: String, steps: List<com.sdvsync.mods.OrganizationStep>) {
+        val old = folderExpansion(scope, LocalFolderGrouping.PHYSICAL)
+        val mapped = old.exceptions.mapNotNull { key ->
+            val path = key.removePrefix("physical:")
+            val move = steps.firstOrNull { it.from.isNotEmpty() && (path == it.from || path.startsWith("${it.from}/")) }
+            if (move == null) key else if (move.to.isEmpty()) null else "physical:" + move.to + path.removePrefix(move.from)
+        }.toSet()
+        val key = "folder_expansion_:$scope:${LocalFolderGrouping.PHYSICAL.name}"
+        listPrefs.edit().putStringSet("$key:exceptions", mapped).apply()
+        _state.update { if (it.folderScope == scope && it.folderGrouping == LocalFolderGrouping.PHYSICAL)
+            it.copy(folderExpansion = old.copy(exceptions = mapped), projectionPending = true) else it }
+        updateDisplayedMods()
     }
 
     fun dismissOrganizationPreview() {
@@ -1484,7 +1585,7 @@ class ModManagerViewModel(
                 try {
                     val observed = fileManager.installation.observeGameSession(context)
                     observation = observed
-                    count = apply(observed)
+                    count = workspaceProfileLock.withLock { apply(observed) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (e: Exception) { error = e.message?.take(250) ?: "Organization could not be completed" }
                 finally {
@@ -1504,6 +1605,7 @@ class ModManagerViewModel(
     fun confirmOrganization(approved: OrganizationPreview, stopped: Boolean) {
         if (_organization.value.preview !== approved) return
         runOrganizationAction(stopped) { observation ->
+            check(!dataStore.profileSelection.first().pending) { "Finish profile recovery before organizing folders" }
             check(_organization.value.preview === approved) { "Organization review changed" }
             fileManager.commitOrganization(approved, stopped, observation)
         }
@@ -1770,16 +1872,23 @@ class ModManagerViewModel(
             }.toMap()
     }
 
-    private fun stageWorkspaceGesture(profileId: String?, requests: Map<String, Boolean>, onComplete: () -> Unit) {
+    private fun stageWorkspaceGesture(profileId: String?, requests: Map<String, Boolean>, onComplete: () -> Unit,
+        expectedScope: String? = fileManager.verifiedInventoryScope(), expectedFolder: String? = null) {
         val state = _state.value
-        if (state.profileRecoveryPending || state.inventoryReconciling ||
+        if (state.profileRecoveryPending || state.inventoryReconciling || _organization.value.committing ||
             (!state.membershipApplying && (state.isApplyingBulkSelection || state.profileTransitionActive || state.isApplyingReview ||
                 state.isImportingArchive)) || state.localModAction != null) { onComplete(); return }
         viewModelScope.launch {
             try {
                 deploymentGestures.withLock {
                     val scope = requireNotNull(fileManager.verifiedInventoryScope()) { "Verify Mods storage with Refresh before retrying" }
+                    check(expectedScope == scope) { "Mods storage changed; refresh before retrying" }
                     val mods = requireNotNull(fileManager.cachedDisplayInventory()) { "Refresh local inventory before changing desired state" }.mods
+                    if (expectedFolder != null) {
+                        val eligible = mods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filterValues { it.size == 1 }
+                            .filter { (id, copies) -> AdvancedLoadoutPolicy.validId(id) && copies.single().folderName.startsWith("$expectedFolder/") }.keys
+                        check(eligible == requests.keys) { "Folder membership changed; refresh and retry" }
+                    }
                     val selected = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(mods).filter(AdvancedLoadoutPolicy::validId).toSet())
                     check(selected.seeded)
                     dataStore.stageDeployment(scope, profileId, requests, mods)
@@ -1796,6 +1905,11 @@ class ModManagerViewModel(
     fun changeWorkspaceMembership(ids: Set<String>, enable: Boolean, onComplete: () -> Unit = {}) {
         if (ids.isEmpty()) { onComplete(); return }
         stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, onComplete)
+    }
+
+    fun changeScopedWorkspaceMembership(ids: Set<String>, enable: Boolean, scope: String?) {
+        if (scope == null || ids.isEmpty()) return
+        stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, {}, scope)
     }
 
     fun setAutomaticDeployment(value: Boolean) = deploymentAction { dataStore.setDeploymentAutomatic(value) }
@@ -1829,7 +1943,7 @@ class ModManagerViewModel(
                         state.isApplyingReview || state.isImportingArchive || state.localModAction != null ||
                         (state.isApplyingBulkSelection && !state.membershipApplying)) break
                     if (draft.error != null && draft.error !in setOf("Waiting for game to close", "Waiting for original Mods storage")) break
-                    if (workspaceProfileActive.value) break
+                    if (workspaceProfileActive.value || _organization.value.committing) break
                     if (fileManager.verifiedInventoryScope() != draft.scope || fileManager.cachedDisplayInventory() == null ||
                         kotlinx.coroutines.withContext(Dispatchers.IO) { fileManager.workspaceDeploymentScope() } != draft.scope) {
                         // A disconnected root is deferred, never redirected to another root.
@@ -2128,6 +2242,7 @@ class ModManagerViewModel(
 
     private fun projectionInputs(state: ModManagerState) = listOf(
         state.installedMods, state.pendingMembership, state.updates, state.compatibilityIssues, state.filter,
+        state.folderGrouping, state.folderScope, state.physicalCategories, state.folderExpansion,
         state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.sortReversed, state.groupBySort,
         state.recordedInstallDates.takeIf { state.sortOrder == ModSortOrder.INSTALLED }, state.error
     )
@@ -2166,12 +2281,20 @@ class ModManagerViewModel(
                 state.sortReversed, state.groupBySort || state.groupMode == ModGroupMode.BY_AUTHOR,
                 state.compatibilityIssues, attention, state.recordedInstallDates)
             mods = result.mods
-            val visibleIds = mods.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
+            val fullSort = if (state.folderGrouping == LocalFolderGrouping.SORT)
+                LocalModSortPolicy.project(state.installedMods, state.installedMods, order, state.sortReversed,
+                    true, state.compatibilityIssues, attention, state.recordedInstallDates) else null
+            val folderProjection = LocalFolderHierarchy.project(fullSort?.mods ?: state.installedMods, mods,
+                state.physicalCategories, state.folderGrouping, state.pendingMembership, attention,
+                fullSort?.sectionStarts ?: result.sectionStarts, state.folderExpansion, state.searchQuery.isNotBlank(),
+                state.searchQuery.isBlank() && state.filter == ModFilter.ALL && !state.updatableOnly && state.groupMode == ModGroupMode.ALL)
+            val selectableIds = state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.eachCount()
+                .filter { (id, count) -> count == 1 && AdvancedLoadoutPolicy.validId(id) }.keys
             _state.update { current ->
                 if (generation != projectionGeneration.get() || projectionInputs(current) != projectionInputs(state)) current
                 else {
-                    val remainingSelected = current.selectedModIds.intersect(visibleIds)
-                    current.copy(displayedMods = mods, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
+                    val remainingSelected = current.selectedModIds.intersect(selectableIds)
+                    current.copy(displayedMods = mods, folderProjection = folderProjection, sectionStarts = result.sectionStarts, projectionPending = false, selectedModIds = remainingSelected,
                         pendingMembership = if (current.deployment == null && !current.isApplyingBulkSelection) emptyMap() else current.pendingMembership,
                         bulkPreview = if (remainingSelected != current.selectedModIds) null else current.bulkPreview)
                 }

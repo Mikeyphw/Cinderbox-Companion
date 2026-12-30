@@ -46,7 +46,7 @@ class Final11C(unittest.TestCase):
         for screen in ("MyModsScreen", "ModManagerScreen"):
             ui = read("ui/screens/" + screen + ".kt")
             self.assertIn("LocalModSortControls(state, viewModel)", ui)
-            self.assertIn("state.sectionStarts[mod.folderName]", ui)
+            self.assertIn("state.folderProjection.rows", ui)
         self.assertIn('Text("Filter & sort")', read("ui/screens/MyModsScreen.kt"))
 
     def test_fast_membership_and_recovery(self):

@@ -157,7 +157,7 @@ internal object ModTreePaths {
      * Consuming a manifest does not traverse its assets (even if malformed).
      * Full health scans still diagnose nested manifests and unsafe asset trees.
      */
-    fun reviewManifests(root: File, subtree: String? = null, knownLeaf: (File) -> Boolean = { false }): List<ReviewManifest> {
+    fun reviewManifests(root: File, subtree: String? = null, observedCategories: MutableSet<String>? = null, knownLeaf: (File) -> Boolean = { false }): List<ReviewManifest> {
         require(PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
             "Mods inventory unavailable"
         }
@@ -192,6 +192,10 @@ internal object ModTreePaths {
             }
             // Crucial for large content packs: do NOT descend into their asset trees.
             if (depth > 0 && candidates.isNotEmpty()) return
+            if (depth > 0 && safeLayout && candidates.isEmpty()) observedCategories?.let {
+                require(it.size < MAX_ENTRIES) { "Category metadata exceeds scan budget" }
+                it.add(relative(root, dir))
+            }
             for (file in children) {
                 if (depth == 0 && reserved(file.name)) continue
                 require(!Files.isSymbolicLink(file.toPath())) { "Linked Mods entry: ${file.relativeTo(root).invariantSeparatorsPath}" }

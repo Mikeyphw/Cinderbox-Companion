@@ -55,4 +55,32 @@ class LocalInventoryIndexDeviceTest {
             }
         } finally { SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir,name)) }
     }
+    @Test fun categoryOnlyGenerationAndAdditiveV1MigrationPreserveInstanceIds() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "cb-ux05-test-${UUID.randomUUID()}.db"
+        val scope = InventoryBinding("fixture","/fixture/Mods","root-1","DIRECT","")
+        val row = InventoryRecord(InstalledMod(ModManifest("Mod","Fixture","1","mod.id",""),
+            "Parent/Mod", "/fixture/Mods/Parent/Mod", true))
+        try {
+            val initial = InventoryIndexPolicy.reconcile(null, scope, listOf(row))
+            val first = LocalInventoryIndex(context,name).use { db ->
+                val written = db.write(null, initial)
+                db.writableDatabase.execSQL("DROP TABLE categories")
+                db.writableDatabase.version = 1
+                initial.copy(generation = written.generation)
+            }
+            LocalInventoryIndex(context,name).use { db ->
+                val migrated = requireNotNull(db.read(scope,ModManifestParser()))
+                assertEquals(first.mods.single().localInstanceId, migrated.mods.single().localInstanceId)
+                assertEquals(setOf("Parent"), migrated.categories)
+                val next = InventoryIndexPolicy.reconcile(migrated, scope, migrated.records,
+                    categories = setOf("Parent","Empty","Empty/Nested"))
+                val written = db.write(migrated,next)
+                assertEquals(0,written.changedRows)
+                assertTrue(written.generation > migrated.generation)
+                assertEquals(next.categories, db.read(scope,ModManifestParser())!!.categories)
+                assertTrue(runCatching { db.write(migrated,migrated) }.isFailure)
+            }
+        } finally { SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir,name)) }
+    }
 }

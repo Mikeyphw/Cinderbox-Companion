@@ -8,7 +8,7 @@ class M25GroupR1SourceTests(unittest.TestCase):
         s=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
         for mark in ('fun setFilter(', 'fun setGroupMode(', 'fun setSearchQuery(',
                      'selectedModIds = emptySet()', 'bulkPreview = null',
-                     'current.selectedModIds.intersect(visibleIds)'):
+                     'current.selectedModIds.intersect(selectableIds)'):
             self.assertIn(mark,s)
     def test_bulk_preview_has_no_apply_or_fs_mutation(self):
         core=read('app/src/main/java/com/sdvsync/mods/ModSelectionPolicy.kt')

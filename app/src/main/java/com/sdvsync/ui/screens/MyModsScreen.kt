@@ -66,6 +66,7 @@ import com.sdvsync.ui.policy.WorkspaceTab
 import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
 import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.mods.LocalSearchField
+import com.sdvsync.mods.LocalFolderRow
 import com.sdvsync.mods.ProfileWorkspacePolicy
 import com.sdvsync.mods.ModGroupMode
 import com.sdvsync.mods.ModSelectionPolicy
@@ -126,6 +127,8 @@ fun ApprovedModsScreen(
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
     var showOrganization by rememberSaveable { mutableStateOf(false) }
     var organizationSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var organizationCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var organizationScope by rememberSaveable { mutableStateOf<String?>(null) }
     var actionMenu by remember { mutableStateOf(false) }
     var filtersOpen by remember { mutableStateOf(false) }
     var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -138,7 +141,7 @@ fun ApprovedModsScreen(
     }
     if (pane == ModsPane.INSTALLED) {
         LocalModActionDialog(state, viewModel)
-        if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection) { showOrganization = false }
+        if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope) { showOrganization = false; organizationCategory = null; organizationScope = null }
         healthTab?.let { tab ->
             ModHealthDialog(viewModel, tab, healthArchive) { healthTab = null; healthArchive = null }
         }
@@ -168,7 +171,7 @@ fun ApprovedModsScreen(
     val toggleBlocked = state.inventoryReconciling || state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
         state.isApplyingReview || state.isImportingArchive ||
         (!state.membershipApplying && inventoryBusy)
-    val installedMods = state.displayedMods
+    val installedMods = state.folderProjection.visibleMods
     val duplicateIds = remember(state.installedMods) {
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
@@ -221,7 +224,7 @@ fun ApprovedModsScreen(
                                     enabled = !inventoryBusy && state.hasPendingReview && !state.isApplyingReview && !state.isPreparingReview, modifier = Modifier.testTag("cbwork04.library.review"))
                                 if (state.hasPendingReview && !state.isPreparingReview && !state.isApplyingReview && !state.canInstallReviewed)
                                     DropdownMenuItem(text = { Text("Resolve archive issue") }, onClick = { actionMenu = false; reviewOpen = true; viewModel.openPendingReview() })
-                                DropdownMenuItem(text = { Text("Organize") }, onClick = { actionMenu = false; organizationSelection = emptySet(); showOrganization = true },
+                                DropdownMenuItem(text = { Text("Organize") }, onClick = { actionMenu = false; organizationSelection = emptySet(); organizationScope = state.folderScope; showOrganization = true },
                                     enabled = !inventoryBusy, modifier = Modifier.testTag("cbwork04.library.organize"))
                                 DropdownMenuItem(text = { Text("Refresh mods") }, onClick = { actionMenu = false; viewModel.loadInstalledMods() }, enabled = !inventoryBusy)
                                 DropdownMenuItem(text = { Text("Rebuild inventory index") }, onClick = {
@@ -243,6 +246,7 @@ fun ApprovedModsScreen(
                             }
                         }
                     }
+                    LocalFolderControls(state, viewModel)
                     Text("Close Stardew Valley before changing enabled mods.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(enabled = !inventoryBusy, onClick = { viewModel.setSelectionMode(!state.selectionMode) },
@@ -286,7 +290,7 @@ fun ApprovedModsScreen(
                             TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(),
                                 onClick = { membershipRequest = ProfileMembershipRequest(state.selectedModIds, false) }) { Text("Disable selected") }
                             TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(), onClick = {
-                                organizationSelection = state.selectedModIds.toSet(); showOrganization = true
+                                organizationSelection = state.selectedModIds.toSet(); organizationScope = state.folderScope; showOrganization = true
                             }) { Text("Move selected") }
                         }
                     }
@@ -295,7 +299,7 @@ fun ApprovedModsScreen(
                     }
                 }
                 when {
-                    state.isLoading && state.installedMods.isEmpty() -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
+                    state.isLoading && state.installedMods.isEmpty() && state.physicalCategories.isEmpty() -> item { ModsPanel("Loading installed mods", "Reading local inventory.") }
                     state.error != null -> item {
                         ModsPanel("Mods could not be loaded", state.error.orEmpty()) {
                             com.sdvsync.ui.components.LocalFolderAccessPanel(
@@ -303,7 +307,7 @@ fun ApprovedModsScreen(
                                 onFixAccess = onFixAccess,
                                 onRetryDirect = viewModel::loadInstalledMods,
                                 showModPreview = true)
-                            TextButton(onClick = { organizationSelection = emptySet(); showOrganization = true }) {
+                            TextButton(onClick = { organizationSelection = emptySet(); organizationScope = state.folderScope; showOrganization = true }) {
                                 Text("Manage mods with configured provider")
                             }
                             TextButton(onClick = { healthTab = 0 }) { Text("Inspect mod health and recovery") }
@@ -314,36 +318,43 @@ fun ApprovedModsScreen(
                             destination = com.sdvsync.local.LocalFolderReadPolicy.Destination.MODS,
                             onFixAccess = onFixAccess,
                             onRetryDirect = viewModel::loadInstalledMods, showModPreview = true)
-                        TextButton(onClick = { organizationSelection = emptySet(); showOrganization = true }) {
+                        TextButton(onClick = { organizationSelection = emptySet(); organizationScope = state.folderScope; showOrganization = true }) {
                             Text("Manage mods with configured provider")
                         }
                     } }
                     state.projectionPending && installedMods.isEmpty() -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    installedMods.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
+                    state.folderProjection.rows.isEmpty() -> item { ModsPanel("No matching installed mods", "Change the search or filter.") }
                     else -> {
-                        // Every selectable row comes from the same ViewModel projection as Select visible.
-                        items(installedMods, key = { localModRowKey(it, ModSelectionPolicy.normalized(it.manifest.uniqueID) in duplicateIds) }) { mod ->
-                            val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
-                            val duplicate = id in duplicateIds
-                            state.sectionStarts[mod.folderName]?.let { groupTitle ->
-                                Text(groupTitle, color = Dark.Muted, style = MaterialTheme.typography.titleSmall)
+                        // One lazy projection for groups and mod rows; Select visible uses its expanded leaves.
+                        items(state.folderProjection.rows, key = { localFolderRowKey(it, duplicateIds) },
+                            contentType = { if (it is LocalFolderRow.Header) "group" else "mod" }) { row ->
+                            when (row) {
+                                is LocalFolderRow.Header -> LocalFolderHeader(row.group, state, viewModel, toggleBlocked, inventoryBusy) { path, ids ->
+                                    organizationCategory = path; organizationSelection = ids; organizationScope = state.folderScope; showOrganization = true
+                                }
+                                is LocalFolderRow.Mod -> {
+                                    val mod = row.mod
+                                    Column(Modifier.padding(start = (row.depth.coerceAtMost(6) * 12).dp)) {
+                                        val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
+                                        val duplicate = id in duplicateIds
+                                        val key = localModRowKey(mod, id in duplicateIds)
+                                        LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
+                                            updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
+                                            duplicate, expandedModKey == key, inventoryBusy,
+                                            onExpand = { expandedModKey = if (expandedModKey == key) null else key },
+                                            onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
+                                            onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
+                                            onToggle = { enabled -> viewModel.changeWorkspaceMembership(setOf(id), enabled) },
+                                            toggleBusy = toggleBlocked,
+                                            onOpenNexus = onOpenNexusMod,
+                                            onCheckUpdates = viewModel::checkForUpdates,
+                                            onBackup = { viewModel.reviewLocalModAction(mod, true) },
+                                            onRemove = { viewModel.reviewLocalModAction(mod, false) },
+                                            onAdvanced = { onOpenInstalledMod(mod.manifest.uniqueID) },
+                                            contentPackHostName = mod.manifest.contentPackFor?.uniqueID?.let { hostNames[ModSelectionPolicy.normalized(it)] })
+                                    }
+                                }
                             }
-                            val key = localModRowKey(mod, id in duplicateIds)
-                            LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
-                                updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
-                                duplicate, expandedModKey == key, inventoryBusy,
-                                onExpand = { expandedModKey = if (expandedModKey == key) null else key },
-                                onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
-                                onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
-                                onToggle = { enabled -> viewModel.changeWorkspaceMembership(setOf(id), enabled) },
-                                toggleBusy = toggleBlocked,
-                                onOpenNexus = onOpenNexusMod,
-                                onCheckUpdates = viewModel::checkForUpdates,
-                                onBackup = { viewModel.reviewLocalModAction(mod, true) },
-                                onRemove = { viewModel.reviewLocalModAction(mod, false) },
-                                onAdvanced = { onOpenInstalledMod(mod.manifest.uniqueID) },
-                                contentPackHostName = mod.manifest.contentPackFor?.uniqueID?.let { hostNames[ModSelectionPolicy.normalized(it)] })
-
                         }
                     }
                 }

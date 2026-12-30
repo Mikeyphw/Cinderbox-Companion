@@ -23,12 +23,12 @@ private fun categoryLabel(path: String) = path.ifEmpty { "Mods root" }
 private fun visibleCategory(path: String) = path.split('/').none { it.startsWith(".") || it.endsWith(".disabled", true) }
 
 @Composable
-internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, onClose: () -> Unit) {
+internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, initialCategory: String? = null, initialScope: String? = null, onClose: () -> Unit) {
     val state by model.organization.collectAsState()
     val modsState by model.state.collectAsState()
     var selected by remember { mutableStateOf(initialSelection.map(ModSelectionPolicy::normalized).toSet()) }
-    var tab by remember { mutableStateOf(0) }
-    var category by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(if (initialCategory == null) 0 else 1) }
+    var category by remember { mutableStateOf(initialCategory.orEmpty()) }
     var search by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var choosingCategory by remember { mutableStateOf(false) }
@@ -36,11 +36,32 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
     LaunchedEffect(Unit) { model.loadOrganization() }
     val inventory = state.inventory
     val categories = remember(inventory) { listOf("") + inventory?.categories.orEmpty().filter(::visibleCategory) }
-    LaunchedEffect(categories) { if (category !in categories) category = "" }
+    LaunchedEffect(categories, inventory) { if (inventory != null && category !in categories) category = "" }
     LaunchedEffect(inventory) {
-        if (inventory != null) selected = selected.intersect(inventory.installed.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet())
+        if (inventory != null) selected = selected.intersect(inventory.installed.groupingBy {
+            ModSelectionPolicy.normalized(it.manifest.uniqueID)
+        }.eachCount().filter { (id, count) -> count == 1 && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) }.keys)
     }
     val busy = state.loading || state.committing || modsState.isApplyingBulkSelection || modsState.profileTransitionActive
+    var openedScope by remember { mutableStateOf(initialScope ?: modsState.folderScope.takeIf { initialCategory == null }) }
+    LaunchedEffect(inventory?.scope) {
+        // The explicit provider-recovery entry may open without a confirmed display
+        // scope. Pin its first successfully verified organization inventory instead.
+        if (openedScope == null && initialCategory == null) openedScope = inventory?.scope
+    }
+    val scopeReady = inventory?.scope != null && inventory.scope == openedScope &&
+        (modsState.folderScope == null || inventory.scope == modsState.folderScope)
+    val membershipReady = scopeReady && modsState.folderScope == openedScope
+    val uniqueIds = remember(inventory) { inventory?.installed.orEmpty().groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
+        .eachCount().filter { (id, count) -> count == 1 && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) }.keys }
+    fun execute(request: OrganizationRequest) {
+        val observed = inventory ?: return
+        if (!scopeReady) return
+        val paths = if (request.action == OrganizationAction.MOVE) observed.installed
+            .filter { ModSelectionPolicy.normalized(it.manifest.uniqueID) in request.selectedIds }
+            .associate { ModSelectionPolicy.normalized(it.manifest.uniqueID) to it.folderName } else emptyMap()
+        model.executeOrganization(request.copy(expectedScope = observed.scope, expectedPaths = paths))
+    }
     Dialog(onDismissRequest = { if (!state.committing) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
             dismissOnBackPress = !state.committing)) {
@@ -64,6 +85,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         modifier = Modifier.fillMaxWidth().testTag("cbmod10.recover")) { Text("Recover original folders") }
                 } else if (inventory != null) {
                     Text("Storage provider: ${inventory.provider}", style = MaterialTheme.typography.bodySmall)
+                    if (!scopeReady) Text("Refresh the original Mods storage before changing folders.", color = MaterialTheme.colorScheme.error)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (tab == 0) Button(onClick = { tab = 0 }, modifier = Modifier.weight(1f)) { Text("Move mods") }
                         else OutlinedButton(onClick = { tab = 0 }, modifier = Modifier.weight(1f), border = null) { Text("Move mods") }
@@ -84,7 +106,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${selected.size} selected", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             TextButton(onClick = {
-                                val ids = filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.toSet()
+                                val ids = filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }.filter { it in uniqueIds }.toSet()
                                 if ((selected + ids).size <= ModSelectionPolicy.MAX_SELECTION) selected += ids
                             }, enabled = (selected + filtered.map { ModSelectionPolicy.normalized(it.manifest.uniqueID) }).size <= ModSelectionPolicy.MAX_SELECTION) { Text("Select visible") }
                             TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
@@ -95,20 +117,20 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(checked = id in selected, onCheckedChange = { enabled ->
                                         if (enabled && selected.size < ModSelectionPolicy.MAX_SELECTION) selected += id else if (!enabled) selected -= id
-                                    }, enabled = !busy && (id in selected || selected.size < ModSelectionPolicy.MAX_SELECTION))
+                                    }, enabled = !busy && id in uniqueIds && (id in selected || selected.size < ModSelectionPolicy.MAX_SELECTION))
                                     Column(Modifier.weight(1f)) {
                                         Text(mod.manifest.name, style = MaterialTheme.typography.titleSmall)
-                                        Text("${mod.folderName} · ${if (mod.enabled) "enabled" else "disabled"}", style = MaterialTheme.typography.bodySmall)
+                                        Text("${mod.folderName} · ${if (modsState.pendingMembership[id] ?: modsState.installedMods.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }?.enabled ?: mod.enabled) "enabled" else "disabled"}", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { model.changeWorkspaceMembership(selected, true) { model.loadOrganization() } }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Enable") }
-                            TextButton(onClick = { model.changeWorkspaceMembership(selected, false) { model.loadOrganization() } }, enabled = selected.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Disable") }
+                            TextButton(onClick = { model.changeScopedWorkspaceMembership(selected, true, openedScope) }, enabled = selected.isNotEmpty() && !busy && membershipReady, modifier = Modifier.weight(1f)) { Text("Enable") }
+                            TextButton(onClick = { model.changeScopedWorkspaceMembership(selected, false, openedScope) }, enabled = selected.isNotEmpty() && !busy && membershipReady, modifier = Modifier.weight(1f)) { Text("Disable") }
                         }
-                        Button(onClick = { model.executeOrganization(OrganizationRequest(OrganizationAction.MOVE,
-                            selectedIds = selected, destinationCategory = category)) }, enabled = selected.isNotEmpty() && !busy,
+                        Button(onClick = { execute(OrganizationRequest(OrganizationAction.MOVE,
+                            selectedIds = selected, destinationCategory = category)) }, enabled = selected.isNotEmpty() && !busy && scopeReady,
                             modifier = Modifier.fillMaxWidth().testTag("cbmod10.move-preview")) { Text("Move (${selected.size})") }
                     } else {
                         Text("Create a child category, rename the selected category or remove it only when completely empty.",
@@ -118,25 +140,25 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         val validName = name.isNotBlank() && '/' !in name && '\\' !in name
                         Button(onClick = {
                             val path = if (category.isEmpty()) name else "$category/$name"
-                            model.executeOrganization(OrganizationRequest(OrganizationAction.CREATE_CATEGORY, destinationCategory = path))
-                        }, enabled = validName && !busy, modifier = Modifier.fillMaxWidth().testTag("cbmod10.create-preview")) {
+                            execute(OrganizationRequest(OrganizationAction.CREATE_CATEGORY, destinationCategory = path))
+                        }, enabled = validName && !busy && scopeReady, modifier = Modifier.fillMaxWidth().testTag("cbmod10.create-preview")) {
                             Text("Create category")
                         }
                         OutlinedButton(onClick = {
                             val parent = category.substringBeforeLast('/', "")
                             val path = if (parent.isEmpty()) name else "$parent/$name"
-                            model.executeOrganization(OrganizationRequest(OrganizationAction.RENAME_CATEGORY,
+                            execute(OrganizationRequest(OrganizationAction.RENAME_CATEGORY,
                                 sourceCategory = category, destinationCategory = path))
-                        }, enabled = category.isNotEmpty() && validName && !busy,
+                        }, enabled = category.isNotEmpty() && validName && !busy && scopeReady,
                             modifier = Modifier.fillMaxWidth().testTag("cbmod10.rename-preview"), border = null) { Text("Rename category") }
-                        OutlinedButton(onClick = { deleteCategory = category }, enabled = category.isNotEmpty() && !busy,
+                        OutlinedButton(onClick = { deleteCategory = category }, enabled = category.isNotEmpty() && !busy && scopeReady,
                             modifier = Modifier.fillMaxWidth().testTag("cbmod10.remove-preview"), border = null) { Text("Remove empty category") }
                         Spacer(Modifier.weight(1f))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = model::loadOrganization, enabled = !busy) { Text("Refresh folders") }
-                        TextButton(onClick = { model.executeOrganization(OrganizationRequest(OrganizationAction.UNDO)) },
-                            enabled = inventory.hasUndo && !busy, modifier = Modifier.testTag("cbmod10.undo")) { Text("Undo last operation") }
+                        TextButton(onClick = { execute(OrganizationRequest(OrganizationAction.UNDO)) },
+                            enabled = inventory.hasUndo && !busy && scopeReady, modifier = Modifier.testTag("cbmod10.undo")) { Text("Undo last operation") }
                     }
                     Text("Undo is available only while affected folder bytes remain unchanged.", style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -152,7 +174,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
             text = { Text("Only this empty folder will be removed. Nonempty folders are refused.") },
             confirmButton = { TextButton(onClick = {
                 deleteCategory = null
-                model.executeOrganization(OrganizationRequest(OrganizationAction.REMOVE_EMPTY_CATEGORY, sourceCategory = path))
+                execute(OrganizationRequest(OrganizationAction.REMOVE_EMPTY_CATEGORY, sourceCategory = path))
             }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { deleteCategory = null }) { Text("Cancel") } })
     }
@@ -174,10 +196,14 @@ private fun CategoryPicker(categories: List<String>, selected: String, onClose: 
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), label = { Text("Search categories") })
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(categories.filter { categoryLabel(it).contains(query, true) }) { path ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val matching = categories.filter { categoryLabel(it).contains(query, true) }.toSet()
+                    val ancestors = com.sdvsync.mods.InventoryIndexPolicy.parentCategories(matching)
+                    val visible = categories.filter { it.isEmpty() || it in matching || it in ancestors }.sorted()
+                    items(visible, key = { it }) { path ->
+                        Row(Modifier.fillMaxWidth().padding(start = ((path.count { it == '/' } + if (path.isEmpty()) 0 else 1).coerceAtMost(6) * 12).dp),
+                            verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = selected == path, onClick = { onSelect(path) })
-                            TextButton(onClick = { onSelect(path) }, modifier = Modifier.weight(1f)) { Text(categoryLabel(path)) }
+                            TextButton(onClick = { onSelect(path) }, modifier = Modifier.weight(1f)) { Text(path.substringAfterLast('/').ifEmpty { "Mods root" }) }
                         }
                     }
                 }

@@ -11,8 +11,8 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
     private data class Watch(val observer: FileObserver, val category: Boolean)
     private val watches = linkedMapOf<String, Watch>()
 
-    @Synchronized fun update(root: File, modPaths: List<String>) {
-        val parents = linkedSetOf("")
+    @Synchronized fun update(root: File, modPaths: List<String>, categoryPaths: Set<String> = emptySet()) {
+        val parents = linkedSetOf("").apply { addAll(categoryPaths.sorted()) }
         modPaths.forEach { path ->
             var parent = path.substringBeforeLast('/', "")
             while (parent.isNotEmpty() && parents.add(parent)) parent = parent.substringBeforeLast('/', "")

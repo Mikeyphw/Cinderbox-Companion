@@ -166,7 +166,7 @@ internal class PrivilegedFolderBackend private constructor(
             InstalledMod(manifest, path, File(com.sdvsync.cinderbox.CinderboxPaths.MODS_DIR, path).absolutePath,
                 !ModTreePaths.disabled(path) && !path.substringAfterLast('/').endsWith(".disabled"))
         }
-        ModOrganization.validateInventory(mods)
+        ModOrganization.validatePaths(mods)
         return OrganizationInventory((0 until categories.length()).map {
             categories.getString(it).also { path -> require(ModTreePaths.valid(path)) }
         }, mods.sortedBy { it.manifest.name.lowercase(java.util.Locale.ROOT) }, false, id)

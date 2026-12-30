@@ -11,7 +11,7 @@ class InventoryIndexContract(unittest.TestCase):
     def test_sql_schema_duplicate_ids_and_scope_cascade(self):
         index = read("mods/LocalInventoryIndex.kt")
         ddl = re.findall(r'db\.execSQL\((?:"""(CREATE.*?)"""|"(CREATE[^"]+)")\)', index, re.S)
-        self.assertEqual(len(ddl), 7)
+        self.assertEqual(len(ddl), 8)
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.execute("PRAGMA foreign_keys=ON")
@@ -46,7 +46,7 @@ class InventoryIndexContract(unittest.TestCase):
         self.assertIn("bindingFor(backend) == displayBinding",preview)
         vm = read("ui/viewmodels/ModManagerViewModel.kt")
         self.assertIn("fileManager.warmDisplayInventory()",vm)
-        self.assertIn("applyInstalledResults(warm.mods, complete = true)",vm)
+        self.assertIn("applyInstalledResults(warm.mods, complete = true, warm = warm)",vm)
         self.assertIn("state.inventoryReconciling",vm)
         self.assertIn("warm.scope == fileManager.verifiedInventoryScope()",vm)
 

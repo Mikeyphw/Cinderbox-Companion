@@ -11,7 +11,7 @@ import java.nio.file.attribute.BasicFileAttributes
 /** Display-only metadata reconciliation. Explicit refresh bypasses every timestamp
  * shortcut; strict write/health paths still use their independent physical witnesses. */
 internal object DirectInventoryObservation {
-    data class Observation(val records: List<InventoryRecord>, val manifestsRead: Int, val reused: Int)
+    data class Observation(val records: List<InventoryRecord>, val manifestsRead: Int, val reused: Int, val categories: Set<String> = emptySet())
     private fun attrs(file: File): BasicFileAttributes =
         Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
@@ -44,7 +44,8 @@ internal object DirectInventoryObservation {
                 if (candidates.any { !ModTreePaths.valid(it) }) emptySet()
                 else candidates.filter { path -> candidates.none { it != path && path.startsWith("$it/") } }.toSet()
             }
-        fun boundaries(subtree: String?) = ModTreePaths.reviewManifests(root,subtree) { folder ->
+        val observedCategories = linkedSetOf<String>()
+        fun boundaries(subtree: String?) = ModTreePaths.reviewManifests(root,subtree, observedCategories) { folder ->
             if (force || subtree != null) false else {
                 val remembered = old[ModTreePaths.relative(root,folder)]?.evidence
                 remembered?.reusable == true && runCatching {
@@ -96,6 +97,9 @@ internal object DirectInventoryObservation {
         } else emptyList()
         require(unchanged.size + rows.size <= ModTreePaths.MAX_MOD_FOLDERS &&
             unchanged.sumOf { it.evidence?.size ?: 0L } + manifestBytes <= 32L * 1024 * 1024)
-        return Observation(unchanged + rows,read,reused)
+        val categories = if (scoped) prior!!.categories.filterNot { path ->
+            scopes.any { path == it || path.startsWith("$it/") }
+        }.toSet() + observedCategories else observedCategories
+        return Observation(unchanged + rows,read,reused, categories)
     }
 }

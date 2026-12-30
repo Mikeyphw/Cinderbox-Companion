@@ -91,4 +91,23 @@ class LocalInventoryIndexPolicyTest {
             assertEquals(0,removed.manifestsRead)
         } finally { root.deleteRecursively() }
     }
+    @Test fun directCategoryObservationCapturesEmptyFoldersButNeverModAssets() {
+        val root = Files.createTempDirectory("cb-ux05-categories").toFile()
+        try {
+            File(root,"Parent/Empty/Nested").mkdirs()
+            val mod = File(root,"Parent/Mod").apply { mkdirs() }
+            File(mod,"manifest.json").writeText("1")
+            File(mod,"assets/Nested").mkdirs()
+            fun parse(text: String) = ModManifest("Fixture","Author",text,"mod.id","")
+            val scope = binding(root.canonicalPath)
+            val first = DirectInventoryObservation.observe(root,null,true,parse=::parse)
+            assertEquals(setOf("Parent","Parent/Empty","Parent/Empty/Nested"),first.categories)
+            val image = InventoryIndexPolicy.reconcile(null,scope,first.records,categories=first.categories)
+            File(root,"Parent/Empty/Nested").delete()
+            val scoped = DirectInventoryObservation.observe(root,image,false,setOf("Parent/Empty/Nested"),::parse)
+            assertEquals(setOf("Parent","Parent/Empty"),scoped.categories)
+            assertEquals(0,scoped.manifestsRead)
+            assertEquals(first.records.map { it.mod.folderName },scoped.records.map { it.mod.folderName })
+        } finally { root.deleteRecursively() }
+    }
 }

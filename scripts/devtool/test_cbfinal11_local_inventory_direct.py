@@ -9,7 +9,7 @@ class LocalInventoryDirect(unittest.TestCase):
         manager = read('mods/ModFileManager.kt')
         vm = read('ui/viewmodels/ModManagerViewModel.kt')
         self.assertIn('@Volatile private var displaySnapshot', manager)
-        self.assertIn('DisplaySnapshot(revision, indexed ?: it)', manager)
+        self.assertIn('DisplaySnapshot(revision, indexed ?: it, categories)', manager)
         self.assertIn('cached.mods.filterNot', manager)
         entry = vm.split('fun setLocalInventoryVisible',1)[1].split('private fun reconcileInventoryChange',1)[0]
         self.assertNotIn('invalidateDisplayInventory', entry)
