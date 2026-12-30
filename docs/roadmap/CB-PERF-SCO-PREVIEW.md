@@ -21,7 +21,7 @@ physical qualification prior to default activation.
   caches; checksummed source/runtime keys, bounded history, scoped budget.
   Reuse CP10 disk index, no scan on each write. Cache source-only analysis of
   shared documents by exact source digest. Large analysis writes or repeated
-  source; compiled source only frequent large reads. Bounded LRU hot tiers,
+  source; compiled source for repeated large reads or highly compactable first-use documents of at least 128 KiB. Bounded LRU hot tiers,
   individual history eviction, persistent negative admission, and capacity enforcement on reopen.
 - SCO05/SCO06: observed literal Include graph retaining occurrence counts,
   cycle diagnostics, lexical token classifications and ordered-definition
@@ -47,7 +47,7 @@ Restart. Analysis alone: SmartContentOptimizerReplay=false. To disable both:
 SmartContentOptimizer=false and restart. CP Replay takes precedence for
 deserialization. Existing CP03–CP12 features remain independent.
 SCO compiled JSON removes only whitespace outside strings and comments, preserving every field, escape, raw numeric literal, comment, order, and trailing comma. Duplicate keys or nonstandard syntax bypass replay. Admission requires at least 16 KiB source,
-25% reduction, repeated occurrence, budget and exact serialized native model
+25% reduction, repeated occurrence (or at least 128 KiB and a positive sampled whitespace screen), budget and exact serialized native model
 parity with same CP runtime MVID+SMAPI+Newtonsoft+serializer settings profile+culture.
 Source identity and checksum validated on disk replay, fresh typed model each
 time. This does not prove gameplay parity for any semantic rewrite, which

@@ -69,6 +69,9 @@ internal static class ScoTests
         var persisted = new ScoCompiledReplay(Path.Combine(directory, "sco-compiled-fixture"));
         Check(persisted.TryReplay(compiledKey, baseline.GetType(), settings, out _), "persistent qualified replay");
         Check(replay.TryReplay(compiledKey, baseline.GetType(), settings, out var fresh) && !ReferenceEquals(fresh, compact), "fresh native models");
+        Check(ScoCompiledReplay.LargeCandidate(new string(' ', ScoCompiledReplay.FirstUseChars)) &&
+            !ScoCompiledReplay.LargeCandidate(new string('x', ScoCompiledReplay.FirstUseChars)) &&
+            !ScoCompiledReplay.LargeCandidate(padded), "large first-use adaptive admission");
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }

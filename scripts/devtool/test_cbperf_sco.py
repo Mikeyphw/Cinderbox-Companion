@@ -23,11 +23,13 @@ class ScoSource(unittest.TestCase):
         self.assertIn("ScoRuntime.ObserveJson(value, type)", cp)
         self.assertIn("if (runtime.mode != CpMode.Replay)", cp)
         self.assertIn("ScoRuntime.Qualify", cp)
+        self.assertIn("scope == 0 && (runtime.mode == CpMode.Replay", cp)
 
     def test_compaction_and_admission_scope(self):
         source = (MOD / "ScoCompiledReplay.cs").read_text()
         self.assertIn("CpJsonAdmission.ExactModelParity", source)
         self.assertIn("observed.TryGet(key", source)
+        self.assertIn("LargeCandidate(source)", source)
         self.assertIn("ScoCompiler.Compact(source)", source)
         self.assertIn("disk.TryReadRejection", source)
         self.assertIn("CpTokenCache.Key", source)

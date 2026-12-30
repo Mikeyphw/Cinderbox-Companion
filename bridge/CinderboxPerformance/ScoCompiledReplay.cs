@@ -15,6 +15,21 @@ internal sealed class ScoCompiledReplay(string directory)
     private readonly ScoRecent<string> refused = new(8192, 8192);
     private long hits, misses, stores, parityRefusals, failures, deferred, qualificationTicks, replayTicks, charsSaved;
     internal const int MinChars = 16384;
+    internal const int FirstUseChars = 128 * 1024;
+    // Cheap sampled evidence for large one-read-per-launch documents. This is
+    // admission economics only; Candidate and native parity remain the oracle.
+    internal static bool LargeCandidate(string source)
+    {
+        if (source.Length < FirstUseChars) return false;
+        int whitespace = 0, samples = 0;
+        int step = Math.Max(1, source.Length / 256);
+        for (int i = 0; i < source.Length; i += step)
+        {
+            samples++;
+            if (source[i] is ' ' or '\t' or '\r' or '\n') whitespace++;
+        }
+        return whitespace * 3 >= samples;
+    }
     internal static string Key(string identity, string source) =>
         CpTokenCache.Key("sco-compiled-v2|" + identity, source);
 
@@ -62,7 +77,10 @@ internal sealed class ScoCompiledReplay(string directory)
         if (refused.TryGet(key, out _) || disk.TryReadRejection(key, out _)) return;
         // Bounded repeated-source history and soft 200ms qualification budget.
         if (!observed.TryGet(key, out _))
-        { observed.Put(key, key, 1); deferred++; return; }
+        {
+            observed.Put(key, key, 1);
+            if (!LargeCandidate(source)) { deferred++; return; }
+        }
         if (qualificationTicks >= Stopwatch.Frequency / 5)
         { deferred++; return; }
         long start = Stopwatch.GetTimestamp();

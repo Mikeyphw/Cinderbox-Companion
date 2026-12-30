@@ -201,7 +201,8 @@ internal sealed class CpRuntime
         __state = null;
         ScoRuntime.ObserveJson(value, type);
         var runtime = active;
-        if (runtime == null || type != runtime.model || (scope == 0 && !ScoRuntime.CanReplay(type, value))) return true;
+        if (runtime == null || type != runtime.model ||
+            (scope == 0 && (runtime.mode == CpMode.Replay || !ScoRuntime.CanReplay(type, value)))) return true;
         __state = new ParseFrame(runtime, scope == 2);
         if (runtime.mode != CpMode.Replay)
         {
