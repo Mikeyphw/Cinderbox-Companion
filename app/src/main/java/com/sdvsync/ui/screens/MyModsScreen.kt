@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sdvsync.ui.components.CinderboxBrandTopBar
 import com.sdvsync.ui.policy.WorkspaceTab
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.mods.ModArchivePreview
 import com.sdvsync.mods.LocalSearchField
 import com.sdvsync.mods.LocalFolderRow

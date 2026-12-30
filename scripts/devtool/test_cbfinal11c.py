@@ -87,7 +87,7 @@ class Final11C(unittest.TestCase):
         screen = read("ui/screens/SmapiConsoleScreen.kt")
         self.assertIn("Upload SMAPI log?", screen)
         self.assertIn("setPrimaryClip", screen)
-        self.assertIn("engine.uploadCurrentLog()", screen)
+        self.assertIn("engine.uploadCurrentLog(target)", screen)
 
 if __name__ == "__main__": unittest.main()
 

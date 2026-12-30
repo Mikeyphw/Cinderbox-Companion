@@ -25,7 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 
 /** Primary-tab header: one identical, globally meaningful action on every tab.
  * No misleading destination-specific glyphs, no duplicate queue/history shortcuts.
@@ -45,7 +45,7 @@ fun CinderboxBrandTopBar(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(13.dp))
                 .background(Dark.Mint), contentAlignment = Alignment.Center) {
-                Text("♨", color = Dark.Accent, fontSize = 22.sp)
+                Text("♨", color = Dark.OnMint, fontSize = 22.sp)
             }
             Spacer(Modifier.width(9.dp))
             Column {

@@ -31,6 +31,9 @@ def main():
         if len(candidates) != 1:
             raise SystemExit('Expected exactly one Cinderbox SMAPI assembly in the pinned release')
         (refs / 'StardewModdingAPI.dll').write_bytes(candidates[0])
+        # Run isolated reflection/transport classification fixtures before packaging.
+        # The fixtures do not reference SMAPI or ship inside the bridge archive.
+        subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'bridge/CinderboxConsoleBridge.Tests/CinderboxConsoleBridge.Tests.csproj'), '-c', 'Release'], check=True)
         out = work / 'build'
         subprocess.run(['dotnet', 'build', str(PROJECT / 'CinderboxConsoleBridge.csproj'), '-c', 'Release', '-o', str(out), f'-p:SmapiReferenceDir={refs}'], check=True)
         dll = out / 'CinderboxConsoleBridge.dll'

@@ -11,6 +11,11 @@ public sealed class ModEntry : Mod
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly string session = Guid.NewGuid().ToString("N");
+    private const string BridgeVersion = "1.1.0";
+    private string queueStatus = "queue_probe_failed";
+    private string catalogStatus = "unavailable";
+    private string smapiAssembly = "unknown";
+    private string? transportStatus;
     private Action<string>? enqueue;
     private object? manager;
     private MethodInfo? getAll;
@@ -31,30 +36,36 @@ public sealed class ModEntry : Mod
     public override void Entry(IModHelper helper)
     {
         this.helper = helper;
+        // Report a failed runtime probe over Binder too, when Binder itself is available.
+        // The queue and command catalog are separate capabilities.
         try
         {
             var assembly = typeof(Mod).Assembly;
-            var core = assembly.GetType("StardewModdingAPI.Framework.SCore", true)!;
-            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
-            var singleton = core.GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null)
-                ?? throw new MissingMemberException("SCore.Instance");
-            var queue = core.GetField("RawCommandQueue", instance)?.GetValue(singleton)
-                ?? throw new MissingMemberException("SCore.RawCommandQueue");
-            if (queue.GetType().FullName != "StardewModdingAPI.Framework.CommandQueue") throw new NotSupportedException("Unexpected queue type");
-            var add = queue.GetType().GetMethod("Add", [typeof(string)]) ?? throw new MissingMethodException("CommandQueue.Add");
-            if (add.ReturnType != typeof(void)) throw new NotSupportedException("Unexpected queue signature");
-            enqueue = (Action<string>)add.CreateDelegate(typeof(Action<string>), queue);
-            manager = core.GetField("CommandManager", instance)?.GetValue(singleton) ?? throw new MissingMemberException("SCore.CommandManager");
-            getAll = manager.GetType().GetMethod("GetAll", Type.EmptyTypes) ?? throw new MissingMethodException("CommandManager.GetAll");
-            helper.Events.GameLoop.UpdateTicked += OnTick;
-            _ = Task.Run(PollLoop);
-            Monitor.Log("Companion console bridge initialized (Binder; no network listener).", LogLevel.Info);
+            smapiAssembly = assembly.GetName().Version?.ToString() ?? "unknown";
+            var probe = RuntimeCompatibility.Probe(assembly);
+            queueStatus = probe.QueueStatus;
+            enqueue = probe.Enqueue;
+            manager = probe.Manager;
+            getAll = probe.GetAll;
+            catalogStatus = getAll == null || enqueue == null ? "unavailable" : "pending";
+            if (enqueue != null)
+            {
+                try { helper.Events.GameLoop.UpdateTicked += OnTick; }
+                catch { enqueue = null; queueStatus = "tick_hook_failed"; catalogStatus = "unavailable"; }
+            }
         }
-        catch (Exception ex)
-        {
-            enqueue = null;
-            Monitor.Log($"Companion console bridge unsupported: {ex.GetType().Name}. Log viewer remains available.", LogLevel.Warn);
-        }
+        catch { enqueue = null; queueStatus = "queue_probe_failed"; }
+        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus}",
+            enqueue == null ? LogLevel.Warn : LogLevel.Info);
+        _ = Task.Run(PollLoop);
+    }
+
+    private void ReportTransport(string code)
+    {
+        if (transportStatus == code) return;
+        transportStatus = code;
+        // Fixed diagnostic identifiers only: no raw exceptions, paths or command arguments.
+        Monitor.Log($"CB_CONSOLE_BRIDGE transport={code}", code == "reachable" ? LogLevel.Info : LogLevel.Warn);
     }
 
     private void OnTick(object? sender, UpdateTickedEventArgs e)
@@ -63,7 +74,7 @@ public sealed class ModEntry : Mod
         lock (gate)
         {
             lastTick = Now;
-            if (Now - lastCatalog > 10_000 || lastCatalog == 0)
+            if (getAll != null && (Now - lastCatalog > 10_000 || lastCatalog == 0))
             {
                 try
                 {
@@ -81,9 +92,9 @@ public sealed class ModEntry : Mod
                         if (budget > 48_000 || entries.Count >= 512) break;
                         entries.Add(new { name, description = doc });
                     }
-                    catalog = entries.ToArray(); lastCatalog = Now;
+                    catalog = entries.ToArray(); lastCatalog = Now; catalogStatus = "ready";
                 }
-                catch { catalog = []; lastCatalog = Now; }
+                catch { catalog = []; lastCatalog = Now; catalogStatus = "unavailable"; }
             }
             if (pending is not { } request) return;
             pending = null;
@@ -94,7 +105,7 @@ public sealed class ModEntry : Mod
             {
                 enqueue(request.Command);
                 ack = "queued";
-                Monitor.Log("Companion command submitted to SMAPI queue: " + request.Command, LogLevel.Trace);
+                Monitor.Log("Companion command accepted by SMAPI queue.", LogLevel.Trace);
             }
             catch (Exception ex) { Monitor.Log("Companion queue rejected: " + ex.GetType().Name, LogLevel.Warn); }
         }
@@ -113,14 +124,20 @@ public sealed class ModEntry : Mod
                 lock (gate) {
                     sentAck = ackId;
                     sendCatalog = lastCatalogSent == 0 || Now - lastCatalogSent > 5_000;
-                    request = JsonSerializer.Serialize(new { version = 1, session, ready = lastTick != 0 && Now - lastTick < 2_000 && pending == null, catalog = sendCatalog ? catalog : null, ackId, ack });
+                    request = JsonSerializer.Serialize(new {
+                        version = 1, session, ready = enqueue != null && lastTick != 0 && Now - lastTick < 2_000 && pending == null,
+                        bridge = new { version = BridgeVersion, smapiAssembly, queue = queueStatus, catalog = catalogStatus },
+                        catalog = sendCatalog && catalogStatus == "ready" ? catalog : null, ackId, ack
+                    });
                 }
                 using var reply = JsonDocument.Parse(AndroidBinder.Poll(request));
                 var root = reply.RootElement;
-                if (root.GetProperty("version").GetInt32() != 1) throw new InvalidOperationException("Protocol mismatch");
+                if (root.GetProperty("version").GetInt32() != 1) throw new BridgeTransportException("protocol_mismatch");
+                bool replyEnabled = root.GetProperty("enabled").GetBoolean();
+                ReportTransport("reachable");
                 lock (gate)
                 {
-                    enabled = root.GetProperty("enabled").GetBoolean();
+                    enabled = replyEnabled && enqueue != null;
                     if (sendCatalog && enabled) lastCatalogSent = Now;
                     if (ackId == sentAck) ackId = ack = null;
                     if (!enabled) { pending = null; delay = 2_000; }
@@ -138,7 +155,12 @@ public sealed class ModEntry : Mod
                     }
                 }
             }
-            catch (Exception) { lock (gate) { enabled = false; pending = null; } delay = 3_000; }
+            catch (Exception error)
+            {
+                lock (gate) { enabled = false; pending = null; }
+                ReportTransport(error is JsonException or KeyNotFoundException ? "protocol_mismatch" : AndroidBinder.FailureCode(error));
+                delay = 3_000;
+            }
             try { await Task.Delay(delay, stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }

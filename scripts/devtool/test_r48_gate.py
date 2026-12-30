@@ -65,7 +65,7 @@ class EvidenceTests(unittest.TestCase):
         for tag in ('cbfinal09.downloads.options', 'cbfinal09.downloads.operations'):
             self.assertIn(f'onNodeWithTag("{tag}")', test)
             self.assertIn(f'testTag("{tag}")', downloads)
-        self.assertIn('onNodeWithText("Dark · default").performScrollTo().assertIsDisplayed()', test)
+        self.assertIn('onNodeWithText(if (android.os.Build.VERSION.SDK_INT >= 31) "Material You · dark" else "Dark · default").performScrollTo().assertIsDisplayed()', test)
         self.assertNotIn('onNodeWithText("Connections, preferences and support.")', test)
         self.assertNotIn('onNodeWithText("Open operation center")', test)
         self.assertEqual(r48_capture.validated_checkpoint(r48_capture.TESTS[2], b'open_app_preferences'), 'open_app_preferences')

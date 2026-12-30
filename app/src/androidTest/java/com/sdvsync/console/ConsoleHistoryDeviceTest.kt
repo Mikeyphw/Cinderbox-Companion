@@ -29,6 +29,25 @@ class ConsoleHistoryDeviceTest {
         } finally { file.delete() }
     }
 
+    @Test fun completeSnapshotRoundTripRejectsReplacedFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, "console-upload-${UUID.randomUUID()}")
+        val replacement = File(context.cacheDir, "console-replacement-${UUID.randomUUID()}")
+        val source = "Desktop ErrorLogs"
+        try {
+            file.writeText("SMAPI header\nold line\n")
+            val observed = FileInputStream(file).use { ConsoleLogFiles.window(it, source) }
+            file.appendText("new line\n")
+            val snapshot = FileInputStream(file).use { ConsoleLogFiles.completeUpload(it, source) }
+            val encoded = ConsoleLogFiles.encodeComplete(snapshot)
+            assertArrayEquals(file.readBytes(), ConsoleLogFiles.decodeComplete(encoded).verifiedBytes(observed))
+            assertTrue(runCatching { ConsoleLogFiles.decodeComplete(encoded + byteArrayOf(1)) }.isFailure)
+            replacement.writeBytes(file.readBytes())
+            val different = FileInputStream(replacement).use { ConsoleLogFiles.completeUpload(it, source) }
+            assertTrue(runCatching { different.verifiedBytes(observed) }.isFailure)
+        } finally { file.delete(); replacement.delete() }
+    }
+
     @Test fun historySurvivesReopenAndClearRetainsOnlyCurrent() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val folder = File(context.cacheDir, "console-history-${UUID.randomUUID()}")

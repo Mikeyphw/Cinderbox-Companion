@@ -36,15 +36,17 @@ class Final11B(unittest.TestCase):
         self.assertEqual(service.count("engine.acquire()"), 1)
         self.assertIn("ConsoleShortcutActivity.openConsoleIntent", service)
 
-    def test_log_location_and_crash_precedence(self):
+    def test_log_location_and_explicit_kind(self):
         files = read("console/ConsoleLogFiles.kt")
         access = read("console/ConsoleLogAccess.kt")
         self.assertIn('DESKTOP("Desktop ErrorLogs", "desktop/ErrorLogs")', files)
         self.assertIn('val names = listOf(CRASH, NAME)', files)
         self.assertIn('const val CRASH = "SMAPI-crash.txt"', files)
-        self.assertIn('names.map { File(Location.DESKTOP.folder(), it) }', files)
-        self.assertIn("ConsoleLogFiles.names.firstNotNullOfOrNull", access)
-        self.assertIn("ConsoleLogFiles.priority(it.log)", access)
+        self.assertIn('kind?.let { listOf(it.filename) } ?: names', files)
+        self.assertIn('File(Location.DESKTOP.folder(), it)', files)
+        self.assertIn("found[kind.filename]", access)
+        self.assertIn("ConsoleLogFiles.discover(selection.kind)", access)
+        self.assertNotIn("ConsoleLogFiles.priority(it.log)", access)
 
     def test_profile_compatibility_advisory_only(self):
         self.assertIn("compatibilityAdvisory = true", read("mods/AdvancedLoadoutPolicy.kt"))

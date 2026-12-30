@@ -149,7 +149,7 @@ class UxNativeFixtureCaptureTest {
     @Test fun captureGameSteamConnectedUiPreview() {
         // TRUE is a presentation parameter only. The Steam service is still OFFLINE.
         rule.setContent {
-            SdvSyncTheme {
+            SdvSyncTheme(dynamicColor = false) {
                 FixtureMainShell(BottomTab.DOWNLOAD) {
                     ApprovedGameScreen(
                         isSteamConnected = true,
@@ -169,7 +169,7 @@ class UxNativeFixtureCaptureTest {
     @Test fun captureSavesCloudConnectedUiPreviewWithoutCloudAccess() {
         // The visible tab is presentational. DashboardViewModel still reports OFFLINE.
         rule.setContent {
-            SdvSyncTheme {
+            SdvSyncTheme(dynamicColor = false) {
                 FixtureMainShell(BottomTab.SAVES) {
                     ApprovedSavesScreen(
                         isSteamConnected = true,
@@ -198,7 +198,7 @@ class UxNativeFixtureCaptureTest {
             pictureUrl = null, endorsements = 14, downloads = 420
         )
         rule.setContent {
-            SdvSyncTheme {
+            SdvSyncTheme(dynamicColor = false) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
                 ApprovedModDetailContent(
                     mod = fixture, files = emptyList(),

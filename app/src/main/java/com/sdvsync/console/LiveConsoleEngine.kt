@@ -7,8 +7,21 @@ import kotlinx.coroutines.flow.*
 import java.io.File
 
 internal enum class ConsoleStatus { IDLE, DISCOVERING, WATCHING, NO_LOG, PAUSED }
+internal data class ConsoleUploadTarget(
+    val selection: ConsoleSelection, val observation: ConsoleObservation, val sessionId: String
+) {
+    fun sameSource(other: ConsoleUploadTarget?): Boolean = other != null &&
+        selection == other.selection && sessionId == other.sessionId &&
+        observation.provider == other.observation.provider &&
+        observation.documentUri == other.observation.documentUri &&
+        observation.log.source == other.observation.log.source &&
+        observation.log.identity == other.observation.log.identity
+}
+
 internal data class LiveConsoleState(
     val mode: ConsoleMode = ConsoleMode.AUTO,
+    val kind: ConsoleLogKind = ConsoleLogKind.LIVE,
+    val uploadTarget: ConsoleUploadTarget? = null,
     val status: ConsoleStatus = ConsoleStatus.IDLE,
     val provider: String? = null,
     val current: ConsoleSession? = null,
@@ -29,7 +42,7 @@ internal class LiveConsoleEngine(context: Context) {
     private val paused = MutableStateFlow(false)
     private val control = MutableStateFlow(0L)
     private val purge = MutableStateFlow(0L)
-    private val _state = MutableStateFlow(LiveConsoleState(mode = selection.value.mode))
+    private val _state = MutableStateFlow(LiveConsoleState(mode = selection.value.mode, kind = selection.value.kind))
     val state: StateFlow<LiveConsoleState> = _state.asStateFlow()
 
     private data class Config(val selected: ConsoleSelection, val active: Boolean, val paused: Boolean,
@@ -59,7 +72,7 @@ internal class LiveConsoleEngine(context: Context) {
                 if (config.selected != lastSelection) {
                     archive(tracker.end("Source changed"))
                     lastSelection = config.selected
-                    _state.update { it.copy(mode = config.selected.mode, current = null, provider = null,
+                    _state.update { it.copy(mode = config.selected.mode, kind = config.selected.kind, current = null, provider = null, uploadTarget = null,
                         history = history, sourceError = null) }
                 }
                 if (config.purge != cleared) {
@@ -80,8 +93,9 @@ internal class LiveConsoleEngine(context: Context) {
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
                     currentCoroutineContext().ensureActive()
+                    if (selection.value != config.selected) break
                     if (observation == null) {
-                        _state.update { it.copy(status = ConsoleStatus.NO_LOG,
+                        _state.update { it.copy(status = ConsoleStatus.NO_LOG, uploadTarget = null,
                             sourceError = if (config.selected.mode == ConsoleMode.AUTO) null
                                 else "Selected log unavailable. Reopen it or switch to automatic discovery.") }
                     } else {
@@ -93,7 +107,8 @@ internal class LiveConsoleEngine(context: Context) {
                             history = history.filterNot { it.id == result.current.id }.take(ConsoleHistory.LIMIT - 1)
                         }
                         _state.update { it.copy(status = ConsoleStatus.WATCHING, provider = observation.provider,
-                            current = result.current, history = history, sourceError = null) }
+                            current = result.current, history = history, sourceError = null,
+                            uploadTarget = ConsoleUploadTarget(config.selected, observation, result.current.id)) }
                     }
                     delay(if (observation?.provider == "Root") 2500L else if (observation == null) 3000L else 1200L)
                 }
@@ -107,25 +122,34 @@ internal class LiveConsoleEngine(context: Context) {
         val released = java.util.concurrent.atomic.AtomicBoolean(false)
         return AutoCloseable { if (released.compareAndSet(false, true)) consumers.update { (it - 1).coerceAtLeast(0) } }
     }
-    fun select(mode: ConsoleMode, uri: Uri? = null) {
-        val next = runCatching { access.select(mode, uri) }.getOrNull()
+    fun selectKind(kind: ConsoleLogKind) {
+        val selected = selection.value
+        if (selected.mode == ConsoleMode.TREE) select(ConsoleMode.TREE, selected.uri?.let(Uri::parse), kind)
+        else select(ConsoleMode.AUTO, kind = kind)
+    }
+    fun select(mode: ConsoleMode, uri: Uri? = null, kind: ConsoleLogKind = selection.value.kind) {
+        val next = runCatching { access.select(mode, uri, kind) }.getOrNull()
         if (next == null) {
             _state.update { it.copy(sourceError = "Choose a SMAPI log or an exact Cinderbox ErrorLogs folder.") }
             return
         }
         access.requestDiscovery()
         selection.value = next
+        _state.update { it.copy(mode = next.mode, kind = next.kind, uploadTarget = null) }
         paused.value = false
         control.update { it + 1 }
     }
     fun pause(hold: Boolean) { paused.value = hold }
     fun retry() { access.requestDiscovery(); control.update { it + 1 } }
-    suspend fun uploadCurrentLog(): String {
-        val selected = selection.value
-        val provider = state.value.provider
-        require(state.value.current != null && state.value.status != ConsoleStatus.NO_LOG) { "No readable live log" }
-        val bytes = access.completeLog(selected, provider)
-        check(selection.value == selected) { "Log source changed; retry" }
+    suspend fun uploadCurrentLog(target: ConsoleUploadTarget): String {
+        fun checkTarget() {
+            require(selection.value == target.selection && target.sameSource(state.value.uploadTarget)) {
+                "Log source changed; reopen upload confirmation"
+            }
+        }
+        checkTarget()
+        val bytes = access.completeLog(target.selection, target.observation)
+        checkTarget()
         return SmapiLogUploader.upload(bytes)
     }
     fun clearHistory() { purge.update { it + 1 } }

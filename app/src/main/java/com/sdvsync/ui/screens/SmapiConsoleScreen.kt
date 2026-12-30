@@ -33,7 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sdvsync.console.*
 import com.sdvsync.BuildConfig
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -112,7 +112,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
     var menuOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     var clearOpen by remember { mutableStateOf(false) }
-    var uploadConfirm by remember { mutableStateOf(false) }
+    var uploadConfirm by remember { mutableStateOf<ConsoleUploadTarget?>(null) }
     var uploading by remember { mutableStateOf(false) }
     var uploadedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var uploadError by remember { mutableStateOf<String?>(null) }
@@ -121,21 +121,21 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
         (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
             .setPrimaryClip(ClipData.newPlainText("SMAPI log URL", url))
     }
-    if (uploadConfirm) AlertDialog(onDismissRequest = { uploadConfirm = false },
+    uploadConfirm?.let { target -> AlertDialog(onDismissRequest = { uploadConfirm = null },
         title = { Text("Upload SMAPI log?") },
-        text = { Text("Uploads the complete current log (up to 8 MiB) to smapi.io. Anyone with the link can view it; logs may contain personal information. The link will be copied to your clipboard.") },
+        text = { Text("Uploads the complete selected log (up to 8 MiB): ${if (target.selection.mode == ConsoleMode.DOCUMENT) "Selected document" else target.selection.kind.filename} · ${target.observation.provider}. Sends it to smapi.io. Anyone with the link can view it; logs may contain personal information. The link will be copied to your clipboard.") },
         confirmButton = { TextButton(onClick = {
-            uploadConfirm = false; uploading = true; uploadError = null; uploadedUrl = null
+            uploadConfirm = null; uploading = true; uploadError = null; uploadedUrl = null
             uploadScope.launch {
                 try {
-                    uploadedUrl = engine.uploadCurrentLog()
+                    uploadedUrl = engine.uploadCurrentLog(target)
                     copyUrl(requireNotNull(uploadedUrl))
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { uploadError = "Upload or clipboard failed. Check the log, storage access and internet connection; retry if needed." }
+                catch (_: Exception) { uploadError = "Upload failed or the log changed. Reopen the upload confirmation and check storage access and internet." }
                 finally { uploading = false }
             }
         }) { Text("Upload and copy URL") } },
-        dismissButton = { TextButton(onClick = { uploadConfirm = false }) { Text("Cancel") } })
+        dismissButton = { TextButton(onClick = { uploadConfirm = null }) { Text("Cancel") } }) }
     val archive = state.history.firstOrNull { it.id == historicalId }
     val selected = archive ?: state.current
     val historical = archive != null
@@ -188,6 +188,13 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             Box {
                 InlineAction(Icons.Outlined.MoreVert, "Console options", true, { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ConsoleLogKind.entries.forEach { kind ->
+                        val label = if (kind == ConsoleLogKind.LIVE) "Live log" else "Crash log"
+                        val selectedKind = state.mode != ConsoleMode.DOCUMENT && state.kind == kind
+                        DropdownMenuItem(text = { Text(label + (if (selectedKind) " ✓" else "")) }, onClick = {
+                            menuOpen = false; historicalId = null; engine.selectKind(kind)
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Automatic log discovery") }, onClick = {
                         menuOpen = false; historicalId = null; engine.select(ConsoleMode.AUTO)
                     })
@@ -196,9 +203,8 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
                         menuOpen = false; historicalId = null; folderPicker.launch(null)
                     })
                     DropdownMenuItem(text = { Text(if (uploading) "Uploading log…" else "Upload log to smapi.io") },
-                        enabled = !BuildConfig.CBNX_LAB && !historical && selected != null &&
-                            state.status != ConsoleStatus.NO_LOG && !uploading,
-                        onClick = { menuOpen = false; uploadConfirm = true })
+                        enabled = !BuildConfig.CBNX_LAB && !historical && state.uploadTarget != null && !uploading,
+                        onClick = { menuOpen = false; uploadConfirm = state.uploadTarget })
                     DropdownMenuItem(text = { Text("Retry log access") }, onClick = { menuOpen = false; engine.retry() })
                 }
             }
@@ -210,7 +216,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             state.status == ConsoleStatus.NO_LOG -> "No readable SMAPI log found"
             else -> "Discovering SMAPI logs…"
         }
-        Text(status, color = if (state.status == ConsoleStatus.NO_LOG && !historical) Dark.Warn else Dark.Muted,
+        Text(if (historical) status else "$status · ${if (state.mode == ConsoleMode.DOCUMENT) "Selected document" else state.kind.filename}", color = if (state.status == ConsoleStatus.NO_LOG && !historical) Dark.Warn else Dark.Muted,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbfinal11.console.status"))
         if (!BuildConfig.CBNX_LAB) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -269,7 +275,7 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             items(visible) { (line, severity) ->
                 Text(line, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     color = when (severity) {
-                        LogLevel.ERROR -> MaterialTheme.colorScheme.error
+                        LogLevel.ERROR -> Dark.Danger
                         LogLevel.WARN -> Dark.Warn
                         LogLevel.TRACE, LogLevel.DEBUG -> Dark.Muted
                         else -> Dark.Ink
@@ -309,13 +315,33 @@ fun SmapiConsoleScreen(onBack: (() -> Unit)?) {
             }) { Text("Review performance mod installation") }
             performanceInstallMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (commandState.ready) "Command bridge ready" else if (commandState.connected) "Game not ready" else "Command bridge", modifier = Modifier.weight(1f))
+                Text(when {
+                    commandState.ready -> "Command bridge ready"
+                    commandState.diagnostics?.allowsCommands == false -> "Bridge incompatible"
+                    commandState.connected -> "Game not ready"
+                    else -> "Command bridge"
+                }, modifier = Modifier.weight(1f))
                 Switch(checked = commandState.enabled, onCheckedChange = { consoleCommands.enable(it) })
             }
             if (commandState.enabled) {
                 Text(commandState.feedback, color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                if (!commandState.connected) {
-                    Text("Install Cinderbox Console Bridge in Mods and restart Cinderbox.", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                val diagnostic = commandState.diagnostics
+                if (commandState.connected) {
+                    if (diagnostic != null) {
+                        Text(diagnostic.label, style = MaterialTheme.typography.bodySmall)
+                        Text(diagnostic.queueMessage,
+                            color = if (diagnostic.allowsCommands) Dark.Muted else Dark.Warn,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cbsc01.bridge.compatibility"))
+                        if (diagnostic.catalog == BridgeCatalogStatus.UNAVAILABLE || diagnostic.catalog == BridgeCatalogStatus.UNKNOWN)
+                            Text("Command suggestions unavailable; commands can still be entered manually when ready.",
+                                color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                    } else Text("Legacy bridge · no runtime diagnostics", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                val upgradeLegacy = commandState.connected && diagnostic == null
+                if (!commandState.connected || upgradeLegacy) {
+                    Text(if (upgradeLegacy) "Update to bundled bridge ${BridgeDiagnostics.BUNDLED_VERSION} for compatibility diagnostics, then restart Cinderbox."
+                        else "Install and enable the bridge mod, then restart Cinderbox. If installed, check SMAPI logs for CB_CONSOLE_BRIDGE diagnostic codes.",
+                        color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
                     if (hasBridgeAsset) TextButton(enabled = !stagingBridge, onClick = {
                         stagingBridge = true
                         uploadScope.launch {

@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sdvsync.BuildConfig
 import com.sdvsync.ui.components.CinderboxBrandTopBar
-import com.sdvsync.ui.theme.CinderboxDarkTokens as Dark
+import com.sdvsync.ui.theme.CinderboxColors as Dark
 import com.sdvsync.ui.viewmodels.SettingsState
 import com.sdvsync.ui.viewmodels.SettingsViewModel
 import org.koin.androidx.compose.koinViewModel

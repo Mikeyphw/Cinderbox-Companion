@@ -27,7 +27,7 @@ assert 'queryGameProcessStatus()' in shizuku and 'withTimeoutOrNull(2500L)' in s
 # FINAL06 adds exact restore, snapshot export and config read to the existing
 # descriptor transport. FINAL08 also carries config-presence metadata in the inventory.
 # FINAL11 adds the bounded read-only console endpoint and invalidates old UserServices.
-assert '.version(11)' in shizuku
+assert '.version(12)' in shizuku
 assert 'byte[] readSmapiConsoleWindow() = 16;' in aidl
 assert 'Shizuku.pingBinder()' in shizuku and 'Shizuku.checkSelfPermission()' in shizuku
 assert 'fun fromProviders(shizukuCode: Int?, rootFallback:' in probe

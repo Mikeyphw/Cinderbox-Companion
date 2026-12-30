@@ -1,7 +1,7 @@
 {
   "Name": "Cinderbox Console Bridge",
   "Author": "Mikeyphw",
-  "Version": "1.0.0",
+  "Version": "1.1.0",
   "Description": "Local authenticated command transport for Cinderbox Companion.",
   "UniqueID": "Mikeyphw.CinderboxConsoleBridge",
   "EntryDll": "CinderboxConsoleBridge.dll",

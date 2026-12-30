@@ -14,6 +14,10 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /** Fixed, narrow Cinderbox candidates. No arbitrary privileged paths or recursive walk. */
+internal enum class ConsoleLogKind(val filename: String) {
+    LIVE("SMAPI-latest.txt"), CRASH("SMAPI-crash.txt")
+}
+
 internal object ConsoleLogFiles {
     const val NAME = "SMAPI-latest.txt"
     const val CRASH = "SMAPI-crash.txt"
@@ -51,7 +55,7 @@ internal object ConsoleLogFiles {
     }
 
     const val MAX_UPLOAD_BYTES = 8 * 1024 * 1024
-    private fun fixedFile(): File? = names.map { File(Location.DESKTOP.folder(), it) }.firstOrNull { file ->
+    private fun fixedFile(kind: ConsoleLogKind?): File? = (kind?.let { listOf(it.filename) } ?: names).map { File(Location.DESKTOP.folder(), it) }.firstOrNull { file ->
         runCatching {
             require(CinderboxLabBoundary.isPrivate(file))
             PlatformStoragePaths.inspect(file).safe && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)
@@ -64,8 +68,8 @@ internal object ConsoleLogFiles {
         return try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
     }
 
-    fun discover(): LogWindow? {
-        val file = fixedFile() ?: return null
+    fun discover(kind: ConsoleLogKind? = null): LogWindow? {
+        val file = fixedFile(kind) ?: return null
         return runCatching {
             ParcelFileDescriptor.AutoCloseInputStream(openFixed(file)).use { input ->
                 window(input, source(Location.DESKTOP, file.name))
@@ -74,20 +78,23 @@ internal object ConsoleLogFiles {
     }
 
     /** Explicit upload only: a fixed read-only descriptor, never the trimmed console tail. */
-    fun openUpload(): ParcelFileDescriptor {
+    fun openUpload(kind: ConsoleLogKind? = null): ParcelFileDescriptor {
         require(!BuildConfig.CBNX_LAB)
-        return openFixed(requireNotNull(fixedFile()) { "No readable SMAPI log" })
+        return openFixed(requireNotNull(fixedFile(kind)) { "No readable SMAPI log" })
     }
 
-    fun completeUpload(input: FileInputStream): ByteArray {
-        require(OsConstants.S_ISREG(Os.fstat(input.fd).st_mode)) { "Log is not a regular file" }
+    fun completeUpload(input: FileInputStream): ByteArray = completeUpload(input, "").bytes
+
+    fun completeUpload(input: FileInputStream, source: String): CompleteConsoleLog {
+        val stat = Os.fstat(input.fd)
+        require(OsConstants.S_ISREG(stat.st_mode)) { "Log is not a regular file" }
         val channel = input.channel
         val size = channel.size()
         require(size in 1L..MAX_UPLOAD_BYTES.toLong()) { "Log is empty or exceeds 8 MiB" }
         val bytes = readExactly(channel, 0, size.toInt())
-        require(channel.size() >= size && readExactly(channel, 0, minOf(bytes.size, 512))
-            .contentEquals(bytes.copyOf(minOf(bytes.size, 512)))) { "Log changed during read; retry" }
-        return bytes
+        require(channel.size() == size && readExactly(channel, 0, bytes.size).contentEquals(bytes) &&
+            channel.size() == size) { "Log changed during read; retry" }
+        return CompleteConsoleLog(source, "${stat.st_dev}:${stat.st_ino}", bytes)
     }
 
     /** Read the prefix and a bounded tail from the same descriptor; reopen at every poll. */
@@ -148,8 +155,32 @@ internal object ConsoleLogFiles {
     }
 
     /** Binder has no caller-specified filename and cannot run in the isolated lab. */
-    fun privileged(): ByteArray {
+    const val MAX_UPLOAD_RESPONSE = MAX_UPLOAD_BYTES + 4096
+
+    fun encodeComplete(log: CompleteConsoleLog): ByteArray = ByteArrayOutputStream().also { buffer ->
+        DataOutputStream(buffer).use { out ->
+            out.writeInt(1); out.writeUTF(log.source); out.writeUTF(log.identity)
+            out.writeInt(log.bytes.size); out.write(log.bytes)
+        }
+    }.toByteArray().also { require(it.size <= MAX_UPLOAD_RESPONSE) }
+
+    fun decodeComplete(data: ByteArray): CompleteConsoleLog {
+        require(data.size in 1..MAX_UPLOAD_RESPONSE)
+        return DataInputStream(ByteArrayInputStream(data)).use { input ->
+            require(input.readInt() == 1)
+            val source = input.readUTF()
+            require(names.any { source == ConsoleLogFiles.source(Location.DESKTOP, it) })
+            val identity = input.readUTF()
+            val size = input.readInt()
+            require(size in 1..MAX_UPLOAD_BYTES)
+            val bytes = ByteArray(size).also(input::readFully)
+            require(input.read() == -1)
+            CompleteConsoleLog(source, identity, bytes)
+        }
+    }
+
+    fun privileged(kind: ConsoleLogKind? = null): ByteArray {
         require(!BuildConfig.CBNX_LAB)
-        return encode(discover())
+        return encode(discover(kind))
     }
 }

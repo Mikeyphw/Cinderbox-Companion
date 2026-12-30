@@ -56,6 +56,7 @@ def verify() -> dict:
     coordinator = (ROOT / 'app/src/main/java/com/sdvsync/download/R43BUpdateCoordinator.kt').read_text()
     policy = json.loads((ROOT / 'docs/security/M3_RELEASE_POLICY.json').read_text())
     active_function = theme.split('fun SdvSyncTheme(', 1)[-1]
+    dynamic = (THEME / 'CinderboxMaterialColors.kt').read_text()
     frozen_tokens = {
         'Background': '#101915', 'Paper': '#1B2922', 'Paper2': '#22362B',
         'Ink': '#ECF5E9', 'Muted': '#ACBDB0', 'Line': '#324739',
@@ -73,7 +74,7 @@ def verify() -> dict:
     checks = {
         'frozen_dark_colors': all(declared.get(k) == v for k, v in frozen_tokens.items()),
         'dark_color_scheme': 'val colorScheme = darkColorScheme(' in tokens,
-        'effective_single_dark_scheme': 'colorScheme = CinderboxDarkTokens.colorScheme' in active_function,
+        'effective_single_dark_scheme': all(x in active_function for x in ('colorScheme = scheme', 'CinderboxDarkTokens.colorScheme', 'LocalContentColor provides scheme.onBackground')) and 'dynamicDarkColorScheme(context)' in dynamic,
         'approved_typography_and_shapes': 'typography = R44ProductTypography' in active_function and 'shapes = R44ProductShapes' in active_function,
         'no_legacy_theme_selection': all(x not in active_function for x in ('LightColorScheme', 'DarkColorScheme', 'EarthyLightColorScheme', 'EarthyDarkColorScheme', 'if (style', 'if (darkTheme')),
         'local_first_start': local_first_start(activity, navigation),
@@ -91,7 +92,7 @@ def verify() -> dict:
         else:
             ratios[label] = 0.0
         checks['contrast_' + label] = ratios[label] >= 4.5
-    paths = [THEME / 'CinderboxDarkTokens.kt', THEME / 'Theme.kt',
+    paths = [THEME / 'CinderboxDarkTokens.kt', THEME / 'Theme.kt', THEME / 'CinderboxMaterialColors.kt',
              THEME / 'AppearancePreferences.kt',
              ROOT / 'app/src/main/java/com/sdvsync/MainActivity.kt',
              navigation_path,
