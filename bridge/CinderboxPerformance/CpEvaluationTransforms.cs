@@ -48,6 +48,20 @@ internal static class CpEvaluationTransforms
         return true;
     }
 
+    internal static bool PatchFlatPreparation(List<CodeInstruction> list, MethodInfo split, MethodInfo name,
+        Type patch, MethodInfo prepare, MethodInfo complete)
+    {
+        var splits = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, split) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, patch) && Clean(list, i, 2)).ToArray();
+        var names = Enumerable.Range(0, list.Count).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, name) &&
+            Clean(list, i, 1)).ToArray();
+        if (splits.Length != 1 || names.Length != 1 || names[0] <= splits[0] + 1) return false;
+        Call(list[splits[0]], prepare.MakeGenericMethod(patch)); Nop(list[splits[0] + 1]);
+        Call(list[names[0]], complete.MakeGenericMethod(patch)); return true;
+    }
+
     internal static bool PatchLexicalArray(List<CodeInstruction> list, MethodInfo parse, Type lex, MethodInfo replacement)
     {
         var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>

@@ -11,6 +11,16 @@ namespace CinderboxPerformance;
 // CP01/02's AttemptLoad/JSON ownership is not touched.
 internal sealed class CpIncludeRuntime
 {
+    private ScoFlatIncludeRuntime? flat;
+    private static ScoFlatIncludeRuntime? flatFallback;
+    private string flatReason = "disabled", literalPlanReason = "disabled";
+    private MethodInfo? literalParser;
+    private MethodBase[] literalGuards = [];
+    private Func<object, bool>? noMigrations;
+    private Func<string, object, object>? makeLiteralPlan;
+    private long literalPlanHits, literalPlanBypasses;
+    private static readonly char[] LiteralSpecial = ['{', '}', ':', '|'];
+    [ThreadStatic] private static bool flatScope, literalPlanScope;
     private const string Owner = "Mikeyphw.CinderboxPerformance.CP10";
     private const string SupportedBuild = "2.9.1+b2d750f944dff2c0a540a02dd2af653b09e378c4";
     private static readonly Guid SupportedMvid = new("d26326d5-5063-4482-a4b9-474ca1d7f1b1");
@@ -105,6 +115,10 @@ internal sealed class CpIncludeRuntime
             if (structural) adapter.InstallStructure(lexer, Need);
             if (optimizeConstruction && adapter.lexicalInstalled)
             {
+                adapter.flat = ScoFlatIncludeRuntime.Create(loader, Need("ConfigModels.PatchConfig"),
+                    Path.Combine(helper.DirectoryPath, "cache", "sco-flat-include-v1"), SupportedBuild + "|" + SupportedMvid);
+                if (adapter.flat != null) flatFallback = adapter.flat;
+                else adapter.flatReason = "unqualified native preparation";
                 try { adapter.harmony.Patch(load, transpiler: Hook(nameof(ConstructionTranspiler))); }
                 catch (Exception ex) { adapter.constructionReason = "refused: " + ex.GetType().Name; }
                 adapter.InstallPathSplits(loader);
@@ -112,6 +126,7 @@ internal sealed class CpIncludeRuntime
                 adapter.InstallValidationGetters();
                 adapter.InstallConditionOrder(loader);
                 adapter.InstallLexicalArrays(loader, Need);
+                adapter.InstallLiteralPlan(Need);
             }
             reason = adapter.lexicalReason + "; " + adapter.validationReason + "; structure: " + adapter.structureReason;
             return adapter;
@@ -133,12 +148,88 @@ internal sealed class CpIncludeRuntime
         try
         {
             var candidate = original.Select(c => new CodeInstruction(c)).ToList();
-            if (Foreign(r.load) || !CpEvaluationTransforms.PatchIndex(candidate))
-            { r.constructionReason = "IL or ownership mismatch"; return original; }
-            r.constructionReason = "installed: fresh index paths";
+            if (Foreign(r.load))
+            { r.constructionReason = "foreign owner"; r.flatReason = "foreign owner"; return original; }
+            bool index = CpEvaluationTransforms.PatchIndex(candidate);
+            r.constructionReason = index ? "installed: fresh index paths" : "IL mismatch";
+            if (r.flat != null)
+            {
+                var prepare = typeof(CpIncludeRuntime).GetMethod(nameof(PrepareFlat), BindingFlags.NonPublic | BindingFlags.Static)!;
+                var complete = typeof(CpIncludeRuntime).GetMethod(nameof(CompleteFlat), BindingFlags.NonPublic | BindingFlags.Static)!;
+                bool ok = CpEvaluationTransforms.PatchFlatPreparation(candidate, r.flat.Split, r.flat.Name, r.flat.PatchType, prepare, complete);
+                r.flatReason = ok ? "installed: flattened native split/name preparation" : "IL mismatch";
+            }
             return candidate;
         }
         catch { r.constructionReason = "refused"; return original; }
+    }
+
+    private static T[] PrepareFlat<T>(object loader, IEnumerable<T> raw) where T : class =>
+        flatFallback!.Prepare(loader, raw, flatScope);
+    private static void CompleteFlat<T>(object loader, T[] rows) where T : class =>
+        flatFallback!.Complete(loader, rows);
+
+    // CP's current-format AggregateMigration has no migration entries.
+    // For an exact token-free literal its parser only creates a LiteralString
+    // with the current occurrence breadcrumb. Compile that constructor path,
+    // never a managed token object or an evaluated dynamic value.
+    private void InstallLiteralPlan(Func<string, Type> need)
+    {
+        try
+        {
+            var parser = need("TokenParser");
+            var literal = need("Conditions.LiteralString");
+            var path = need("LogPathBuilder");
+            var managed = need("IManagedTokenString");
+            var migration = need("Migrations.AggregateMigration");
+            var migrations = migration.GetField("Migrations", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var migrator = parser.GetProperty("Migrator")!;
+            literalParser = parser.GetMethods(BindingFlags.Public | BindingFlags.Instance).Single(m => m.Name == "TryParseString");
+            var args = literalParser.GetParameters();
+            var ctor = literal.GetConstructor([typeof(string), path]);
+            if (ctor == null || literalParser.ReturnType != typeof(bool) || args.Length != 6 ||
+                args[0].ParameterType != typeof(string) || args[2].ParameterType != path ||
+                args[3].ParameterType != typeof(string).MakeByRefType() ||
+                args[4].ParameterType != managed.MakeByRefType() || !managed.IsAssignableFrom(literal) ||
+                !migrations.IsInitOnly || !migrations.FieldType.IsArray || migrator.GetMethod == null ||
+                !RuntimeFeature.IsDynamicCodeCompiled)
+            { literalPlanReason = "unqualified literal construction"; return; }
+            literalGuards = [literalParser, ctor, migrator.GetMethod!, path.GetMethod("ToString", Type.EmptyTypes)!,
+                .. parser.GetMethods(BindingFlags.Instance | BindingFlags.Public).Where(m => m.Name is "CreateTokenString" or "CreateTokenStringOrNull"),
+                .. migration.GetMethods(BindingFlags.Instance | BindingFlags.Public).Where(m => m.Name == "TryMigrate"),
+                .. literal.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly),
+                .. need("Lexing.LexTokens.LexTokenLiteral").GetConstructors()];
+            if (literalGuards.Any(Foreign)) { literalPlanReason = "foreign literal construction owner"; return; }
+            var self = Expression.Parameter(typeof(object));
+            var m = Expression.Variable(migrator.PropertyType);
+            noMigrations = Expression.Lambda<Func<object, bool>>(Expression.Block([m],
+                Expression.Assign(m, Expression.Property(Expression.Convert(self, parser), migrator)),
+                Expression.AndAlso(Expression.TypeEqual(m, migration),
+                    Expression.Equal(Expression.ArrayLength(Expression.Field(Expression.Convert(m, migration), migrations)), Expression.Constant(0)))), self).Compile();
+            var raw = Expression.Parameter(typeof(string));
+            var breadcrumb = Expression.Parameter(typeof(object));
+            makeLiteralPlan = Expression.Lambda<Func<string, object, object>>(
+                Expression.Convert(Expression.New(ctor, raw, Expression.Convert(breadcrumb, path)), typeof(object)), raw, breadcrumb).Compile();
+            var prefix = typeof(CpIncludeRuntime).GetMethod(nameof(LiteralPlanPrefix), BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(managed);
+            harmony.Patch(literalParser, prefix: new HarmonyMethod(prefix));
+            literalPlanReason = "installed: current-format literal construction";
+        }
+        catch (Exception ex) { literalPlanReason = "refused: " + ex.GetType().Name; }
+    }
+    private static bool LiteralPlanPrefix<T>(object __instance, string? __0, object __2, ref string? __3, ref T? __4, ref bool __result) where T : class
+    {
+        var r = active;
+        if (r == null || !literalPlanScope || r.noMigrations == null || r.makeLiteralPlan == null) return true;
+        try
+        {
+            if (__2 == null || (__0 != null && (__0.Length > 4096 || __0.IndexOfAny(LiteralSpecial) >= 0)) || !r.noMigrations(__instance))
+            { Interlocked.Increment(ref r.literalPlanBypasses); return true; }
+            string text = string.IsNullOrWhiteSpace(__0) ? string.Empty : __0;
+            var value = (T)r.makeLiteralPlan(text, __2);
+            __3 = null; __4 = value; __result = true;
+            Interlocked.Increment(ref r.literalPlanHits); return false;
+        }
+        catch { Interlocked.Increment(ref r.literalPlanBypasses); return true; }
     }
 
     private void InstallLexicalArrays(Type loader, Func<string, Type> need)
@@ -447,10 +538,10 @@ internal sealed class CpIncludeRuntime
         }
     }
 
-    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path)? __state)
+    private static void LoadPrefix(object? __5, out (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal)? __state)
     {
-        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope);
-        includeScope = expressionScope = constantsScope = hasModScope = pathScope = false;
+        __state = (includeScope, expressionScope, constantsScope, hasModScope, pathScope, flatScope, literalPlanScope);
+        includeScope = expressionScope = constantsScope = hasModScope = pathScope = flatScope = literalPlanScope = false;
         var r = active;
         if (r == null || !r.lexicalInstalled || __5?.GetType() != r.include) return;
         try
@@ -467,13 +558,16 @@ internal sealed class CpIncludeRuntime
             }
             pathScope = r.splitIterator != null && r.pathReason.StartsWith("installed", StringComparison.Ordinal) && !snapshot.HasForeign(r.splitIterator, Owner);
             (constantsScope, hasModScope) = ScoStaticRuntime.QualifyScope(snapshot);
+            flatScope = r.flat != null && r.flatReason.StartsWith("installed", StringComparison.Ordinal) && r.flat.Qualify(snapshot);
+            if (flatScope) r.flat!.Enter();
+            literalPlanScope = r.literalPlanReason.StartsWith("installed", StringComparison.Ordinal) && !snapshot.AnyForeign(r.literalGuards, Owner);
             Interlocked.Add(ref r.scopeGuardTicks, Stopwatch.GetTimestamp() - guardStart);
             Interlocked.Increment(ref r.scopes);
         }
         catch { Interlocked.Increment(ref r.failures); }
     }
-    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path)? __state)
-    { if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; } return __exception; }
+    private static Exception? LoadFinalizer(Exception? __exception, (bool Include, bool Expression, bool Constants, bool HasMod, bool Path, bool Flat, bool Literal)? __state)
+    { try { if (flatScope) active?.flat?.Exit(__exception == null); } catch { } if (__state.HasValue) { includeScope = __state.Value.Include; expressionScope = __state.Value.Expression; constantsScope = __state.Value.Constants; hasModScope = __state.Value.HasMod; pathScope = __state.Value.Path; flatScope = __state.Value.Flat; literalPlanScope = __state.Value.Literal; } return __exception; }
 
     private static bool SplitPrefix(string? __0, string __1, bool __2, bool __3, ref IEnumerable<string> __result, out string? __state)
     {
@@ -511,7 +605,7 @@ internal sealed class CpIncludeRuntime
     {
         active = inspectOwnership ? IsActive : lexicalInstalled && validationInstalled, lexical = lexicalInstalled && (!inspectOwnership || !lexicalGuards.Any(Foreign)), validation = validationInstalled && (!inspectOwnership || !validationGuards.Any(Foreign)),
         lexicalReason, validationReason, scopes, refusedScopes, failures, scopeGuardMs = scopeGuardTicks * 1000d / Stopwatch.Frequency, counters = ops.Report(),
-        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(),
+        structure = inspectOwnership ? StructureActive : structureInstalled, structureReason, structureMetrics = structure?.Report(), constructionReason, pathReason, pathTemplates = paths.Report(), expressionReason, expressionRefusals, expressions = ScoNativeOps.Report(), compiledValidation = validationGetters != null, conditionOrderReason, lexicalArrayReason, conditionPlans = ScoConstructionPlans.Report(), flatReason, flatIncludes = flat?.Report(), literalPlanReason, literalPlanHits, literalPlanBypasses,
         ownership = inspectOwnership ? CpHookOwnership.Describe(new MethodBase[] { load, split, validate }, Owner) : null,
         lexicalForeignOwners = inspectOwnership ? CpHookOwnership.Summary(lexicalGuards, Owner) : null,
         validationForeignOwners = inspectOwnership ? CpHookOwnership.Summary(validationGuards, Owner) : null
@@ -524,11 +618,13 @@ internal sealed class CpIncludeRuntime
         if (splitIterator != null) Unpatch(splitIterator);
         if (conditionOrder != null) Unpatch(conditionOrder);
         foreach (var target in lexicalArrayTargets) Unpatch(target);
+        if (literalParser != null) Unpatch(literalParser);
         if (placeholders != null) Unpatch(placeholders);
         if (rawTokenText != null) Unpatch(rawTokenText);
         if (active == this) active = null;
         ops.Stop();
         structure?.Stop();
+        flat?.Stop();
         if (parseBits != null) Unpatch(parseBits);
         Unpatch(load); Unpatch(split); Unpatch(validate);
     }

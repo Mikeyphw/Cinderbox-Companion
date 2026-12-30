@@ -1,0 +1,86 @@
+using System.Reflection;
+using CinderboxPerformance;
+using Newtonsoft.Json.Linq;
+
+internal static class ScoFlatTests
+{
+    private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
+    public sealed class Config
+    {
+        public string? Action { get; set; }
+        public string? Target { get; set; }
+        public string? FromFile { get; set; }
+        public string? LogName { get; set; }
+        public List<string> Mutable { get; } = [];
+        public Config() { }
+        public Config(Config other)
+        {
+            Action = other.Action; Target = other.Target; FromFile = other.FromFile; LogName = other.LogName;
+            Mutable.AddRange(other.Mutable);
+        }
+    }
+    public sealed class Loader
+    {
+        public int Splits, Names;
+        public IEnumerable<Config> SplitPatches(IEnumerable<Config> rows)
+        {
+            Splits++;
+            foreach (var p in rows)
+            {
+                string[] targets = (p.Target ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (targets.Length <= 1) { p.Target = targets.FirstOrDefault() ?? p.Target; yield return p; }
+                else foreach (string t in targets) yield return new Config(p) { Target = t, LogName = p.LogName ?? "Load " + t };
+            }
+        }
+        public void UniquelyNamePatches(Config[] rows)
+        {
+            Names++;
+            foreach (var p in rows) p.LogName ??= "Load " + p.Target;
+            foreach (var group in rows.GroupBy(p => p.LogName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            { int i = 0; foreach (var p in group) p.LogName += $" #{++i}"; }
+        }
+    }
+    private static Config[] Input(string mutable, string targets = "A, a, B") =>
+    [
+        new Config { Action = "Load", Target = targets, FromFile = "a.png", LogName = "same", Mutable = { mutable } },
+        new Config { Action = "Load", Target = " A ", FromFile = "b.png", LogName = "same", Mutable = { mutable } }
+    ];
+    internal static void Run(string dir)
+    {
+        var cache = new ScoFlatIncludePlan(Path.Combine(dir, "flat-tape"), "fixture");
+        var factory = typeof(ScoFlatIncludeRuntime).GetMethod("CreateBridge", BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(typeof(Config));
+        var split = typeof(Loader).GetMethod(nameof(Loader.SplitPatches))!;
+        var name = typeof(Loader).GetMethod(nameof(Loader.UniquelyNamePatches))!;
+        var props = new[] { "Action", "Target", "FromFile", "LogName" }.Select(p => typeof(Config).GetProperty(p)!).ToArray();
+        var bridge = factory.Invoke(null, [cache, split, name, typeof(Config).GetConstructor([typeof(Config)])!, props])!;
+        var prep = bridge.GetType().GetMethod("Prepare", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var done = bridge.GetType().GetMethod("Complete", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var loader = new Loader();
+        Config[] Prepare(Config[] input)
+        {
+            var rows = (Config[])prep.Invoke(bridge, [loader, input, true])!;
+            done.Invoke(bridge, [loader, rows]); return rows;
+        }
+        var cold = Prepare(Input("first"));
+        Check(cold.Length == 3 && cold.Select(p => p.LogName).SequenceEqual(new[] { "same #1", "same #2", "same #3" }), "native order and names");
+        cold[0].Mutable.Add("mutation"); cold[0].LogName = "changed";
+        var second = Input("second");
+        var warm = Prepare(second);
+        Check(loader.Splits == 1 && loader.Names == 1 && warm.Select(p => p.LogName).SequenceEqual(new[] { "same #1", "same #2", "same #3" }), "flat split and name replay");
+        Check(ReferenceEquals(warm[2], second[1]) && !ReferenceEquals(warm[0], second[0]) &&
+            warm.All(p => p.Mutable.SequenceEqual(new[] { "second" })), "native identity and fresh mutable payload");
+        var changed = Prepare(Input("third", "X, Y"));
+        Check(loader.Splits == 2 && loader.Names == 2 && changed[0].Target == "X", "changed branch recompiles");
+        var shared = Input("shared"); shared[1] = shared[0];
+        _ = Prepare(shared); Check(loader.Splits == 3 && loader.Names == 3, "aliased source models stay native");
+        var fields = new[] { new ScoFlatIncludePlan.Input("Load", "A", null, null) };
+        var plan = new ScoFlatIncludePlan.Plan(fields, [new(0, false, "A", null, null, "Load A")]);
+        Check(ScoFlatIncludePlan.Decode(ScoFlatIncludePlan.Encode(plan), fields) is { } round && round.Rows.SequenceEqual(plan.Rows), "persistent exact tape");
+        var bad = ScoFlatIncludePlan.Encode(plan);
+        ((JArray)((JArray)bad["rows"]!)[0])[0] = 1;
+        Check(ScoFlatIncludePlan.Decode(bad, fields) == null, "invalid source ordinal refused");
+        Check(ScoFlatIncludePlan.Decode(ScoFlatIncludePlan.Encode(plan), [new("Load", "B", null, null)]) == null, "changed source refused");
+        cache.Stop();
+        Console.WriteLine("SCO recursive flat preparation, native clone identity and persistent tape fixtures passed.");
+    }
+}

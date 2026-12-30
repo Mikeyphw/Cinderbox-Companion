@@ -73,6 +73,13 @@ internal static class EvaluationTests
         var orderFixture = typeof(EvaluationTests).GetMethod(nameof(OrderFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
         Check(CpEvaluationTransforms.PatchConditionOrder(FixtureInstructions.Read(orderFixture),
             typeof(EvaluationTests).GetMethod(nameof(OrderReplacement), BindingFlags.Static | BindingFlags.NonPublic)!), "condition rank IL");
+        var flatLoad = typeof(EvaluationTests).GetMethod(nameof(FlatLoadFixture), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var flatSplit = typeof(ScoFlatTests.Loader).GetMethod(nameof(ScoFlatTests.Loader.SplitPatches))!;
+        var flatName = typeof(ScoFlatTests.Loader).GetMethod(nameof(ScoFlatTests.Loader.UniquelyNamePatches))!;
+        var flatIl = FixtureInstructions.Read(flatLoad);
+        Check(CpEvaluationTransforms.PatchFlatPreparation(flatIl, flatSplit, flatName, typeof(ScoFlatTests.Config),
+            typeof(EvaluationTests).GetMethod(nameof(FlatPrepareFixture), BindingFlags.Static | BindingFlags.NonPublic)!,
+            typeof(EvaluationTests).GetMethod(nameof(FlatCompleteFixture), BindingFlags.Static | BindingFlags.NonPublic)!), "paired native flat preparation IL");
         // Inspect the compiler-emitted instruction stream of source-shaped fixtures.
         // This qualifies IL matching without relying on desktop detours or game DLLs.
         var condition = typeof(ConditionFixture).GetMethod(nameof(ConditionFixture.UpdateContext))!;
@@ -145,6 +152,18 @@ internal static class EvaluationTests
         string[] files = lexer.SplitLexically(fromFile).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return (targets, files);
     }
+    private static ScoFlatTests.Config[] FlatLoadFixture(ScoFlatTests.Loader loader, ScoFlatTests.Config[] input)
+    {
+        var array = loader.SplitPatches(input).ToArray();
+        if (!array.Any()) return [];
+        loader.UniquelyNamePatches(array);
+        return array;
+    }
+    private static T[] FlatPrepareFixture<T>(object loader, IEnumerable<T> input) where T : class =>
+        ((ScoFlatTests.Loader)loader).SplitPatches((IEnumerable<ScoFlatTests.Config>)(object)input).Cast<T>().ToArray();
+    private static void FlatCompleteFixture<T>(object loader, T[] rows) where T : class =>
+        ((ScoFlatTests.Loader)loader).UniquelyNamePatches((ScoFlatTests.Config[])(object)rows);
+
     private static string[] LexicalFixture(SplitLexerFixture lexer, string raw) => lexer.ParseBits(raw).ToArray();
     private static T[] LexReplacement<T>(object lexer, string raw, bool implied, bool trim) =>
         ((IEnumerable<T>)(object)((SplitLexerFixture)lexer).ParseBits(raw, implied, trim)).ToArray();

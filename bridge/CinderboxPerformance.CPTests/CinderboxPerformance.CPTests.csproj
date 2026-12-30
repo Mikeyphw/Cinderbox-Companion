@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/ScoFlatIncludePlan.cs" Link="ScoFlatIncludePlan.cs" />
+    <Compile Include="../CinderboxPerformance/ScoFlatIncludeRuntime.cs" Link="ScoFlatIncludeRuntime.cs" />
     <Compile Include="../CinderboxPerformance/ScoWorkEconomics.cs" Link="ScoWorkEconomics.cs" />
     <Compile Include="../CinderboxPerformance/ScoConstructionPlans.cs" Link="ScoConstructionPlans.cs" />
     <Compile Include="../CinderboxPerformance/ScoContextOps.cs" Link="ScoContextOps.cs" />

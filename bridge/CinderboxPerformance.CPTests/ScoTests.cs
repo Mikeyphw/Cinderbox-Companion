@@ -363,6 +363,7 @@ internal static class ScoTests
         foreach (string[] query in new[] { new[] { "missing" }, new[] { "TEST.MOD" }, new[] { "not", "test.mod", "test.mod" }, Array.Empty<string>() })
             Check(ScoNativeOps.ContainsInstalled(installed, "nonempty", query) == installed.Overlaps(query), "native HasMod OR membership");
         Check(!ScoNativeOps.ContainsInstalled(installed, "  ", ["Test.Mod"]), "native empty contains rule");
+        ScoFlatTests.Run(directory);
         Console.WriteLine("SCO source analysis, graph and qualified cache fixtures passed.");
     }
 }
