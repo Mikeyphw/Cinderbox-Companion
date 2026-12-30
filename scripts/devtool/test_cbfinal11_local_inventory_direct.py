@@ -40,7 +40,7 @@ class LocalInventoryDirect(unittest.TestCase):
         self.assertIn('physicalWitness(physical) == plan.filesystemWitness', commit)
         self.assertIn('complete = true', commit)
     def test_batch_and_collapsed_metadata(self):
-        ui = read('ui/screens/MyModsScreen.kt')
+        ui = read('ui/screens/MyModsScreen.kt') + read('ui/screens/LocalSelectionBar.kt')
         for label in ('Select mods', 'Enable all', 'Disable all', 'Enable selected', 'Disable selected'):
             self.assertIn(label, ui)
         row = read('ui/screens/LocalModInlineRow.kt')

@@ -11,10 +11,12 @@ class NativeLocalMods(unittest.TestCase):
     def test_local_selection_uses_shared_projection_and_review(self):
         s = self.read("ui/screens/MyModsScreen.kt")
         for marker in ("val installedMods = state.folderProjection.visibleMods", "items(state.folderProjection.rows, key = { localFolderRowKey(it,",
-                       "viewModel::selectVisibleMods", "ProfileMembershipRequest(state.selectedModIds, true)",
-                       "ProfileMembershipRequest(state.selectedModIds, false)", "viewModel.installPendingArchive()",
-                       "ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope)", "viewModel.toggleSelectedMod("):
+                       "LocalSelectionBar(state, viewModel", "viewModel.installPendingArchive()",
+                       "ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope, organizationWitness)", "viewModel.toggleSelectedMod("):
             self.assertIn(marker, s)
+        bar = self.read("ui/screens/LocalSelectionBar.kt")
+        for marker in ("model.selectVisibleMods()", "model.changeSelectedWorkspaceMembership(true", "model.changeSelectedWorkspaceMembership(false"):
+            self.assertIn(marker, bar)
         for forbidden in ("installFromZip(", "applyProfile(", "toggleMod(", "deleteRecursively(", "NexusModSource"):
             self.assertNotIn(forbidden, s)
 

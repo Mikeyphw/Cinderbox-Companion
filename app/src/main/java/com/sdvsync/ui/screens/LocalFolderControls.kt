@@ -66,12 +66,16 @@ internal fun LocalFolderHeader(group: LocalFolderGroup, state: ModManagerState, 
         else -> ToggleableState.Indeterminate
     }
     val wholeLabel = if (group.physicalPath != null) "folder subtree" else "group"
+    val canSelect = !state.projectionPending && eligible > 0 && state.folderScope != null
     val canAct = !toggleBusy && eligible > 0 && state.folderScope != null
     val path = group.physicalPath?.takeIf { p -> p.split('/').none { it.startsWith(".") || it.endsWith(".disabled", true) } }
     Row(Modifier.fillMaxWidth().padding(start = (group.depth.coerceAtMost(6) * 12).dp)
         .testTag("cbux05.folder.${group.key}"), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
-            onClick = { model.toggleFolder(group.key) }, onLongClick = { menu = true }),
+            onClick = { model.toggleFolder(group.key) }, onLongClick = {
+                if (canSelect) model.setFolderSelection(group, true, state.folderScope)
+                menu = true
+            }),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(if (group.expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 if (state.searchQuery.isNotBlank()) "Expanded to show search matches" else if (group.expanded) "Collapse" else "Expand")
@@ -87,19 +91,19 @@ internal fun LocalFolderHeader(group: LocalFolderGroup, state: ModManagerState, 
                 }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        TriStateCheckbox(state = checkState, enabled = canAct, onClick = {
+        TriStateCheckbox(state = checkState, enabled = if (selection) canSelect else canAct, onClick = {
             val enable = checkState != ToggleableState.On
-            if (selection) model.setFolderSelection(group, enable) else model.changeFolderMembership(group, enable)
+            if (selection) model.setFolderSelection(group, enable, state.folderScope) else model.changeFolderMembership(group, enable, state.folderScope)
         }, modifier = Modifier.semantics { contentDescription = if (selection) "Select entire $wholeLabel" else "Change membership of entire $wholeLabel" })
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Actions for ${group.label}") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Enable entire $wholeLabel ($eligible)") }, enabled = canAct,
-                    onClick = { menu = false; model.changeFolderMembership(group, true) })
+                    onClick = { menu = false; model.changeFolderMembership(group, true, state.folderScope) })
                 DropdownMenuItem(text = { Text("Disable entire $wholeLabel ($eligible)") }, enabled = canAct,
-                    onClick = { menu = false; model.changeFolderMembership(group, false) })
-                DropdownMenuItem(text = { Text("Select entire $wholeLabel ($eligible)") }, enabled = canAct,
-                    onClick = { menu = false; model.setFolderSelection(group, true) })
+                    onClick = { menu = false; model.changeFolderMembership(group, false, state.folderScope) })
+                DropdownMenuItem(text = { Text("Select entire $wholeLabel ($eligible)") }, enabled = canSelect,
+                    onClick = { menu = false; model.setFolderSelection(group, true, state.folderScope) })
                 if (path != null) DropdownMenuItem(text = { Text("Folder actions") },
                     enabled = !organizationBusy && state.folderScope != null,
                     onClick = { menu = false; onOrganize(path, group.eligibleIds) })

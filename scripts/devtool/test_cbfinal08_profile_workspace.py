@@ -25,7 +25,7 @@ class ProfileWorkspace(unittest.TestCase):
         controls = self.read("ui/screens/LocalProfileControls.kt")
         for label in ('Enable visible mods', 'Disable visible mods', 'Enable all installed mods', 'Disable all installed mods'):
             self.assertIn(label, screen)
-        self.assertIn('viewModel.changeWorkspaceMembership(setOf(id), enabled)', screen)
+        self.assertIn('viewModel.changeRowWorkspaceMembership(mod, enabled, presentationScope)', screen)
         self.assertIn('model.changeWorkspaceMembership', controls)
         self.assertIn('model.selectWorkspaceProfile(profile, onApplied)', controls)
         self.assertIn('LocalProfileControls(model', self.read("ui/screens/WorkspaceToolsScreen.kt"))

@@ -12,7 +12,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
             self.assertNotIn(old, row)
         inline = read("ui/screens/LocalModInlineRow.kt")
         self.assertIn("LocalModInlineRow(", row)
-        self.assertIn("viewModel.changeWorkspaceMembership", row)
+        self.assertIn("viewModel.changeRowWorkspaceMembership", row)
         for required in ("Switch(", "Icons.Outlined.Warning", "Icons.Outlined.SystemUpdate",
                          "Icons.Outlined.Settings", "Icons.Outlined.Extension",
                          "contentDescription"):
@@ -28,7 +28,7 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         for screen in ("MyModsScreen.kt", "InstalledModDetailScreen.kt", "ModManagerScreen.kt"):
             ui = read("ui/screens/" + screen)
             self.assertIn("LocalProfileControls(", ui)
-            self.assertIn(".changeWorkspaceMembership(", ui)
+            self.assertIn(".changeWorkspaceMembership(" if screen == "InstalledModDetailScreen.kt" else ".changeRowWorkspaceMembership(", ui)
             self.assertNotIn("viewModel.toggleMod(", ui)
         detail = read("ui/screens/InstalledModDetailScreen.kt")
         self.assertNotIn("StardewCard", detail)
@@ -62,9 +62,10 @@ class CorrectiveLibraryContracts(unittest.TestCase):
         self.assertIn("projectionInputs(current) != projectionInputs(state)", projection)
         self.assertIn("current.selectedModIds.intersect(selectableIds)", projection)
         self.assertIn("projectionPending = false", projection)
-        for name in ("selectVisibleMods", "toggleSelectedMod"):
+        for name in ("selectVisibleMods", "changeRowSelection"):
             body = vm.split("fun " + name, 1)[1].split("\n    fun ", 1)[0]
-            self.assertIn("old.projectionPending", body)
+            self.assertIn("selectionReady(old)", body)
+        self.assertIn("!state.projectionPending", vm.split("private fun selectionReady", 1)[1].split("fun toggleSelectedMod", 1)[0])
 
 if __name__ == "__main__": unittest.main()
 

@@ -41,12 +41,50 @@ internal fun localModRowKey(mod: InstalledMod, duplicate: Boolean = false): Stri
     return "mod:" + id + if (duplicate) "\u0000" + mod.folderName else ""
 }
 
+/** Narrow row inputs: unrelated inventory or queue changes do not become row inputs. */
+internal data class LocalModRowPresentation(
+    val selection: Boolean,
+    val selected: Boolean,
+    val selectable: Boolean,
+    val desired: Boolean,
+    val pending: Boolean,
+    val applying: Boolean,
+    val error: Pair<Boolean, String>?,
+    val expandAllowed: Boolean,
+    val profileName: String,
+    val checkUpdatesAllowed: Boolean,
+    val updateStatus: String,
+    val lastUpdateCheckMs: Long,
+    val updateError: String?
+)
+
+internal fun localModRowPresentation(mod: InstalledMod, state: ModManagerState, duplicate: Boolean,
+    update: ModUpdateInfo?, expanded: Boolean, busy: Boolean, anyEnabled: Boolean): LocalModRowPresentation {
+    val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
+    val selectable = !duplicate && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) &&
+        state.folderScope != null && !state.projectionPending && state.error == null
+    val status = if (!expanded) "" else when {
+        duplicate -> "Update identity is ambiguous"
+        update != null -> "${update.installedVersion} → ${update.latestVersion}"
+        state.ignoredUpdates.values.any { it.uniqueID.equals(mod.manifest.uniqueID, true) && it.installedVersion == mod.manifest.version } -> "Update ignored"
+        else -> ModUpdateInsight.observationFor(mod.manifest.uniqueID, mod.manifest.version, state.updateObservations)
+            ?.let { ModUpdateInsight.label(it.status) } ?: "Update status unknown"
+    }
+    return LocalModRowPresentation(state.selectionMode, id in state.selectedModIds, selectable,
+        state.pendingMembership[id] ?: mod.enabled, id in state.pendingMembership,
+        id in state.pendingMembership && state.membershipApplying, state.membershipErrors[id],
+        !busy || state.membershipApplying || state.inventoryReconciling || state.projectionPending,
+        if (expanded) state.activeProfileName ?: "Default" else "",
+        expanded && !busy && !state.isCheckingUpdates && anyEnabled, status,
+        if (expanded) state.lastUpdateCheckMs else 0L, if (expanded) state.updateError else null)
+}
+
 /** Uses the existing inventory and update cache. Expanding never starts IO or navigates. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun LocalModInlineRow(
     mod: InstalledMod,
-    state: ModManagerState,
+    presentation: LocalModRowPresentation,
     issues: List<ModCompatibilityIssue>,
     update: ModUpdateInfo?,
     duplicate: Boolean,
@@ -64,29 +102,32 @@ internal fun LocalModInlineRow(
     onLongSelect: () -> Unit = {},
     toggleBusy: Boolean = busy
 ) {
-    val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     val requirements = remember(mod.manifest) { ModDependencyPolicy.requirements(mod.manifest) }
-    val selection = state.selectionMode
-    val open = expanded && !selection
+    val selection = presentation.selection
+    val open = expanded
     val blocking = duplicate || issues.any { it.blocking }
     val nexusId = ProfileWorkspacePolicy.nexusId(mod)
         ?: mod.installedFrom?.let { Regex("(?i)^nexus:([1-9][0-9]{0,11})$").matchEntire(it)?.groupValues?.get(1) }
     val uriHandler = LocalUriHandler.current
     Column(Modifier.fillMaxWidth()
-        .background(if (open) Dark.Ink.copy(alpha = 0.055f) else Color.Transparent, RoundedCornerShape(12.dp))
+        .background(if (presentation.selected) Dark.Forest.copy(alpha = 0.12f) else if (open) Dark.Ink.copy(alpha = 0.055f) else Color.Transparent, RoundedCornerShape(12.dp))
         .testTag("cbfinal10.r1.mod.row")) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (selection) Checkbox(checked = id in state.selectedModIds, enabled = !busy && !duplicate,
+            if (selection) Checkbox(checked = presentation.selected, enabled = presentation.selectable,
                 onCheckedChange = { onSelect() })
-            Column(Modifier.weight(1f).combinedClickable(enabled = (!busy || (state.membershipApplying || state.inventoryReconciling) && !selection) && (!selection || !duplicate),
-                role = Role.Button, onClickLabel = if (selection) "Select mod" else if (open) "Collapse details" else "Expand details",
-                onLongClickLabel = "Select mod", onLongClick = if (duplicate || busy) null else onLongSelect,
+            Column(Modifier.weight(1f).combinedClickable(enabled = if (selection) presentation.selectable else presentation.expandAllowed,
+                role = Role.Button, onClickLabel = if (selection) { if (presentation.selected) "Deselect mod" else "Select mod" } else if (open) "Collapse details" else "Expand details",
+                onLongClickLabel = "Select mod", onLongClick = if (presentation.selectable) onLongSelect else null,
                 onClick = if (selection) onSelect else onExpand)
-                .semantics { if (!selection) stateDescription = if (open) "Expanded" else "Collapsed" }
+                .semantics { stateDescription = if (selection) { if (presentation.selected) "Selected" else "Not selected" } else if (open) "Expanded" else "Collapsed" }
                 .testTag("cbfinal10.r1.mod.expand").padding(vertical = 6.dp, horizontal = 4.dp)) {
-                Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.titleMedium,
-                    maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f), maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                    if (!selection) Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+                        tint = Dark.Muted, modifier = Modifier.size(18.dp))
+                }
                 Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
                     color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
                     maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
@@ -97,6 +138,7 @@ internal fun LocalModInlineRow(
                         style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (presentation.pending) InlineStateIcon(Icons.Outlined.Schedule, if (presentation.applying) "Applying" else "Pending deployment", Dark.Muted)
                     if (blocking || issues.isNotEmpty()) InlineStateIcon(
                         if (blocking) Icons.Outlined.Warning else Icons.Outlined.Info,
                         if (duplicate) "Duplicate UniqueID" else "Compatibility finding", if (blocking) Dark.Danger else Dark.Warn)
@@ -106,18 +148,13 @@ internal fun LocalModInlineRow(
                 }
             }
             if (!selection) {
-                InlineAction(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    if (open) "Collapse details" else "Expand details", !busy || state.membershipApplying || state.inventoryReconciling, onExpand)
-                Switch(checked = state.pendingMembership[id] ?: mod.enabled, enabled = !duplicate && !toggleBusy, onCheckedChange = onToggle,
+                Switch(checked = presentation.desired, enabled = !duplicate && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(ModSelectionPolicy.normalized(mod.manifest.uniqueID)) && !toggleBusy, onCheckedChange = onToggle,
                     modifier = Modifier.testTag("cbfinal08.mod.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
             }
         }
-        if (id in state.pendingMembership)
-            Text(if (state.membershipApplying) "Applying…" else "Pending deployment", color = Dark.Muted, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(start = 8.dp))
-        state.membershipErrors[id]?.let { (requested, message) ->
+        presentation.error?.let { (requested, message) ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, color = Dark.Danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 TextButton(enabled = !toggleBusy && !duplicate, onClick = { onToggle(requested) }) { Text("Retry") }
@@ -133,12 +170,12 @@ internal fun LocalModInlineRow(
                     InlineAction(Icons.Outlined.Download, "View available update", !busy && !duplicate, { uriHandler.openUri(url) })
                 }
                 InlineAction(Icons.Outlined.SystemUpdate, "Check updates for enabled mods",
-                    !busy && !state.isCheckingUpdates && state.installedMods.any { it.enabled }, onCheckUpdates)
-                InlineAction(Icons.Outlined.Inventory2, "Back up mod", !busy && !duplicate, onBackup)
-                InlineAction(Icons.Outlined.DeleteOutline, "Remove mod", !busy && !duplicate, onRemove, Dark.Danger)
-                InlineAction(Icons.Outlined.MoreHoriz, "Advanced mod actions", !busy && !duplicate, onAdvanced)
+                    presentation.checkUpdatesAllowed && !selection, onCheckUpdates)
+                InlineAction(Icons.Outlined.Inventory2, "Back up mod", !busy && !selection && !duplicate, onBackup)
+                InlineAction(Icons.Outlined.DeleteOutline, "Remove mod", !busy && !selection && !duplicate, onRemove, Dark.Danger)
+                InlineAction(Icons.Outlined.MoreHoriz, "Advanced mod actions", !busy && !selection && !duplicate, onAdvanced)
             }
-            InlineFact("Profile", "${state.activeProfileName ?: "Default"} · ${if (mod.enabled) "Enabled" else "Disabled"}")
+            InlineFact("Profile", "${presentation.profileName} · ${if (mod.enabled) "Enabled" else "Disabled"}")
             if (duplicate || issues.isNotEmpty()) {
                 InlineHeading("Compatibility")
                 if (duplicate) Text("Duplicate UniqueID — compare the installed folders before changing this mod.",
@@ -157,21 +194,10 @@ internal fun LocalModInlineRow(
                 }
             }
             InlineHeading("Updates")
-            val observation = if (duplicate) null else ModUpdateInsight.observationFor(
-                mod.manifest.uniqueID, mod.manifest.version, state.updateObservations)
-            val ignored = state.ignoredUpdates.values.any {
-                it.uniqueID.equals(mod.manifest.uniqueID, true) && it.installedVersion == mod.manifest.version
-            }
-            Text(when {
-                duplicate -> "Update identity is ambiguous"
-                update != null -> "${update.installedVersion} → ${update.latestVersion}"
-                ignored -> "Update ignored"
-                observation != null -> ModUpdateInsight.label(observation.status)
-                else -> "Update status unknown"
-            }, color = if (update != null) Dark.Forest else Dark.Ink, style = MaterialTheme.typography.bodyMedium)
-            Text(ModUpdateInsight.freshness(state.lastUpdateCheckMs, System.currentTimeMillis()),
+            Text(presentation.updateStatus, color = if (update != null) Dark.Forest else Dark.Ink, style = MaterialTheme.typography.bodyMedium)
+            Text(ModUpdateInsight.freshness(presentation.lastUpdateCheckMs, System.currentTimeMillis()),
                 color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-            state.updateError?.let { Text(it, color = Dark.Warn, style = MaterialTheme.typography.bodySmall) }
+            presentation.updateError?.let { Text(it, color = Dark.Warn, style = MaterialTheme.typography.bodySmall) }
             var showChangelog by remember(mod.folderName, update) { mutableStateOf(false) }
             ModUpdateInsight.plainChangelog(update?.changelogHtml)?.let { changelog ->
                 TextButton(onClick = { showChangelog = !showChangelog }) { Text(if (showChangelog) "Hide changelog" else "Changelog") }

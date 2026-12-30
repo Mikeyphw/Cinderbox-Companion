@@ -23,7 +23,7 @@ private fun categoryLabel(path: String) = path.ifEmpty { "Mods root" }
 private fun visibleCategory(path: String) = path.split('/').none { it.startsWith(".") || it.endsWith(".disabled", true) }
 
 @Composable
-internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, initialCategory: String? = null, initialScope: String? = null, onClose: () -> Unit) {
+internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection: Set<String>, initialCategory: String? = null, initialScope: String? = null, initialWitness: Map<String, String> = emptyMap(), onClose: () -> Unit) {
     val state by model.organization.collectAsState()
     val modsState by model.state.collectAsState()
     var selected by remember { mutableStateOf(initialSelection.map(ModSelectionPolicy::normalized).toSet()) }
@@ -49,7 +49,17 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
         // scope. Pin its first successfully verified organization inventory instead.
         if (openedScope == null && initialCategory == null) openedScope = inventory?.scope
     }
-    val scopeReady = inventory?.scope != null && inventory.scope == openedScope &&
+    val initialSelectionReady = remember(initialWitness, modsState.installedMods, inventory) {
+        initialWitness.isEmpty() || (
+            com.sdvsync.mods.LocalSelectionIdentity.eligible(modsState.installedMods).entries.containsAll(initialWitness.entries) &&
+                (inventory == null || initialWitness.keys.all { id ->
+                    val displayed = modsState.installedMods.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }
+                    val observed = inventory.installed.singleOrNull { ModSelectionPolicy.normalized(it.manifest.uniqueID) == id }
+                    displayed != null && observed != null && displayed.folderName == observed.folderName &&
+                        displayed.manifest.version == observed.manifest.version
+                }))
+    }
+    val scopeReady = initialSelectionReady && inventory?.scope != null && inventory.scope == openedScope &&
         (modsState.folderScope == null || inventory.scope == modsState.folderScope)
     val membershipReady = scopeReady && modsState.folderScope == openedScope
     val uniqueIds = remember(inventory) { inventory?.installed.orEmpty().groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -73,6 +83,7 @@ internal fun ModOrganizationDialog(model: ModManagerViewModel, initialSelection:
                         style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClose, enabled = !state.committing) { Text("Close") }
                 }
+                if (!initialSelectionReady) Text("Selected mod instances changed. Close and select again.", color = MaterialTheme.colorScheme.error)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 state.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
                 modsState.profileMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurface) }

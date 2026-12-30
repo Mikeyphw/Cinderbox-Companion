@@ -125,13 +125,13 @@ fun ApprovedModsScreen(
     var reviewOpen by rememberSaveable { mutableStateOf(false) }
     var healthTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var healthArchive by remember { mutableStateOf<ModArchivePreview?>(null) }
-    var showOrganization by rememberSaveable { mutableStateOf(false) }
+    var showOrganization by remember { mutableStateOf(false) }
     var organizationSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var organizationWitness by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var organizationCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var organizationScope by rememberSaveable { mutableStateOf<String?>(null) }
     var actionMenu by remember { mutableStateOf(false) }
     var filtersOpen by remember { mutableStateOf(false) }
-    var expandedModKey by rememberSaveable { mutableStateOf<String?>(null) }
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var profileBusy by remember { mutableStateOf(false) }
     val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -141,7 +141,7 @@ fun ApprovedModsScreen(
     }
     if (pane == ModsPane.INSTALLED) {
         LocalModActionDialog(state, viewModel)
-        if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope) { showOrganization = false; organizationCategory = null; organizationScope = null }
+        if (showOrganization) ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope, organizationWitness) { showOrganization = false; organizationCategory = null; organizationScope = null; organizationWitness = emptyMap() }
         healthTab?.let { tab ->
             ModHealthDialog(viewModel, tab, healthArchive) { healthTab = null; healthArchive = null }
         }
@@ -166,7 +166,6 @@ fun ApprovedModsScreen(
             reviewOpen = false
     }
 
-    val localScroll = rememberLazyListState()
     val inventoryBusy = state.inventoryReconciling || state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
     val toggleBlocked = state.inventoryReconciling || state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
         state.isApplyingReview || state.isImportingArchive ||
@@ -176,6 +175,11 @@ fun ApprovedModsScreen(
         state.installedMods.groupingBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
             .eachCount().filterValues { it > 1 }.keys
     }
+    val localScroll = if (pane == ModsPane.INSTALLED)
+        rememberLocalLibraryScroll(viewModel, state, "my-mods", duplicateIds, trailingItems = 0)
+    else key(pane) { rememberLazyListState() }
+    val presentationScope = state.folderScope
+    val anyEnabled = remember(state.installedMods) { state.installedMods.any { it.enabled } }
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
     val hostNames = remember(state.installedMods) {
         state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -187,6 +191,10 @@ fun ApprovedModsScreen(
     Column(Modifier.fillMaxSize().background(Dark.Background).padding(horizontal = 14.dp)) {
     LocalProfileControls(viewModel, { initialProfileId = state.activeProfileId; advancedLoadouts = true },
         request = membershipRequest, onRequestConsumed = { membershipRequest = null }, onBusyChanged = { profileBusy = it })
+    if (pane == ModsPane.INSTALLED) LocalSelectionBar(state, viewModel, toggleBlocked, state.projectionPending || state.folderScope == null) { ids, witness ->
+        organizationSelection = ids; organizationWitness = witness; organizationScope = presentationScope
+        organizationCategory = null; showOrganization = true
+    }
     LazyColumn(state = localScroll, modifier = Modifier.weight(1f).fillMaxWidth().background(Dark.Background)
         .testTag("cinderbox.screen.mods"),
         contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -277,23 +285,7 @@ fun ApprovedModsScreen(
                     if (state.isLoading && state.installedMods.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("${installedMods.size} shown · ${state.installedMods.count { it.enabled }} enabled · ${state.updates.size} updates",
                         color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
-                    if (state.selectionMode) {
-                        Text("${state.selectedModIds.size} selected · ${installedMods.size} visible",
-                            color = Dark.Ink, style = MaterialTheme.typography.bodySmall)
-                        if (state.isPreparingBulkPreview) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(enabled = !inventoryBusy && installedMods.size in 1..ModSelectionPolicy.MAX_SELECTION,
-                                onClick = viewModel::selectVisibleMods) { Text("Select visible") }
-                            TextButton(enabled = !inventoryBusy, onClick = viewModel::clearModSelection) { Text("Clear") }
-                            TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(),
-                                onClick = { membershipRequest = ProfileMembershipRequest(state.selectedModIds, true) }) { Text("Enable selected") }
-                            TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(),
-                                onClick = { membershipRequest = ProfileMembershipRequest(state.selectedModIds, false) }) { Text("Disable selected") }
-                            TextButton(enabled = !inventoryBusy && state.selectedModIds.isNotEmpty(), onClick = {
-                                organizationSelection = state.selectedModIds.toSet(); organizationScope = state.folderScope; showOrganization = true
-                            }) { Text("Move selected") }
-                        }
-                    }
+
                     if (state.compatibilityIssues.isNotEmpty()) TextButton(onClick = { healthTab = 0 }) {
                         Text("${state.compatibilityIssues.size} compatibility findings · Inspect health")
                     }
@@ -338,13 +330,15 @@ fun ApprovedModsScreen(
                                         val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
                                         val duplicate = id in duplicateIds
                                         val key = localModRowKey(mod, id in duplicateIds)
-                                        LocalModInlineRow(mod, state, issuesById[id].orEmpty(),
-                                            updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version },
-                                            duplicate, expandedModKey == key, inventoryBusy,
-                                            onExpand = { expandedModKey = if (expandedModKey == key) null else key },
-                                            onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID) },
-                                            onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID) },
-                                            onToggle = { enabled -> viewModel.changeWorkspaceMembership(setOf(id), enabled) },
+                                        val update = updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version }
+                                        val expanded = key in state.expandedLocalRows
+                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, inventoryBusy, anyEnabled), issuesById[id].orEmpty(),
+                                            update,
+                                            duplicate, expanded, inventoryBusy,
+                                            onExpand = { viewModel.toggleLocalRowExpansion(key, presentationScope) },
+                                            onSelect = { viewModel.toggleSelectedMod(mod.manifest.uniqueID, com.sdvsync.mods.LocalSelectionIdentity.witness(mod), presentationScope) },
+                                            onLongSelect = { viewModel.startModSelection(mod.manifest.uniqueID, com.sdvsync.mods.LocalSelectionIdentity.witness(mod), presentationScope) },
+                                            onToggle = { enabled -> viewModel.changeRowWorkspaceMembership(mod, enabled, presentationScope) },
                                             toggleBusy = toggleBlocked,
                                             onOpenNexus = onOpenNexusMod,
                                             onCheckUpdates = viewModel::checkForUpdates,

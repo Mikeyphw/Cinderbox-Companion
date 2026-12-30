@@ -8,12 +8,12 @@ class InlineLocalMods(unittest.TestCase):
     def test_both_lists_expand_without_navigation(self):
         for name in ("MyModsScreen", "ModManagerScreen"):
             screen = read(f"ui/screens/{name}.kt")
-            self.assertIn("LocalModInlineRow(mod, state", screen)
-            self.assertIn("expandedModKey = if (expandedModKey == key) null else key", screen)
+            self.assertIn("LocalModInlineRow(mod, localModRowPresentation", screen)
+            self.assertIn("viewModel.toggleLocalRowExpansion(key, presentationScope)", screen)
             self.assertIn("onAdvanced = {", screen)
             self.assertIn("LocalModActionDialog(state, viewModel)", screen)
         row = read("ui/screens/LocalModInlineRow.kt")
-        self.assertIn("val open = expanded && !selection", row)
+        self.assertIn("val open = expanded", row)
         self.assertIn("onClick = if (selection) onSelect else onExpand", row)
         self.assertIn("TooltipBox(", row)
         self.assertIn("PlainTooltip { Text(label) }", row)

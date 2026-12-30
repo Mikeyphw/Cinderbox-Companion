@@ -33,7 +33,7 @@ class LocalModInlineRowDeviceTest {
         rule.setContent { MaterialTheme {
             var open by remember { mutableStateOf(false) }
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                LocalModInlineRow(mod, ModManagerState(installedMods = listOf(mod)), emptyList(),
+                LocalModInlineRow(mod, localModRowPresentation(mod, ModManagerState(installedMods = listOf(mod), folderScope = "test"), false, null, open, false, true), emptyList(),
                     null, false, open, false, { open = !open }, {}, { writes++ }, {}, {},
                     { writes++ }, { writes++ }, { advanced++ })
             }
@@ -52,7 +52,7 @@ class LocalModInlineRowDeviceTest {
     @Test fun duplicateRowsHaveReadOnlyDetails() {
         rule.setContent { MaterialTheme {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                LocalModInlineRow(mod, ModManagerState(installedMods = listOf(mod)), emptyList(),
+                LocalModInlineRow(mod, localModRowPresentation(mod, ModManagerState(installedMods = listOf(mod), folderScope = "test"), true, null, true, false, true), emptyList(),
                     null, true, true, false, {}, {}, {}, {}, {}, {}, {}, {})
             }
         } }
@@ -67,7 +67,7 @@ class LocalModInlineRowDeviceTest {
         var expansions = 0
         var toggles = 0
         rule.setContent { MaterialTheme {
-            LocalModInlineRow(mod, ModManagerState(installedMods = listOf(mod)), emptyList(),
+            LocalModInlineRow(mod, localModRowPresentation(mod, ModManagerState(installedMods = listOf(mod), folderScope = "test"), false, null, false, false, true), emptyList(),
                 null, false, false, false, { expansions++ }, {}, { toggles++ }, {}, {},
                 {}, {}, {}, onLongSelect = { selections++ })
         } }
@@ -75,6 +75,23 @@ class LocalModInlineRowDeviceTest {
         assertEquals(1, selections)
         assertEquals(0, expansions)
         assertEquals(0, toggles)
+    }
+
+    @Test fun selectionTapKeepsExpandedDetailsAndDoesNotToggleMembership() {
+        var selections = 0
+        var writes = 0
+        rule.setContent { MaterialTheme {
+            val state = ModManagerState(installedMods = listOf(mod), folderScope = "test", selectionMode = true)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                LocalModInlineRow(mod, localModRowPresentation(mod, state, false, null, true, false, true),
+                    emptyList(), null, false, true, false, { writes++ }, { selections++ }, { writes++ }, {}, {}, {}, {}, {})
+            }
+        } }
+        rule.onNodeWithTag("cbfinal10.r1.mod.expand").performClick()
+        rule.onNodeWithTag("cbfinal10.r1.mod.details").assertExists()
+        rule.onNodeWithTag("cbfinal08.mod.toggle").assertDoesNotExist()
+        assertEquals(1, selections)
+        assertEquals(0, writes)
     }
 
     @Test fun holdingIconShowsLabelWithoutInvokingAction() {
