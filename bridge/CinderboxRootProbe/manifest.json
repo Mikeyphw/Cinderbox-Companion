@@ -1,0 +1,10 @@
+{
+  "Name": "Cinderbox Root Qualification Probe",
+  "Author": "Mikeyphw",
+  "Version": "1.0.0",
+  "Description": "Opt-in POSIX path and disposable cache probe from the actual SMAPI process.",
+  "UniqueID": "Mikeyphw.CinderboxRootProbe",
+  "EntryDll": "CinderboxRootProbe.dll",
+  "MinimumApiVersion": "4.5.2",
+  "UpdateKeys": []
+}
