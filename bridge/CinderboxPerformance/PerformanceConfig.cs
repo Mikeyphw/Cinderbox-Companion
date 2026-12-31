@@ -20,6 +20,7 @@ public sealed class PerformanceConfig
     public bool SmartContentOptimizerReplay { get; set; }
 
     public bool SaveOptimizerInterop { get; set; } = true;
+    public bool NativeContentPatcherInterop { get; set; } = true;
 
     public bool DetailedProfilingEnabled { get; set; }
 
@@ -68,7 +69,7 @@ public sealed class PerformanceConfig
 
     internal bool SameRestartOptions(PerformanceConfig other) =>
         SmartContentOptimizer == other.SmartContentOptimizer && SmartContentOptimizerReplay == other.SmartContentOptimizerReplay &&
-        SaveOptimizerInterop == other.SaveOptimizerInterop &&
+        SaveOptimizerInterop == other.SaveOptimizerInterop && NativeContentPatcherInterop == other.NativeContentPatcherInterop &&
         DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
         ContentPatcherAdaptiveReplay == other.ContentPatcherAdaptiveReplay &&
         ContentPatcherIncludeOptimization == other.ContentPatcherIncludeOptimization &&

@@ -103,6 +103,7 @@ try
     EvaluationTests.Run();
     Alpha11Tests.Run();
     Alpha12Tests.Run();
+    NativeOwnershipTests.Run();
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();
