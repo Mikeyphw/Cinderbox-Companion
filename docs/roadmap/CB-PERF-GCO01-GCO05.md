@@ -30,7 +30,7 @@ The installed G-Core DLL, including any SMAPI rewriting, remains authoritative.
 | GCO01 | GCoreProfiling | Inventory and native per-method timings, allocation totals, maximum and exception counts. |
 | GCO02 | GCoreDispatchFilter | Scoped array filtering in central update, world, sorted and HUD event bodies; skip only an unpatched empty base method with constant name and original Guard. |
 | GCO03 | GCoreDispatchDelegates | Cached original Guard, constant labels and typed argument delegates; reuse callback per module and preserve original order and native error isolation. Noneligible sites use original loop or filter only. |
-| GCO04a | GCoreLitterCap | Stop map/under-tree scatter at existing 5000 limit (first 5000 native entries preserved); native roof loop remains unchanged. |
+| GCO04a | GCoreLitterCap | Stop initial map scatter at existing 5000 limit (first 5000 native entries preserved); optimize the under-tree site only outside protected exception regions, otherwise retain native trim. Native roof loop remains unchanged. |
 | GCO04b | GCoreLitterSpatial | Ordered grid candidate selection for the native update and draw loops; native viewport predicate remains authoritative; reindex changed candidates; reset on warp/day/title/content invalidation. |
 | GCO05 | GCoreRoofCache | Replace native retained RGBA arrays with weak-keyed bit masks only when the exact Solid opacity consumer and dictionary producer are both recognized. 2 MiB pixel mask payload and 128 entries, FIFO eviction; initial GPU readback remains native. Invalidation returns cache to empty. |
 
