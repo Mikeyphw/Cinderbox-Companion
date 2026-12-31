@@ -54,8 +54,7 @@ internal sealed class GcoRuntime
             for (long old = Interlocked.Read(ref Max); elapsed > old; old = Interlocked.Read(ref Max))
                 if (Interlocked.CompareExchange(ref Max, elapsed, old) == old) break;
         }
-        internal bool AnyActive => dispatchActive || capActive || spatialActive || roofActive;
-    internal object Report() => new { calls = Interlocked.Read(ref Count), totalMs = Interlocked.Read(ref Ticks) * 1000d / Stopwatch.Frequency,
+        internal object Report() => new { calls = Interlocked.Read(ref Count), totalMs = Interlocked.Read(ref Ticks) * 1000d / Stopwatch.Frequency,
             maxMs = Interlocked.Read(ref Max) * 1000d / Stopwatch.Frequency, allocatedBytes = Interlocked.Read(ref Allocated),
             exceptions = Interlocked.Read(ref Exceptions) };
     }
