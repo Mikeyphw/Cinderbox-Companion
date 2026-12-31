@@ -19,7 +19,7 @@ internal object BulkUpdateDispatch {
         var count = 0
         for (file in remaining) {
             AdvancedUpdatePolicy.validateSource(fresh, file, pinsNow)
-            check(AdvancedUpdatePolicy.assess(file.installedVersion, file.targetVersion) == UpdateAssessment.NEWER) {
+            check(ModUpdatePolicy.assess(file.installedVersion, file.targetVersion) == UpdateAssessment.NEWER) {
                 "Bulk download only supports upgrades; use the individual exact file for downgrades"
             }
             val records = journal.list()
