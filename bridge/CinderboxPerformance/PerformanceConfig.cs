@@ -22,6 +22,15 @@ public sealed class PerformanceConfig
     public bool SaveOptimizerInterop { get; set; } = true;
     public bool NativeContentPatcherInterop { get; set; } = true;
 
+    // G-Core mutation is opt-in and requires a separately reviewed runtime identity.
+    public bool GCoreProfiling { get; set; }
+    public bool GCoreDispatchFilter { get; set; }
+    public bool GCoreDispatchDelegates { get; set; }
+    public bool GCoreLitterCap { get; set; }
+    public bool GCoreLitterSpatial { get; set; }
+    public bool GCoreRoofCache { get; set; }
+    public string GCoreApprovedFingerprint { get; set; } = "";
+
     public bool DetailedProfilingEnabled { get; set; }
 
     public bool QualificationEnabled { get; set; }
@@ -35,6 +44,7 @@ public sealed class PerformanceConfig
 
     internal string Scenario()
     {
+        if (GCoreProfiling || GCoreDispatchFilter || GCoreDispatchDelegates || GCoreLitterCap || GCoreLitterSpatial || GCoreRoofCache) return "custom";
         var mode = ParseMode(ContentPatcherMode);
         bool e = ContentPatcherExpressions, p = ContentPatcherPatchEvaluation, a = ContentPatcherAssetCache;
         bool t = ContentPatcherTexturePatches, m = ContentPatcherMapPatches;
@@ -68,6 +78,10 @@ public sealed class PerformanceConfig
     };
 
     internal bool SameRestartOptions(PerformanceConfig other) =>
+        GCoreProfiling == other.GCoreProfiling && GCoreDispatchFilter == other.GCoreDispatchFilter &&
+        GCoreDispatchDelegates == other.GCoreDispatchDelegates && GCoreLitterCap == other.GCoreLitterCap &&
+        GCoreLitterSpatial == other.GCoreLitterSpatial && GCoreRoofCache == other.GCoreRoofCache &&
+        string.Equals(GCoreApprovedFingerprint, other.GCoreApprovedFingerprint, StringComparison.OrdinalIgnoreCase) &&
         SmartContentOptimizer == other.SmartContentOptimizer && SmartContentOptimizerReplay == other.SmartContentOptimizerReplay &&
         SaveOptimizerInterop == other.SaveOptimizerInterop && NativeContentPatcherInterop == other.NativeContentPatcherInterop &&
         DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
@@ -80,3 +94,4 @@ public sealed class PerformanceConfig
         ContentPatcherTexturePatches == other.ContentPatcherTexturePatches &&
         ContentPatcherMapPatches == other.ContentPatcherMapPatches;
 }
+

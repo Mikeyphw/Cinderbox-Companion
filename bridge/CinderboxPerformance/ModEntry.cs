@@ -36,6 +36,8 @@ public sealed class ModEntry : Mod
     private ScoRawImageRuntime? rawImages;
     private SvoSerializerRegistration? serializerRegistration;
     private string svoReason = "disabled";
+    private GcoRuntime? gco;
+    private string gcoReason = "not initialized";
 
     public override void Entry(IModHelper helper)
     {
@@ -80,6 +82,7 @@ public sealed class ModEntry : Mod
         helper.ConsoleCommands.Add("cb_cp_include", "Configure recursive include optimization: on|off; restart required.", OnCpInclude);
         helper.ConsoleCommands.Add("cb_cp_structure", "Configure CP11 lexical structure reuse: on|off; restart required.", OnCpStructure);
         helper.ConsoleCommands.Add("cb_cp_profile", "Write CP09 detailed profile snapshot.", OnDetailedProfile);
+        helper.ConsoleCommands.Add("cb_gco_status", "Report G-Core runtime identity, independent hook admission and profiling counters.", OnGcoStatus);
         helper.ConsoleCommands.Add("cb_perf_status", "Report Cinderbox Performance adapter compatibility and CP state.", OnStatus);
         Monitor.Log("Cinderbox Performance initialized; CP adapter will be checked when the game launches.", LogLevel.Info);
     }
@@ -167,6 +170,12 @@ public sealed class ModEntry : Mod
             status = [];
             Monitor.Log($"Performance compatibility inventory unavailable: {ex.GetType().Name}. No patches applied.", LogLevel.Warn);
         }
+        try { gco = GcoRuntime.Install(Helper, Monitor, config, out gcoReason); }
+        catch (Exception ex) { gcoReason = "G-Core unavailable: " + ex.GetType().Name; }
+        if (gco != null) Monitor.Log("G-Core: " + gcoReason + ". Run cb_gco_status.", LogLevel.Info);
+        if (config.GCoreProfiling || config.GCoreDispatchFilter || config.GCoreDispatchDelegates ||
+            config.GCoreLitterCap || config.GCoreLitterSpatial || config.GCoreRoofCache)
+            qualification?.MarkChanged("GCO instrumentation or experimental mutation requested; capture separately from CP baseline");
         // Registration is independent of CP admission: settings are available even if CP is absent or refused.
         if (config.DetailedProfilingEnabled)
         {
@@ -198,6 +207,7 @@ public sealed class ModEntry : Mod
             schema = 1,
             mode = cp == null && evaluation == null && assetCache == null && visual?.IsActive != true && includes?.AnyActive != true && sco?.IsActive != true ? "diagnostic" : "cp-supported",
             activeAdapters = cp?.IsActive == true || evaluation?.IsActive == true || assetCache?.IsActive == true || visual?.IsActive == true || includes?.AnyActive == true || sco?.IsActive == true ? 1 : 0,
+            gcoReason, gcoActive = gco?.AnyActive == true, gco = gco?.Report(),
             contentPatcher = cp?.Report(),
             contentPatcherReason = cpReason, scoReason, sco = sco?.Report(),
             evaluation = evaluation?.Report(), evaluationReason,
@@ -270,7 +280,7 @@ public sealed class ModEntry : Mod
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
             $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10–11: {includeReason}.\n" +
-            $"SCO: {scoReason}.\n" +
+            $"SCO: {scoReason}.\nG-Core: {gcoReason}. Use cb_gco_status.\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
@@ -279,6 +289,7 @@ public sealed class ModEntry : Mod
     private object DetailedAdapters() => new
     {
         scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
+        gcoReason,
         ownershipEvidence = "not-resampled; installed states and live counters only",
         cpReason, evaluationReason, assetCacheReason, visualReason, includeReason,
         optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason,
@@ -289,6 +300,7 @@ public sealed class ModEntry : Mod
     private object QualificationAdapters() => new
     {
         scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
+        gcoReason, gcoActive = gco?.AnyActive == true, gco = gco?.Report(),
         expressions = evaluation?.GroupActive("condition-predicate", "token-join") == true,
         patchEvaluation = evaluation?.GroupActive("pending-index", "loader-filter") == true,
         includeOptimization = includes?.IsActive == true, includeAnyActive = includes?.AnyActive == true,
@@ -299,6 +311,13 @@ public sealed class ModEntry : Mod
         optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
+
+    private void OnGcoStatus(string command, string[] args)
+    {
+        if (args.Length != 0) { Monitor.Log("Usage: cb_gco_status", LogLevel.Info); return; }
+        try { Monitor.Log("CBPERF_GCO_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = gcoReason, gco = gco?.Report() }), LogLevel.Info); }
+        catch (Exception ex) { Monitor.Log("G-Core inventory unavailable: " + ex.GetType().Name, LogLevel.Warn); }
+    }
 
     private void OnCpStatus(string command, string[] args)
     {
@@ -412,6 +431,7 @@ public sealed class ModEntry : Mod
         {
             try { configMenu?.Unregister(ModManifest); } catch { }
             configMenu = null;
+            gco?.Stop(); gco = null;
             Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
             Helper.Events.GameLoop.UpdateTicking -= OnFirstNativeCpTick;
             svoInterop?.Stop(); svoInterop = null;
@@ -422,3 +442,4 @@ public sealed class ModEntry : Mod
         }
     }
 }
+

@@ -10,6 +10,8 @@ if (args.Length == 2 && args[0] == "--sco-corpus")
     return;
 }
 
+GcoTests.Run();
+
 static void Check(bool ok, string reason) { if (!ok) throw new Exception(reason); }
 string dir = Path.Combine(Path.GetTempPath(), "cb-cp-test-" + Guid.NewGuid().ToString("N"));
 try
@@ -123,3 +125,4 @@ public sealed class SampleConfig
     public string? Format { get; set; }
     public List<Dictionary<string, object?>> Changes { get; set; } = [];
 }
+

@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/GcoKernels.cs" Link="GcoKernels.cs" />
     <Compile Include="../CinderboxPerformance/CpNativeOwnership.cs" Link="CpNativeOwnership.cs" />
     <Compile Include="../CinderboxPerformance/CpNativeReconciliation.cs" Link="CpNativeReconciliation.cs" />
     <Compile Include="../CinderboxPerformance/ScoValueMemo.cs" Link="ScoValueMemo.cs" />
@@ -51,3 +52,4 @@
     <Reference Include="Newtonsoft.Json" HintPath="$(SmapiReferenceDir)/Newtonsoft.Json.dll" Private="true" />
   </ItemGroup>
 </Project>
+
