@@ -212,6 +212,7 @@ internal object BatchArchiveImport {
         val output = File(work, "normalized.zip")
         val budget = ZipBudget(MAX_FILES, 128L * 1024 * 1024, MAX_ARCHIVE)
         val ids = hashSetOf<String>()
+        val destinationNames = hashSetOf<String>()
         val metadataWrites = mutableListOf<Triple<ModManifest, CatalogRow, ByteArray?>>()
         var index = 0
         fun appendArchive(nested: File, out: ZipOutputStream, row: CatalogRow?, picture: ByteArray?) {
@@ -228,9 +229,15 @@ internal object BatchArchiveImport {
                     val manifest = requireNotNull(parser.parse(manifestFile.readText())) { "Invalid SMAPI manifest" }
                     require(ids.add(ModUpdatePolicy.normalizedId(manifest.uniqueID))) { "Duplicate mod ID in batch: ${manifest.uniqueID}" }
                     val root = manifestFile.parentFile!!
-                    val leaf = (if (root == dest) manifest.name else root.name)
+                    val baseLeaf = (if (root == dest) manifest.name else root.name)
                         .replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().trimStart('.').take(150)
                         .ifBlank { "Mod-${index}-$ordinal" }
+                    var leaf = baseLeaf
+                    var suffix = 0
+                    while (!destinationNames.add(leaf.lowercase(Locale.ROOT))) {
+                        suffix++
+                        leaf = "${baseLeaf.take(100)}-${manifest.uniqueID.take(40)}-$suffix"
+                    }
                     val prefix = "item-$index-$ordinal/$leaf"
                     root.walkTopDown().filter { it.isFile }.forEach { file ->
                         val relative = file.relativeTo(root).invariantSeparatorsPath
