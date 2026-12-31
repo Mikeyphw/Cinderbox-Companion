@@ -120,6 +120,7 @@ fun OperationCenterScreen(
             Text("Activity across all workspaces", style = MaterialTheme.typography.titleMedium)
             Text("${cards.count { it.status == CenterStatus.ACTION_REQUIRED }} categories need attention · " +
                 "${cards.count { it.status == CenterStatus.ACTIVE }} active", style = MaterialTheme.typography.bodyMedium)
+            com.sdvsync.notifications.OperationNotificationSettings()
             if (evidence == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Read-only status. No automatic retries, installation or recovery.",
                 style = MaterialTheme.typography.bodySmall)

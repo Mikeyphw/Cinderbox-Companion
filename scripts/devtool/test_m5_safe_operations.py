@@ -9,7 +9,7 @@ def read(p):return effective_ci_source(ROOT,p)
 class M5SafeOperationsTest(unittest.TestCase):
     def test_import_requires_preview(self):
         m=read('app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt')
-        self.assertIn('pending.enqueue(temp,',m)
+        self.assertIn('pending.enqueue(normalized.archive,',m)
         self.assertIn('fun confirmPendingReview(',m)
         self.assertIn('fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)',m)
         self.assertIn('fun discardPendingReview(',m)

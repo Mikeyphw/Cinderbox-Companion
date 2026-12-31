@@ -114,9 +114,14 @@ class AdvancedUpdateStore(private val context: Context) {
         if (queue.any { it.exactKey == bound.exactKey }) {
             check(queue.firstOrNull { !AdvancedUpdatePolicy.completed(mods, it) } == bound) { "Finish earlier update queue entries first" }
         }
-        check(preview.changes.singleOrNull()?.let { it.folder == bound.folder && it.action != "ADD" } == true) {
-            "Update destination changed"
-        }
-        AdvancedUpdatePolicy.verify(mods, bound, preview.manifests)
+        val installed = mods.groupBy { AdvancedUpdatePolicy.key(it.manifest.uniqueID) }
+        val changes = preview.changes.groupBy { AdvancedUpdatePolicy.key(it.uniqueId) }
+        val identities = preview.manifests.map { AdvancedUpdatePolicy.key(it.uniqueID) }.toSet()
+        check(changes.keys == identities && changes.values.all { it.size == 1 } &&
+            changes.all { (id, rows) ->
+                val change = rows.single()
+                change.action != "ADD" && change.folder == installed[id]?.singleOrNull()?.folderName
+            }) { "Update destination changed" }
+        AdvancedUpdatePolicy.verify(mods, bound, preview.manifests, pins())
     }
 }

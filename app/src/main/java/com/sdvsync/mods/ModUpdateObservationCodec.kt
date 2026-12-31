@@ -7,8 +7,8 @@ import org.json.JSONObject
 
 /** Bounded, schema-checked DataStore representation. Corrupt data is never silently erased. */
 object ModUpdateObservationCodec {
-    private const val MAX_BYTES = 262144
-    private const val MAX_OBSERVATIONS = 512
+    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_OBSERVATIONS = 10_000
 
     fun encode(observations: Map<String, ModUpdateObservation>): String {
         require(observations.size <= MAX_OBSERVATIONS) { "Too many update observations" }

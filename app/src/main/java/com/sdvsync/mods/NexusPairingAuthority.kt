@@ -118,7 +118,7 @@ internal object NexusPairingAuthority {
                 verified -> "VERIFIED_AT_SCAN"
                 else -> "NO_RETAINED_ARCHIVE"
             }
-            val update = if (manifestState == "PRESENT" && entries.size == 1) {
+            val update = if (manifestState in setOf("PRESENT", "DISABLED_PRESENT") && entries.size == 1) {
                 NexusUpdateEvidence.classify(updates, entries.single().uniqueId,
                     entries.single().version, observedAtMs)
             } else NexusUpdateEvidence.Decision("UNKNOWN")

@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 APK = "app/build/outputs/apk/debug/CinderboxCompanion-v0.1.1.apk"
 JAR = "423cb469ccc0ecc31f0e4e1c309976198ccb734cdcbb7029d4bda0f18f57e8d9"
-PINS = {"platforms;android-35", "build-tools;35.0.0", "platform-tools"}
+PINS = {"platforms;android-35", "platforms;android-36", "build-tools;35.0.0", "platform-tools"}
 
 def candidate(cfg: dict) -> tuple[dict, dict, list]:
     target = cfg["targets"]["cinderbox"]

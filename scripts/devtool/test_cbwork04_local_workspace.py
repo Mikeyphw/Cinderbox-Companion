@@ -22,15 +22,15 @@ class NativeLocalMods(unittest.TestCase):
 
     def test_zip_stages_only_and_binds_review_to_visible_receipt(self):
         s = self.read("ui/screens/MyModsScreen.kt")
-        for marker in ("ActivityResultContracts.OpenDocument()", "viewModel.importFromUri(uri)",
+        for marker in ("ActivityResultContracts.OpenMultipleDocuments()", "viewModel.importFromUris(",
                        "matchesHead = state.pendingReceiptReady", "confirmPendingReview(state, it)",
                        "discardPendingReview(state)", "!state.isImportingArchive"):
             self.assertIn(marker, s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
         body = vm.split("fun importFromUri(", 1)[1].split("private fun applyInstalledResults", 1)[0]
-        self.assertIn("pending.enqueue(temp,", body)
-        self.assertIn("1_073_741_824L", body)
-        self.assertIn("temp.delete()", body)
+        self.assertIn("pending.enqueue(normalized.archive,", body)
+        self.assertIn("BatchArchiveImport.MAX_CONTAINER", body)
+        self.assertIn("work.deleteRecursively()", body)
         self.assertNotIn("installFromZip", body)
 
     def test_tools_are_embedded_with_explicit_actions(self):

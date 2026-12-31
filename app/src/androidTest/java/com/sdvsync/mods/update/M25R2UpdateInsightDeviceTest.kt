@@ -120,7 +120,8 @@ class M25R2UpdateInsightDeviceTest {
                         .toResponseBody()).build()
             }.build()
             assertTrue(runBlocking {
-                runCatching { SmapiUpdateChecker(client).checkDetailed(listOf(installed("Example.A"))) }
+                runCatching { SmapiUpdateChecker(client).checkDetailed(listOf(installed("Example.A")),
+                    com.sdvsync.mods.api.SmapiUpdateContext("4.5.2.6", "1.6.15")) }
                     .isFailure
             })
         }

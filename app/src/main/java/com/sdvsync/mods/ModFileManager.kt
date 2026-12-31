@@ -507,6 +507,38 @@ class ModFileManager(
     /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
     @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
 
+    @Synchronized fun observeInstalledModsForUpdate(): List<InstalledMod> =
+        scanInventoryForReview(emptySet(), archiveBackend() as? PrivilegedArchiveBackend).mods
+
+    /** Version context is advisory, sourced from the actual last local runtime log. */
+    fun offlineBatchMetadata(manifest: com.sdvsync.mods.models.ModManifest) = OfflineBatchCatalog(context).read(manifest)
+
+    fun updateRuntimeContext(): com.sdvsync.mods.api.SmapiUpdateContext {
+        val candidates = listOf("SMAPI-latest.txt", "SMAPI-crash.txt")
+        val report = candidates.asSequence().mapNotNull { name ->
+            runCatching {
+                val log = File(File(modsDir.parentFile, "ErrorLogs"), name)
+                if (!log.isFile || !com.sdvsync.local.PlatformStoragePaths.inspect(log).safe) null
+                else log.inputStream().buffered().use { input ->
+                    // Runtime headers are at startup. Do not require a huge gameplay log
+                    // to fit the diagnostics import limit, or decode a truncated multibyte line.
+                    val prefix = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (prefix.size() < 256 * 1024) {
+                        val n = input.read(buffer, 0, minOf(buffer.size, 256 * 1024 - prefix.size()))
+                        if (n < 0) break
+                        prefix.write(buffer, 0, n)
+                    }
+                    val header = prefix.toString("UTF-8").lineSequence().firstOrNull {
+                        Regex("\\bSMAPI\\s+[0-9].*?with Stardew Valley\\s+[0-9]", RegexOption.IGNORE_CASE).containsMatchIn(it)
+                    } ?: return@use null
+                    ModHealth.analyzeLog(header.byteInputStream())
+                }
+            }.getOrNull()?.takeIf { !it.conflictingVersions && it.apiVersion != null && it.gameVersion != null }
+        }.firstOrNull()
+        return com.sdvsync.mods.api.SmapiUpdateContext(report?.apiVersion, report?.gameVersion)
+    }
+
     private fun scanInventory(withSize: Boolean = true): List<InstalledMod> {
         inventoryWork.catalogStart()
         LocalLibraryTrace.counters(inventoryWork.snapshot())

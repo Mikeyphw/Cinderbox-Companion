@@ -18,6 +18,12 @@ class ZipBudget(
         if (entries > maxEntries) throw SecurityException("Archive has too many entries")
     }
 
+    fun accountBytes(bytes: Long) {
+        require(bytes >= 0)
+        totalBytes += bytes
+        if (totalBytes > maxTotalBytes) throw SecurityException("Archive extraction limit exceeded")
+    }
+
     fun copyEntry(input: InputStream, output: OutputStream, maxBytes: Long = maxEntryBytes) {
         var entryBytes = 0L
         val buf = ByteArray(32 * 1024)
@@ -25,8 +31,8 @@ class ZipBudget(
             val n = input.read(buf)
             if (n == -1) break
             entryBytes += n
-            totalBytes += n
-            if (entryBytes > maxBytes || totalBytes > maxTotalBytes) {
+            accountBytes(n.toLong())
+            if (entryBytes > maxBytes) {
                 throw SecurityException("Archive extraction limit exceeded")
             }
             output.write(buf, 0, n)

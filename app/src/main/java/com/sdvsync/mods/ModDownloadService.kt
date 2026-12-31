@@ -515,13 +515,8 @@ class ModDownloadService : Service() {
     }
 
     private fun progressNotification(text: String, percent: Int?): Notification =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("Cinderbox downloads")
-            .setContentText(text).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentIntent(contentIntent()).setOngoing(true)
-            .apply { if (percent == null) setProgress(0, 0, true)
-                     else setProgress(100, percent, false) }
-            .build()
+        com.sdvsync.notifications.OperationNotifications.build(this, CHANNEL,
+            "Cinderbox downloads", text, contentIntent(), percent)
 
     private fun updateProgressNotification(text: String, percent: Int? = null) {
         runCatching { getSystemService(NotificationManager::class.java)

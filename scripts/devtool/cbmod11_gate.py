@@ -43,7 +43,8 @@ def check(root=ROOT, reader=read):
     assert 'checkForUpdates()' not in local_load and 'updateChecker.' not in local_load, 'CBMOD11_IMPLICIT_NETWORK_REFRESH'
     assert local_load.index('isLoading = false') < local_load.index('dataStore.getUpdateCache()')
     assert 'Cached update metadata unavailable' in local_load
-    assert 'updateChecker.checkDetailed(enabledMods)' in manager.split('fun checkForUpdates()',1)[1]
+    assert 'updateChecker.checkDetailed(observed, updateContext = fileManager.updateRuntimeContext())' in manager.split('fun checkForUpdates()',1)[1]
+    assert 'fileManager.observeInstalledModsForUpdate()' in manager.split('fun checkForUpdates()',1)[1]
     assert 'fileManager.observeInstalledModsForCatalog()' in browse and 'fileManager.listInstalledMods()' not in browse
     assert 'installedStatusUnavailable = true' in browse
     assert 'fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)' in files

@@ -184,12 +184,12 @@ class CbNx04AuthorityDeviceTest {
         assertEquals("UNKNOWN", item(scan).getString("update_state"))
     }
 
-    @Test fun disabledOrAmbiguousSmapiLinkNeverProducesUpdateBadge() = fixture { root ->
+    @Test fun disabledUniqueSmapiLinkUpdatesButAmbiguousLinkDoesNot() = fixture { root ->
         manifest(root, ".Disabled", "50535")
         var scan = NexusPairingAuthority.snapshot(listOf(job()), root, 1_000_000L,
             reviews(root), NexusUpdateEvidence.Snapshot(999_000L, mapOf("test..disabled" to
                 ModUpdateObservation("test..Disabled", "1.2.0", "1.3.0", UpdateAssessment.NEWER))))
-        assertEquals("UNKNOWN", item(scan).getString("update_state"))
+        assertEquals("NEWER", item(scan).getString("update_state"))
         manifest(root, "Enabled", "50535")
         scan = NexusPairingAuthority.snapshot(listOf(job()), root, 1_000_000L,
             reviews(root), smapi(999_000L))
@@ -243,7 +243,7 @@ class CbNx04AuthorityDeviceTest {
         assertEquals(0, future.availableCount)
     }
 
-    @Test fun dashboardDisabledDuplicateAndIgnoredVersionsAreNotActionable() {
+    @Test fun dashboardDisabledModsAreActionableButDuplicatesAndIgnoredAreNot() {
         val now = 10_000_000L
         val ignored = mapOf("test.enabled" to com.sdvsync.mods.models.ModUpdateInfo(
             "test.Enabled", "1.2.0", "1.3.0", null, "Nexus:50535"))
@@ -258,7 +258,8 @@ class CbNx04AuthorityDeviceTest {
         assertTrue(duplicate.entries.all { it.status == "AMBIGUOUS" })
         val disabled = ModUpdatesDashboardPolicy.evaluate(listOf(dashboardFixture(false)),
             dashboardObservations(), emptyMap(), now - 1000L, now)
-        assertEquals("DISABLED", disabled.entries.single().status)
+        assertEquals("NEWER", disabled.entries.single().status)
+        assertEquals(1, disabled.availableCount)
     }
 
 }

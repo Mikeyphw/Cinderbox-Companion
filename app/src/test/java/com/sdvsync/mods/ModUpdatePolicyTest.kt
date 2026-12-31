@@ -15,6 +15,14 @@ class ModUpdatePolicyTest {
         assertEquals(UpdateAssessment.INSTALLED_AHEAD, status("1.0", "1.0-alpha"))
         assertEquals(UpdateAssessment.CURRENT, status("1.2.3+abc", "1.2.3+def"))
     }
+    @Test fun smapiPrereleaseOrderingAndDependencyParity() {
+        assertEquals(UpdateAssessment.NEWER, status("2.0-alpha", "2.0-beta"))
+        assertEquals(UpdateAssessment.NEWER, status("2.0-beta", "2.0-rc"))
+        assertEquals(UpdateAssessment.NEWER, status("2.0-unofficial.99", "2.0-alpha"))
+        assertEquals(true, ModCompatibility.atLeast("2.0-rc", "2.0-beta"))
+        assertEquals(false, ModCompatibility.atLeast("2.0-alpha", "2.0-beta"))
+        assertNull(ModCompatibility.atLeast("nightly build", "2.0-beta"))
+    }
     @Test fun nonSemverAndUnknownAreNotUpdates() {
         assertEquals(UpdateAssessment.UNCOMPARABLE, status("1.0", "v2"))
         assertEquals(UpdateAssessment.UNCOMPARABLE, status("nightly", "next"))

@@ -35,7 +35,7 @@ internal fun Cbnx04UpdatesDashboard(
         Text("${dashboard.availableCount} available · ${dashboard.ignoredCount} ignored · " +
             "${dashboard.unknownCount} uncertain", style = MaterialTheme.typography.bodyMedium)
         Button(onClick = onCheckNow, enabled = !state.isLoading && !state.isCheckingUpdates &&
-            state.installedMods.any { it.enabled },
+            state.installedMods.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().testTag("cbnx04d.updates.check-now")) {
             Text(if (state.isCheckingUpdates) "Checking updates…" else "Check for updates now")
         }

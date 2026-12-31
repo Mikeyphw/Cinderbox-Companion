@@ -8,7 +8,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 /** Best-effort Direct observer. Bounded watches prioritize organizational parents,
  * then mod leaves. Events only mark metadata dirty; no event authorizes a write. */
 internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
-    private data class Watch(val observer: FileObserver, val category: Boolean)
+    private data class Watch(val observer: FileObserver, val category: Boolean, val valid: java.util.concurrent.atomic.AtomicBoolean)
     private val watches = linkedMapOf<String, Watch>()
 
     @Synchronized fun update(root: File, modPaths: List<String>, categoryPaths: Set<String> = emptySet()) {
@@ -23,13 +23,14 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
         (watches.keys - wanted.keys).forEach { watches.remove(it)?.observer?.stopWatching() }
         for ((path, relative) in wanted) {
             val category = relative in parents
-            if (watches[path]?.category == category) continue // no disk access for unchanged watches
+            if (watches[path]?.let { it.category == category && it.valid.get() } == true) continue // no disk access for unchanged watches
             watches.remove(path)?.observer?.stopWatching()
             runCatching {
                 val folder = File(path)
                 require(Files.isDirectory(folder.toPath(), NOFOLLOW_LINKS) &&
                     !Files.isSymbolicLink(folder.toPath()) &&
                     com.sdvsync.local.PlatformStoragePaths.inspect(folder).safe)
+                val valid = java.util.concurrent.atomic.AtomicBoolean(true)
                 @Suppress("DEPRECATION")
                 val observer = object : FileObserver(path, FileObserver.CREATE or FileObserver.DELETE or
                     FileObserver.MOVED_FROM or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or
@@ -38,13 +39,21 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
                         if (relative.isEmpty() && path != null &&
                             listOf(".m5-", ".m8-", ".m9-batch-", ".m25-").any { path.startsWith(it,true) }) return
                         if (category || path == null || path.equals("manifest.json",true) || path.equals("config.json",true)) {
-                            val affected = if (path == null) relative else listOf(relative,path).filter { it.isNotEmpty() }.joinToString("/")
+                            val selfMoved = event and (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) != 0
+                            if (selfMoved) valid.set(false)
+                            val childMoved = event and (FileObserver.MOVED_FROM or FileObserver.MOVED_TO) != 0
+                            val affected = when {
+                                selfMoved -> relative.substringBeforeLast('/', "")
+                                category && childMoved -> relative
+                                path == null -> relative
+                                else -> listOf(relative,path).filter { it.isNotEmpty() }.joinToString("/")
+                            }
                             dirty(affected)
                         }
                     }
                 }
                 observer.startWatching()
-                watches[path] = Watch(observer,category)
+                watches[path] = Watch(observer,category,valid)
             }
         }
     }

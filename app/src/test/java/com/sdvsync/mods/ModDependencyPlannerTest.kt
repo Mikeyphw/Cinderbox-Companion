@@ -92,7 +92,7 @@ class ModDependencyPlannerTest {
 
     @Test fun unknownAndIncompleteEvidenceNeverEstablishReadiness() {
         val root = manifest("Root", deps = listOf(ModDependency("Provider", "2.0-beta")))
-        val provider = manifest("Provider", "2.0-alpha")
+        val provider = manifest("Provider", "nightly build")
         val plan = ModDependencyPlanner.plan(report(entry(provider), complete = false), listOf(root))
         assertFalse(plan.complete)
         assertEquals(DependencyStatus.UNKNOWN_VERSION, plan.ordered.single().status)

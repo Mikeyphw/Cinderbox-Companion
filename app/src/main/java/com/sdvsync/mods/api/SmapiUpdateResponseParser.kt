@@ -34,7 +34,9 @@ object SmapiUpdateResponseParser {
             val mod = known[canonical] ?: continue
             require(seenRemote.add(canonical)) { "Duplicate SMAPI observation" }
             val candidate = record.optJSONObject("suggestedUpdate")
-            val version = candidate?.optString("version", "")?.takeIf { it.isNotBlank() && it.length <= 80 }
+            val version = candidate?.optString("version", "")?.takeIf {
+                runCatching { ModUpdatePolicy.checkedCandidateVersion(it) }.isSuccess
+            }
             val status = ModUpdatePolicy.assess(mod.manifest.version, version)
             observations[canonical] = ModUpdateObservation(mod.manifest.uniqueID,
                 mod.manifest.version, version?.take(80), status)

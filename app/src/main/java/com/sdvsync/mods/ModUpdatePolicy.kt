@@ -31,7 +31,7 @@ object ModUpdatePolicy {
         val numbers = parts.map { it.toIntOrNull() ?: return null }
         if (numbers.size > 4) return null
         val pre = withoutBuild.substringAfter('-', "").takeIf { it.isNotEmpty() }
-            ?.split('.')
+            ?.split('.', '-')
         if (pre?.any { it.isBlank() || (it.all(Char::isDigit) &&
                     it.length > 1 && it[0] == '0') } == true) return null
         return Parsed(numbers + List(4 - numbers.size) { 0 }, pre)
@@ -46,30 +46,34 @@ object ModUpdatePolicy {
             val xn = x.toLongOrNull(); val yn = y.toLongOrNull()
             val diff = when {
                 xn != null && yn != null -> xn.compareTo(yn)
-                xn != null -> -1
-                yn != null -> 1
-                else -> x.compareTo(y)
+                x.equals(y, ignoreCase = true) -> 0
+                x.equals("unofficial", ignoreCase = true) -> -1
+                y.equals("unofficial", ignoreCase = true) -> 1
+                else -> x.compareTo(y, ignoreCase = true)
             }
             if (diff != 0) return diff
         }
         return a.size.compareTo(b.size)
     }
 
-    /** Only explicit numeric/pre-release patterns are considered orderable. */
+    /** SMAPI compares dot/hyphen prerelease tags, with unofficial lower precedence. */
+    fun compare(a: String, b: String): Int? {
+        val left = parse(a) ?: return null
+        val right = parse(b) ?: return null
+        for (i in 0..3) {
+            val cmp = left.numbers[i].compareTo(right.numbers[i])
+            if (cmp != 0) return cmp
+        }
+        return comparePre(left.prerelease, right.prerelease)
+    }
+
     fun assess(installed: String, candidate: String?): UpdateAssessment {
         if (candidate.isNullOrBlank()) return UpdateAssessment.UNKNOWN
         if (installed == candidate) return UpdateAssessment.CURRENT
-        val local = parse(installed) ?: return UpdateAssessment.UNCOMPARABLE
-        val remote = parse(candidate) ?: return UpdateAssessment.UNCOMPARABLE
-        for (i in 0..3) {
-            val cmp = remote.numbers[i].compareTo(local.numbers[i])
-            if (cmp > 0) return UpdateAssessment.NEWER
-            if (cmp < 0) return UpdateAssessment.INSTALLED_AHEAD
-        }
-        val pre = comparePre(remote.prerelease, local.prerelease)
+        val cmp = compare(candidate, installed) ?: return UpdateAssessment.UNCOMPARABLE
         return when {
-            pre > 0 -> UpdateAssessment.NEWER
-            pre < 0 -> UpdateAssessment.INSTALLED_AHEAD
+            cmp > 0 -> UpdateAssessment.NEWER
+            cmp < 0 -> UpdateAssessment.INSTALLED_AHEAD
             else -> UpdateAssessment.CURRENT
         }
     }

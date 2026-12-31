@@ -41,8 +41,8 @@ assert 'dataStore.setUpdateSnapshot(result)' in vm
 assert 'ModUpdateInsight.observationFor' in detail_vm
 assert 'M25UpdateStatusSummary(' in ui
 assert 'HtmlText(' not in detail and 'toHtmlIfFormatted(' not in detail
-assert 'ModUpdateInsight.plainChangelog(updateInfo.changelogHtml)' in detail
-assert 'ModUpdateInsight.safeUpdateUrl(updateInfo.updateUrl)' in detail
+assert 'ModUpdateInsight.plainChangelog(update.changelogHtml)' in detail
+assert 'ModUpdateInsight.safeUpdateUrl(update.updateUrl)' in detail
 assert 'files.filter { it.isPrimary }.maxByOrNull' not in detail_vm
 for unsafe in ('installFromZip(', 'applyProfileSafely(', 'deleteRecursively(', 'NexusClientCollections', 'getNexusApiKey'):
     for core in (insight,codec,parser,summary): assert unsafe not in core

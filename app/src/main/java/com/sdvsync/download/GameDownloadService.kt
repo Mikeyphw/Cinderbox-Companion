@@ -681,27 +681,11 @@ class GameDownloadService : Service() {
         )
 
         val progress = GameDownloadManager._progress.value
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.download_notification_title))
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-
-        when (progress.state) {
-            DownloadState.DOWNLOADING, DownloadState.PREPARING -> {
-                // JavaSteam supplies a percentage for an individual depot, not
-                // a trustworthy game-wide total. An indeterminate bar is truthful.
-                builder.setProgress(0, 0, true)
-            }
-            DownloadState.VERIFYING -> {
-                // The current step can reach 100% before manifest and publish checks.
-                builder.setProgress(0, 0, true)
-            }
-            else -> {}
-        }
-
-        return builder.build()
+        // JavaSteam percentages are depot-local, not a trustworthy total.
+        val active = progress.state in setOf(DownloadState.PREPARING, DownloadState.DOWNLOADING,
+            DownloadState.VERIFYING, DownloadState.COPYING)
+        return com.sdvsync.notifications.OperationNotifications.build(this, CHANNEL_ID,
+            getString(R.string.download_notification_title),text,pendingIntent,null,ongoing = active)
     }
 
     private fun updateNotification(text: String) {

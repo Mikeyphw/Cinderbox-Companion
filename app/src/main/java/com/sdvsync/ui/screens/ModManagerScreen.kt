@@ -82,7 +82,7 @@ fun ModManagerScreen(
             .eachCount().filterValues { it > 1 }.keys
     }
     val presentationScope = state.folderScope
-    val anyEnabled = remember(state.installedMods) { state.installedMods.any { it.enabled } }
+    val anyInstalled = state.installedMods.isNotEmpty()
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
     val hostNames = remember(state.installedMods) {
         state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -96,11 +96,9 @@ fun ModManagerScreen(
 
     // File picker for zip import
     val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importFromUri(uri)
-        }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importFromUris(uris)
     }
 
     // Show import result toast
@@ -199,7 +197,7 @@ fun ModManagerScreen(
                 onBackups = { viewModel.refreshSafetyState(); showSnapshots = true },
                 onUpdates = { viewModel.checkForUpdates() },
                 onBrowse = onBrowseClick,
-                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", "application/octet-stream")) },
                 onHealth = { showHealth = true },
                 onOrganize = { organizationSelection = emptySet(); organizationScope = state.folderScope; showOrganization = true }
             )
@@ -249,7 +247,7 @@ fun ModManagerScreen(
                     ) {
                         CinderboxAdvancedModsEmpty(
                             onBrowse = onBrowseClick,
-                            onImportZip = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                            onImportZip = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", "application/octet-stream")) },
                             onImportProfile = { importProfile.launch(arrayOf("application/json", "text/plain")) }
                         )
                             if (state.profiles.isNotEmpty()) {
@@ -534,7 +532,7 @@ fun ModManagerScreen(
                                         val key = localModRowKey(mod, id in duplicateIds)
                                         val update = updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version }
                                         val expanded = key in state.expandedLocalRows
-                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, membershipBlocked, anyEnabled), issuesById[id].orEmpty(),
+                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, membershipBlocked, anyInstalled), issuesById[id].orEmpty(),
                                             update,
                                             id in duplicateIds, expanded, membershipBlocked,
                                             onExpand = { viewModel.toggleLocalRowExpansion(key, presentationScope) },

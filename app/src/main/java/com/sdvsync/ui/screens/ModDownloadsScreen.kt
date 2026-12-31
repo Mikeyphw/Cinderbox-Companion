@@ -84,11 +84,18 @@ fun ModDownloadsScreen(
     val installation: GameInstallationAdapter = koinInject()
     val reviewModel: ModManagerViewModel = koinViewModel()
     val reviewState by reviewModel.state.collectAsState()
+    val archivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) reviewModel.importFromUris(uris, reviewOnly = true) }
+    val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) reviewModel.importFromFolder(uri) }
     val revision by ModDownloadJournal.revision.collectAsState()
     val records = remember(revision) { journal.list() }
     val reviewQueue = remember(context) { ModReviewQueue(context.filesDir) }
-    val reviewCount = remember(revision) { reviewQueue.pendingCount() }
-    val reviewHead = remember(revision) { reviewQueue.receipt() }
+    val queueRevision by ModReviewQueue.revision.collectAsState()
+    val reviewCount = remember(revision,queueRevision) { reviewQueue.pendingCount() }
+    val reviewHead = remember(revision,queueRevision) { reviewQueue.receipt() }
     val previewMatchesCurrentArchive = reviewState.matchesReceipt(reviewHead)
     var reviewOpen by remember { mutableStateOf(false) }
     var healthOpen by remember { mutableStateOf(false) }
@@ -257,6 +264,7 @@ fun ModDownloadsScreen(
     }
 
     LaunchedEffect(reviewCount) { if (reviewCount == 0) reviewOpen = false }
+    LaunchedEffect(queueRevision, reviewOpen) { if (reviewOpen) reviewModel.refreshSafetyState() }
     if (reviewOpen && !healthOpen) {
         ModArchiveReviewDialog(
             state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,
@@ -289,6 +297,21 @@ fun ModDownloadsScreen(
                         onClick = { menuOpen = false; clearHistoryOpen = true })
                 }
             }
+        }
+        if (!BuildConfig.CBNX_LAB && !showUpdates) {
+            com.sdvsync.notifications.OperationNotificationSettings()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { archivePicker.launch(arrayOf("application/zip",
+                    "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar",
+                    "application/x-rar-compressed", "application/octet-stream")) },
+                    enabled = !reviewState.isImportingArchive && !reviewState.isApplyingReview,
+                    modifier = Modifier.weight(1f)) { Text("Import archives") }
+                OutlinedButton(onClick = { folderPicker.launch(null) },
+                    enabled = !reviewState.isImportingArchive && !reviewState.isApplyingReview,
+                    modifier = Modifier.weight(1f)) { Text("Import folder") }
+            }
+            if (reviewState.isImportingArchive) LinearProgressIndicator(Modifier.fillMaxWidth())
+            reviewState.importMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).heightIn(min = 48.dp).testTag("cbnx04d.download-tab")

@@ -18,27 +18,9 @@ data class ModProfilePreview(val fingerprint: String, val steps: List<ModProfile
 
 object ModCompatibility {
     private fun id(value: String) = value.lowercase(Locale.ROOT)
-    private val versionPattern = Regex("^[0-9]+(\\.[0-9]+){0,3}([.-][a-zA-Z0-9.-]+)?$")
-
-    /** Returns null for unparseable versions: never guess that a dependency is safe. */
-    fun atLeast(current: String, minimum: String): Boolean? {
-        if (!versionPattern.matches(current) || !versionPattern.matches(minimum)) return null
-        fun parts(value: String): List<Int>? {
-            val numeric = value.takeWhile { it.isDigit() || it == '.' }.split('.')
-            return numeric.map { it.toIntOrNull() ?: return null }.let { it + List(4 - it.size) { 0 } }
-        }
-        val a = parts(current) ?: return null
-        val b = parts(minimum) ?: return null
-        for (i in 0..3) {
-            if (a[i] != b[i]) return a[i] > b[i]
-        }
-        val currentSuffix = current.dropWhile { it.isDigit() || it == '.' }
-        val minimumSuffix = minimum.dropWhile { it.isDigit() || it == '.' }
-        // Matching numeric components but differing prerelease identifiers are ambiguous.
-        if (currentSuffix.isNotEmpty() && minimumSuffix.isNotEmpty() &&
-            currentSuffix != minimumSuffix) return null
-        return minimumSuffix.isNotEmpty() || currentSuffix.isEmpty()
-    }
+    /** Both dependency and update decisions use the same SMAPI ordering. */
+    fun atLeast(current: String, minimum: String): Boolean? =
+        ModUpdatePolicy.compare(current, minimum)?.let { it >= 0 }
 
     fun fingerprint(mods: List<InstalledMod>): String {
         val entries = mods.map { mod ->

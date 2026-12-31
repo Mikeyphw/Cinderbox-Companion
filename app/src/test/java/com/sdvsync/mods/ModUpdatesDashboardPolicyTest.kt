@@ -36,8 +36,8 @@ class ModUpdatesDashboardPolicyTest {
         assertEquals("UNKNOWN", stale.entries.single().status)
         assertEquals(0, dashboard(checkedAt = now + 1).availableCount)
     }
-    @Test fun disabledAndDuplicateIdsFailClosed() {
-        assertEquals("DISABLED", dashboard(listOf(mod(enabled = false))).entries.single().status)
+    @Test fun disabledModsAreActionableButDuplicatesFailClosed() {
+        assertEquals("NEWER", dashboard(listOf(mod(enabled = false))).entries.single().status)
         val duplicate = dashboard(listOf(mod(), mod(id = "AUTHOR.MOD")))
         assertEquals(0, duplicate.availableCount)
         assertTrue(duplicate.entries.all { it.status == "AMBIGUOUS" })

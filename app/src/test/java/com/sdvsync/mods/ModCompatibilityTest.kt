@@ -107,4 +107,15 @@ class ModCompatibilityTest {
         assertTrue(ModCompatibility.atLeast("2.0.0", "1.5.0")!!)
         assertFalse(ModCompatibility.atLeast("1.5.0-beta", "1.5.0")!!)
     }
+    @Test fun unofficialRevisionSatisfiesMinimumAndUsesUpdateOrdering() {
+        val older = "0.6.4-unofficial-mushymato.0"
+        val newer = "0.6.4-unofficial-mushymato.1"
+        assertEquals(true, ModCompatibility.atLeast(newer, older))
+        assertEquals(false, ModCompatibility.atLeast(older, newer))
+        assertEquals(UpdateAssessment.NEWER, ModUpdatePolicy.assess(older, newer))
+        assertEquals(UpdateAssessment.NEWER, ModUpdatePolicy.assess(newer, "0.6.4"))
+        val addon = mod("addon", enabled = false, deps = listOf(ModDependency("base", older)))
+        assertTrue(ModCompatibility.preview(listOf(addon, mod("base", newer)),
+            ModProfile("test", setOf("addon", "base"))).blockers.isEmpty())
+    }
 }

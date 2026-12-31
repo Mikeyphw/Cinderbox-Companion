@@ -11,7 +11,7 @@ import java.util.Locale
  * identity-matched and version-consistent.
  */
 object ModUpdatesDashboardPolicy {
-    private const val MAX_MODS = 512
+    private const val MAX_MODS = 10_000
     private const val MAX_VISIBLE = 96
     private val nexusKey = Regex("(?i)^Nexus:([1-9][0-9]{0,11})$")
 
@@ -50,11 +50,10 @@ object ModUpdatesDashboardPolicy {
             val id = canonical[index]
             val ambiguous = id == null || counts[id] != 1
             val decision = when {
-                !mod.enabled -> NexusUpdateEvidence.Decision("DISABLED")
                 ambiguous -> NexusUpdateEvidence.Decision("AMBIGUOUS")
                 else -> NexusUpdateEvidence.classify(snapshot, id!!, mod.manifest.version, nowMs)
             }
-            // A disabled mod, duplicate unique ID or stale source must never appear actionable.
+            // Disable state is independent of update availability; ambiguity remains non-actionable.
             val status = decision.status
             val ignored = status == "NEWER" && ignoredUpdates.values.any { update ->
                 runCatching { ModUpdatePolicy.normalizedId(update.uniqueID) }.getOrNull() == id &&

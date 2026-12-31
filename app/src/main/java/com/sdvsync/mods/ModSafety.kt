@@ -236,7 +236,12 @@ internal class ModSafety(private val privateRoot: File, private val modsDir: Fil
 
 /** A durable FIFO of downloaded mod archives, retaining the legacy head filename. */
 internal class ModReviewQueue(private val root: File) {
-    companion object { private val queueLock = Any() }
+    companion object {
+        private val queueLock = Any()
+        private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val revision: kotlinx.coroutines.flow.StateFlow<Long> = changes
+        private fun changed() { changes.value++ }
+    }
     private val pending get() = File(root, "mod-review-pending.zip")
     private val metadata get() = File(root, "mod-review-pending.properties")
     private val backlog get() = File(root, "mod-review-backlog")
@@ -352,6 +357,7 @@ internal class ModReviewQueue(private val root: File) {
         val (zip, props) = exactEntry(expected.copy(autoScope = null, explicitInstall = false))
         check(zip.delete() && props.delete()) { "Cannot remove committed archive receipt" }
         promoteIfNeeded()
+        changed()
     }
 
     /** Identity is retained even when ZIP bytes or previewing fail. Missing metadata is not authority. */
@@ -383,7 +389,14 @@ internal class ModReviewQueue(private val root: File) {
         val directory = if (useHead) root else backlog
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create review backlog" }
         val base = if (useHead) "mod-review-pending"
-                   else "item-${System.currentTimeMillis()}-${UUID.randomUUID()}"
+                   else {
+                       val latest = directory.listFiles().orEmpty().mapNotNull {
+                           it.name.takeIf { name -> name.startsWith("item-") }
+                               ?.removePrefix("item-")?.substringBefore('-')?.toLongOrNull()
+                       }.maxOrNull() ?: 0L
+                       val timestamp = maxOf(System.currentTimeMillis(), latest + 1)
+                       "item-$timestamp-${UUID.randomUUID()}"
+                   }
         val archive = File(directory, "$base.zip")
         val data = File(directory, "$base.properties")
         val stage = File(directory, ".$base.staging.zip")
@@ -416,6 +429,7 @@ internal class ModReviewQueue(private val root: File) {
             stageProps.outputStream().use { props.store(it, "Redacted mod download receipt") }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }
             check(stageProps.renameTo(data)) { "Cannot publish review receipt" }
+            changed()
             Receipt(name.take(150), source.take(50), modId.take(100), fileId, digestHex, jobId.take(64), batchManaged, autoScope, queueId)
         } finally {
             if (stage.exists()) stage.delete()
@@ -462,5 +476,6 @@ internal class ModReviewQueue(private val root: File) {
         check(pending.delete() || !pending.exists()) { "Cannot remove reviewed archive" }
         check(metadata.delete() || !metadata.exists()) { "Cannot remove review receipt" }
         promoteIfNeeded()
+        changed()
     }
 }
