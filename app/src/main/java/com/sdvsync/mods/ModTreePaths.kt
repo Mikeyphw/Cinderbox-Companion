@@ -157,7 +157,7 @@ internal object ModTreePaths {
      * Consuming a manifest does not traverse its assets (even if malformed).
      * Full health scans still diagnose nested manifests and unsafe asset trees.
      */
-    fun reviewManifests(root: File, subtree: String? = null, observedCategories: MutableSet<String>? = null, knownLeaf: (File) -> Boolean = { false }): List<ReviewManifest> {
+    fun reviewManifests(root: File, subtree: String? = null, observedCategories: MutableSet<String>? = null, scopeCache: ResolveCache? = null, knownLeaf: (File) -> Boolean = { false }): List<ReviewManifest> {
         require(PlatformStoragePaths.inspect(root).safe && !Files.isSymbolicLink(root.toPath())) {
             "Mods inventory unavailable"
         }
@@ -209,7 +209,7 @@ internal object ModTreePaths {
         else {
             // Scoped display reconciliation only. Resolve the exact relative path
             // against real organizational parents with the same case/link guards.
-            val folder = resolve(root, subtree)
+            val folder = resolve(root, subtree, scopeCache)
             if (Files.notExists(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
             if (Files.isRegularFile(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
             require(Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) { "Unknown mod subtree" }

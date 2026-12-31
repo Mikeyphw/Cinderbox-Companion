@@ -44,7 +44,7 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
                             val childMoved = event and (FileObserver.MOVED_FROM or FileObserver.MOVED_TO) != 0
                             val affected = when {
                                 selfMoved -> relative.substringBeforeLast('/', "")
-                                category && childMoved -> relative
+                                category && childMoved && path == null -> relative
                                 path == null -> relative
                                 else -> listOf(relative,path).filter { it.isNotEmpty() }.joinToString("/")
                             }

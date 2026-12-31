@@ -30,27 +30,35 @@ internal object OperationNotifications {
     // Public Android extras protocol; the convenience Builder method is API 36.1.
     private const val PROMOTION = "android.requestPromotedOngoing"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val importActive = MutableStateFlow(false)
+    private data class ImportProgress(val done: Int?, val total: Int?)
+    private val importProgress = MutableStateFlow<ImportProgress?>(null)
+    private val settingsRevision = MutableStateFlow(0L)
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun refreshPresentation() { settingsRevision.value++ }
+    data class Control(val title: String, val intent: PendingIntent)
     private const val SMAPI_ID = 409
     private const val CINDERBOX_ID = 410
 
     fun build(context: Context, channel: String, title: String, detail: String,
-              intent: PendingIntent, percent: Int?, ongoing: Boolean = true): Notification {
+              intent: PendingIntent, percent: Int?, ongoing: Boolean = true, controls: List<Control> = emptyList()): Notification {
         val p = percent?.coerceIn(0,100)
         return if (Build.VERSION.SDK_INT >= 36 && ongoing) {
-            Api36.build(context,channel,title,detail,intent,p)
+            Api36.build(context,channel,title,detail,intent,p,controls)
         } else NotificationCompat.Builder(context,channel)
             .setContentTitle(title).setContentText(detail)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(intent).setOngoing(ongoing).setOnlyAlertOnce(true)
-            .apply { if (ongoing) setProgress(if (p == null) 0 else 100,p ?: 0,p == null) }
+            .apply {
+                if (ongoing) setProgress(if (p == null) 0 else 100,p ?: 0,p == null)
+                controls.forEach { addAction(0, it.title, it.intent) }
+            }
             .build()
     }
 
     @RequiresApi(36)
     private object Api36 {
         fun build(context: Context, channel: String, title: String, detail: String,
-                  intent: PendingIntent, p: Int?): Notification {
+                  intent: PendingIntent, p: Int?, controls: List<Control>): Notification {
             val style = Notification.ProgressStyle().apply {
                 setProgressIndeterminate(p == null)
                 if (p != null) {
@@ -63,7 +71,9 @@ internal object OperationNotifications {
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentIntent(intent).setOngoing(true).setOnlyAlertOnce(true)
                 .addExtras(Bundle().apply { putBoolean(PROMOTION,true) })
-                .setStyle(style).build()
+                .setStyle(style).apply { controls.forEach {
+                    addAction(Notification.Action.Builder(null, it.title, it.intent).build())
+                } }.build()
         }
     }
 
@@ -78,13 +88,16 @@ internal object OperationNotifications {
             },PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     fun start(context: Context) {
+        if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
         scope.launch {
-            WorkspaceActivity.active.combine(importActive) { active, importing -> active to importing }.collect { (active, importing) ->
+            WorkspaceActivity.active.combine(importProgress) { active, importing -> active to importing }
+                .combine(settingsRevision) { pair, _ -> pair }.collect { (active, importing) ->
                 runCatching {
                     val manager = manager(app)
-                    val kinds = active.keys.filter { it != WorkspaceActivityKind.SYNC_PREVIEW }
-                    if (kinds.isEmpty() || importing) manager.cancel(ID)
+                    val kinds = active.keys.filter { it != WorkspaceActivityKind.SYNC_PREVIEW &&
+                        !(it == WorkspaceActivityKind.MOD_INSTALL && importing != null && (active[it] ?: 0) <= 1) }
+                    if (kinds.isEmpty()) manager.cancel(ID)
                     else {
                         val title = if (kinds.size == 1) when (kinds.single()) {
                             WorkspaceActivityKind.MOD_INSTALL -> "Installing mods"
@@ -102,7 +115,7 @@ internal object OperationNotifications {
             }
         }
         scope.launch {
-            GameDownloadManager._smapiProgress.collect { p ->
+            GameDownloadManager._smapiProgress.combine(settingsRevision) { p, _ -> p }.collect { p ->
                 runCatching {
                     val manager = manager(app)
                     if (p.isDownloading || p.isRunning) {
@@ -119,7 +132,7 @@ internal object OperationNotifications {
             }
         }
         scope.launch {
-            GameDownloadManager._cinderboxProgress.collect { p ->
+            GameDownloadManager._cinderboxProgress.combine(settingsRevision) { p, _ -> p }.collect { p ->
                 runCatching {
                     val manager = manager(app)
                     if (p.isDownloading) manager.notify(CINDERBOX_ID,build(app,CHANNEL,"Downloading Cinderbox",
@@ -129,21 +142,27 @@ internal object OperationNotifications {
                 }
             }
         }
-    }
-    fun importProgress(context: Context, done: Int?, total: Int?) {
-        importActive.value = true
-        runCatching {
-            val manager = manager(context)
-            manager.cancel(ID)
-            val percent = if (done != null && total != null && total > 0) (done * 100 / total).coerceIn(0,100) else null
-            // A per-container count is not global install completion.
-            manager.notify(IMPORT_ID,build(context,CHANNEL,"Importing mod archives",
-                if (percent == null) "Reading archive" else "Preparing current batch · $done/$total",
-                destination(context,true),percent))
+        scope.launch {
+            importProgress.combine(settingsRevision) { progress, _ -> progress }.collect { progress ->
+                runCatching {
+                    val manager = manager(app)
+                    if (progress == null) manager.cancel(IMPORT_ID)
+                    else {
+                        val (done, total) = progress
+                        val percent = if (done != null && total != null && total > 0)
+                            (done.toLong() * 100 / total).toInt().coerceIn(0,100) else null
+                        manager.notify(IMPORT_ID, build(app, CHANNEL, "Importing mod archives",
+                            if (percent == null) "Reading archive" else "Preparing current batch · $done/$total",
+                            destination(app, true), percent))
+                    }
+                }
+            }
         }
     }
+    fun importProgress(context: Context, done: Int?, total: Int?) {
+        importProgress.value = ImportProgress(done,total)
+    }
     fun endImport(context: Context) {
-        importActive.value = false
-        runCatching { manager(context).cancel(IMPORT_ID) }
+        importProgress.value = null
     }
 }

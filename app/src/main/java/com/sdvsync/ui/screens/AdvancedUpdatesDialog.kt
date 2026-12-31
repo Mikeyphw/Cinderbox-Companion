@@ -37,6 +37,8 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     val context = LocalContext.current
     val store = remember(context) { AdvancedUpdateStore(context) }
     val scope = rememberCoroutineScope()
+    val nexus: NexusModSource = koinInject()
+    val downloads: com.sdvsync.mods.ModDownloadManager = koinInject()
     var pins by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var queue by remember { mutableStateOf<List<UpdateFileSelection>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -46,12 +48,13 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     var busy by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var resultMessage by remember { mutableStateOf<String?>(null) }
     suspend fun refresh() {
         val snapshot = withContext(Dispatchers.IO) { store.pins() to store.active() }
         pins = snapshot.first; queue = snapshot.second; loaded = true
     }
     fun operation(action: suspend () -> Unit) {
-        busy = true; error = null
+        busy = true; error = null; resultMessage = null
         scope.launch {
             try { action(); refresh() }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -88,6 +91,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                 }
                 if (busy || state.isCheckingUpdates) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                resultMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (queue.isNotEmpty()) {
                     Text("Saved queue · ${queue.count { AdvancedUpdatePolicy.completed(state.installedMods, it) }}/${queue.size} installed")
                     next?.let { file ->
@@ -100,6 +104,13 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                             }
                         }) { Text("Open next exact download") }
                     }
+                    Button(enabled = loaded && !busy && next != null, onClick = {
+                        operation {
+                            val fresh = model.freshUpdateInventory()
+                            val queued = com.sdvsync.mods.BulkUpdateDispatch.enqueue(context, store, fresh, nexus, downloads)
+                            resultMessage = "$queued exact downloads queued; approve in dependency order in Downloads."
+                        }
+                    }) { Text("Queue exact downloads (Premium)") }
                     TextButton(enabled = loaded && !busy, onClick = {
                         operation { withContext(Dispatchers.IO) { store.clear() } }
                     }) { Text("Clear queue (keep archive guards)") }
@@ -111,6 +122,30 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                         onClick = { selected = eligibleIds; bindings = emptyMap() }) { Text("Select all eligible (${eligible.size})") }
                     TextButton(enabled = !busy, onClick = { selected = emptySet(); bindings = emptyMap() }) { Text("Clear selection") }
                 }
+                TextButton(enabled = loaded && !busy && selected.any { it in eligibleIds && it !in bindings }, onClick = {
+                    operation {
+                        val fresh = model.freshUpdateInventory()
+                        val candidates = selected.filter { it in eligibleIds && it !in bindings }.take(32)
+                        val found = withContext(Dispatchers.IO) {
+                            val rows = fresh.groupBy { AdvancedUpdatePolicy.key(it.manifest.uniqueID) }
+                            val result = linkedMapOf<String, UpdateFileSelection>()
+                            val listings = mutableMapOf<String, List<RemoteModFile>>()
+                            for (id in candidates) {
+                                val local = rows[id]?.singleOrNull() ?: continue
+                                val update = state.updates.values.singleOrNull { AdvancedUpdatePolicy.key(it.uniqueID) == id &&
+                                    it.installedVersion == local.manifest.version } ?: continue
+                                val listing = AdvancedUpdatePolicy.uniqueListing(local) ?: continue
+                                val files = listings[listing] ?: try { nexus.getModFiles(listing).also { listings[listing] = it } }
+                                    catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (_: Exception) { continue }
+                                AdvancedUpdatePolicy.uniqueExactFile(local, update.latestVersion, listing, files)?.let { result[id] = it }
+                            }
+                            result
+                        }
+                        bindings = bindings + found
+                        resultMessage = "${found.size}/${candidates.size} unambiguous files matched; choose the remaining files manually."
+                    }
+                }) { Text("Match selected exact files") }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     items(rows, key = { it.folderName }) { mod ->
                         val id = AdvancedUpdatePolicy.key(mod.manifest.uniqueID)

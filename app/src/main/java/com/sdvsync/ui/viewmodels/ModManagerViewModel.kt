@@ -254,12 +254,122 @@ class ModManagerViewModel(
 
     companion object {
         private val batchImportActive = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val durableImportRunning = MutableStateFlow(false)
+        @Volatile private var durableImportJob: kotlinx.coroutines.Job? = null
         private const val TAG = "ModManagerVM"
         private val workspaceProfileLock = kotlinx.coroutines.sync.Mutex()
         private val workspaceProfileActive = MutableStateFlow(false)
     }
 
     private val pending = ModReviewQueue(context.filesDir)
+    private val importJournal = com.sdvsync.mods.ArchiveImportJournal(context)
+    val importRevision = com.sdvsync.mods.ArchiveImportJournal.revision
+    val persistentImportRunning = durableImportRunning.asStateFlow()
+    fun savedImportSummary(): String? = runCatching { importJournal.read()?.let {
+        "${it.cursor}/${it.uris.size} source(s) · ${it.staged} archive part(s) queued"
+    } }.getOrElse { "Import recovery record unavailable" }
+    fun pauseArchiveImport() { durableImportJob?.cancel() }
+    fun discardSavedImport() {
+        if (batchImportActive.get()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { importJournal.read()?.let { plan -> importJournal.clear(plan); pending.forgetImportAdmissions(plan.id) } }
+                .onFailure { _state.update { state -> state.copy(importMessage = "Cannot discard saved import") } }
+        }
+    }
+    fun resumeSavedImport() = durableArchiveImport(null, false)
+
+    /** Persist only explicitly selected SAF input; never assume shared Intent grants survive. */
+    fun importPersistentArchives(uris: List<Uri>, folder: Boolean = false) =
+        durableArchiveImport(uris.distinct(), folder)
+
+    private fun durableArchiveImport(uris: List<Uri>?, folder: Boolean) {
+        if (_state.value.isApplyingReview || !batchImportActive.compareAndSet(false, true)) return
+        _state.update { it.copy(isImportingArchive = true, importMessage = null) }
+        durableImportRunning.value = true
+        durableImportJob = viewModelScope.launch(Dispatchers.IO) {
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
+            com.sdvsync.notifications.OperationNotifications.importProgress(context, null, null)
+            var message = "Import paused; resume from Downloads"
+            try {
+                var plan = if (uris == null) importJournal.read() ?: error("No saved import")
+                    else importJournal.create(uris, folder)
+                val work = importJournal.work(plan)
+                while (plan.cursor < plan.uris.size) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (plan.parts.isEmpty()) {
+                        // Normalization has no install authority. An interrupted normalization
+                        // restarts just this source, not completed sources or review parts.
+                        work.deleteRecursively()
+                        check(work.mkdirs()) { "Cannot allocate private import staging" }
+                        val temp = File(work, "input.zip")
+                        val uri = Uri.parse(plan.uris[plan.cursor])
+                        val job = kotlinx.coroutines.currentCoroutineContext()
+                        if (plan.folder) com.sdvsync.mods.BatchArchiveImport.packFolder(context, uri, temp) { job.ensureActive() }
+                        else {
+                            val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read archive")
+                            input.use { source -> temp.outputStream().use { target ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    val count = source.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER)
+                                    target.write(buffer, 0, count)
+                                }
+                            } }
+                        }
+                        val result = com.sdvsync.mods.BatchArchiveImport.normalize(context,
+                            com.sdvsync.mods.BatchArchiveImport.detectFormat(temp), work, { job.ensureActive() }) { done, total ->
+                            job.ensureActive()
+                            com.sdvsync.notifications.OperationNotifications.importProgress(context, done, total)
+                        }
+                        plan = importJournal.checkpoint(plan, plan.copy(parts = result.parts.map { it.archive.name }))
+                    }
+                    while (plan.part < plan.parts.size) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val admitted = pending.importAdmitted(plan.jobId)
+                        if (plan.inFlight) {
+                            // A crash between queue commit and checkpoint may have left a receipt.
+                            // If absent, don't guess whether it was consumed or never committed.
+                            check(admitted) { "Interrupted review admission is ambiguous; inspect Downloads and discard the remaining import if needed" }
+                        } else {
+                            check(pending.pendingCount() < 24) { "Review queue full; finish a review and resume" }
+                            check(!admitted) { "Unexpected existing import receipt" }
+                            val archive = File(work, plan.parts[plan.part])
+                            check(archive.isFile) { "Private import archive missing" }
+                            pending.enqueue(archive, "Imported source ${plan.cursor + 1} · part ${plan.part + 1}/${plan.parts.size}",
+                                "local", "", importKey = plan.jobId, beforeAdmission = {
+                                    plan = importJournal.checkpoint(plan, plan.copy(inFlight = true))
+                                })
+                        }
+                        plan = importJournal.checkpoint(plan, plan.copy(part = plan.part + 1,
+                            inFlight = false, staged = plan.staged + 1))
+                        com.sdvsync.notifications.OperationNotifications.importProgress(context, plan.cursor, plan.uris.size)
+                    }
+                    plan = importJournal.checkpoint(plan, plan.copy(cursor = plan.cursor + 1,
+                        parts = emptyList(), part = 0))
+                    work.deleteRecursively()
+                }
+                message = "${plan.staged} archive part(s) queued for installation"
+                importJournal.clear(plan)
+                pending.forgetImportAdmissions(plan.id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                message = error.message ?: "Import stopped; resume from Downloads"
+                AppLogger.e(TAG, "Persistent archive import stopped", error)
+            } finally {
+                com.sdvsync.notifications.OperationNotifications.endImport(context)
+                activity.close()
+                batchImportActive.set(false)
+                durableImportRunning.value = false
+                _state.update { it.copy(isImportingArchive = false, importMessage = message) }
+                refreshSafetyState()
+            }
+        }
+    }
+
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
     private val dependencyQueue = DependencyQueue(context)
     private val inventoryGeneration = java.util.concurrent.atomic.AtomicLong()
@@ -609,6 +719,9 @@ class ModManagerViewModel(
             _state.update { it.copy(inventoryReconciling = true, error = null) }
             try {
                 val warm = fileManager.warmDisplayInventory()
+                val wasConfirmed = warm != null && !_state.value.isLoading &&
+                    _state.value.folderScope == warm.scope && _state.value.installedMods == warm.mods &&
+                    synchronized(inventoryLock) { inventoryRevision >= 0 }
                 if (generation != inventoryGeneration.get()) return@launch
                 if (warm != null) {
                     val folderChanged = _state.value.folderScope != warm.scope || _state.value.physicalCategories != warm.categories
@@ -617,8 +730,10 @@ class ModManagerViewModel(
                     if (skipFresh && fileManager.cachedDisplayInventory() != null && !fileManager.needsInventoryReconciliation()) {
                         observedRevision = fileManager.inventoryChanges.value.revision
                         _state.update { it.copy(inventoryReconciling = false) }
-                        loadProfiles()
-                        refreshCachedUpdateMetadata(warm.mods, generation)
+                        if (!wasConfirmed) {
+                            loadProfiles()
+                            refreshCachedUpdateMetadata(warm.mods, generation)
+                        }
                         return@launch
                     }
                 } else _state.update { it.copy(isLoading = true, installedMods = emptyList(), displayedMods = emptyList(),
@@ -633,6 +748,14 @@ class ModManagerViewModel(
                 }
                 observedRevision = revision
                 if (generation != inventoryGeneration.get()) return@launch
+                // A periodic metadata observation that confirms the current rows should
+                // not rebuild the projection, recalculate compatibility, or reload profiles.
+                if (!forceManifestRead && wasConfirmed && warm != null && warm.mods == mods &&
+                    warm.scope == fileManager.verifiedInventoryScope() &&
+                    warm.categories == fileManager.cachedDisplayInventory()?.categories) {
+                    _state.update { it.copy(inventoryReconciling = false) }
+                    return@launch
+                }
                 // Only observed changes within the same verified scope may update the active
                 // profile. The DataStore CAS refuses pending/concurrent logical edits.
                 if (warm != null && priorSelection != null && warm.scope == fileManager.verifiedInventoryScope() &&
@@ -837,6 +960,15 @@ class ModManagerViewModel(
             } finally {
                 _state.update { it.copy(isLoadingSnapshots = false) }
             }
+        }
+    }
+
+    internal fun deferPendingReview(expected: ModReviewQueue.Receipt) {
+        if (_state.value.isApplyingReview || _state.value.isPreparingReview || !reviewAction.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try { pending.deferHead(expected) }
+            catch (error: Exception) { _state.update { it.copy(importMessage = error.message ?: "Cannot defer archive") } }
+            finally { reviewAction.set(false); refreshSafetyState() }
         }
     }
 
@@ -1210,7 +1342,7 @@ class ModManagerViewModel(
     fun importFromUri(uri: Uri) = importFromUris(listOf(uri))
 
     fun importFromUris(uris: List<Uri>, reviewOnly: Boolean = false) = importArchives(uris.distinct(), null, reviewOnly)
-    fun importFromFolder(uri: Uri) = importArchives(emptyList(), uri, true)
+    fun importFromFolder(uri: Uri) = importPersistentArchives(listOf(uri), folder = true)
 
     private fun importArchives(uris: List<Uri>, folder: Uri?, reviewOnly: Boolean) {
         if (_state.value.isImportingArchive || _state.value.isApplyingReview) return

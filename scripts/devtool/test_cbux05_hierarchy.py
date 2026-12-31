@@ -58,7 +58,7 @@ class HierarchyContract(unittest.TestCase):
 
     def test_empty_categories_use_existing_boundary_observation_and_confirmed_receipts(self):
         direct = read("mods/DirectInventoryObservation.kt")
-        self.assertIn("reviewManifests(root,subtree, observedCategories)",direct)
+        self.assertIn("reviewManifests(root,subtree, observedCategories, scopeCache)",direct)
         self.assertIn("prior!!.categories.filterNot",direct)
         worker = read("fileaccess/PrivilegedArchiveWorker.kt")
         self.assertIn('"inventory", "display-inventory"',worker)

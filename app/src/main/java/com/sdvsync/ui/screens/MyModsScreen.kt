@@ -136,7 +136,7 @@ fun ApprovedModsScreen(
     var membershipRequest by remember { mutableStateOf<ProfileMembershipRequest?>(null) }
     var profileBusy by remember { mutableStateOf(false) }
     val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) viewModel.importFromUris(uris)
+        if (uris.size > 1) viewModel.importPersistentArchives(uris) else if (uris.isNotEmpty()) viewModel.importFromUris(uris)
     }
     val importLibraryFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) viewModel.importFromFolder(uri)

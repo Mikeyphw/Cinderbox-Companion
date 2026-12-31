@@ -18,6 +18,19 @@ class AdvancedUpdatePolicyTest {
         try { action(); fail("Expected refusal") } catch (_: IllegalStateException) {}
     }
 
+    @Test fun bulkMatchingNeverGuessesBetweenAlternatesOrListings() {
+        val original = mod("a")
+        val local = original.copy(manifest = original.manifest.copy(updateKeys = listOf("Nexus:10")))
+        fun remote(id: String, category: String = "MAIN") =
+            RemoteModFile(id, "Pack", "2.0", 100, true, category, 0)
+        assertEquals("10", AdvancedUpdatePolicy.uniqueListing(local))
+        assertEquals("1", AdvancedUpdatePolicy.uniqueExactFile(local, "2.0", "10", listOf(remote("1")))?.fileId)
+        assertNull(AdvancedUpdatePolicy.uniqueExactFile(local, "2.0", "10", listOf(remote("1"), remote("2"))))
+        assertNull(AdvancedUpdatePolicy.uniqueExactFile(local, "2.0", "11", listOf(remote("1"))))
+        assertNull(AdvancedUpdatePolicy.uniqueExactFile(local, "2.0", "10", listOf(remote("1", "ARCHIVED"))))
+        assertNull(AdvancedUpdatePolicy.uniqueListing(local.copy(manifest = local.manifest.copy(updateKeys = listOf("Nexus:10", "Nexus:11")))))
+    }
+
     @Test fun listingModVersionIsAHintNotArchiveProof() {
         assertEquals("2.0", AdvancedUpdatePolicy.listingTarget("1.0", "2.0", "2026.1", "2.0"))
         assertNull(AdvancedUpdatePolicy.listingTarget("1.0", "2.0", "2026.1", "3.0"))
