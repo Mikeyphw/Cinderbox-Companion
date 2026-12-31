@@ -40,8 +40,51 @@ internal static class GcoTests
     }
     private readonly record struct Pixel(byte A);
 
+    private static void ReportContracts()
+    {
+        var schedule = new GcoReportSchedule();
+        Check(!schedule.PeriodicDue(120, false) && !schedule.HasWorld, "no title-screen periodic export");
+        schedule.WorldLoaded(120);
+        Check(schedule.HasWorld && !schedule.PeriodicDue(179.9, true), "load checkpoint resets interval");
+        Check(schedule.PeriodicDue(180, true) && !schedule.PeriodicDue(180, true), "periodic export bounded even on failure");
+        schedule.Attempted(190);
+        Check(!schedule.PeriodicDue(249, true) && schedule.PeriodicDue(250, true), "save checkpoint resets interval");
+        Check(schedule.WorldEnded() && !schedule.WorldEnded() && !schedule.PeriodicDue(500, false), "one title flush then idle");
+        schedule.WorldLoaded(501);
+        Check(!schedule.PeriodicDue(560, true) && schedule.PeriodicDue(561, true), "next world starts new interval");
+
+        string root = Path.Combine(Path.GetTempPath(), "gco-report-fixture-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var writer = new GcoReportWriter(root);
+            string directory = Path.Combine(root, GcoReportWriter.Folder);
+            string identity = Path.Combine(directory, GcoReportWriter.IdentityFile);
+            string profile = Path.Combine(directory, GcoReportWriter.ProfileFile);
+            Check(writer.TryWrite(false, new { checkpoint = "game-launched" }, out _), "identity export");
+            Check(File.Exists(identity) && !File.Exists(profile), "identity cannot replace gameplay report");
+            Check(writer.TryWrite(true, new { calls = 1 }, out _), "first gameplay export");
+            Check(writer.TryWrite(true, new { calls = 2 }, out _), "atomic subsequent export");
+            string prior = File.ReadAllText(profile);
+            using (var document = System.Text.Json.JsonDocument.Parse(prior))
+                Check(document.RootElement.GetProperty("calls").GetInt32() == 2, "read latest valid snapshot");
+            Check(!writer.TryWrite(true, new { payload = new string('x', GcoReportWriter.MaxBytes) }, out _), "reject oversized report");
+            Check(!writer.TryWrite(true, new { unsupported = typeof(GcoTests) }, out _), "serialization failure contained");
+            Check(File.ReadAllText(profile) == prior, "failed reports preserve prior successful export");
+            Check(writer.TryWrite(false, new { checkpoint = "new-launch" }, out _), "new identity only");
+            Check(File.ReadAllText(profile) == prior, "new launch retains previous gameplay report");
+            Directory.CreateDirectory(profile + ".tmp");
+            Check(!writer.TryWrite(true, new { calls = 3 }, out _), "write failure contained");
+            Check(File.ReadAllText(profile) == prior, "I/O failure preserves prior report");
+            Directory.Delete(profile + ".tmp");
+            Check(writer.TryWrite(true, new { calls = 3 }, out _), "retry after I/O failure");
+            Check(Directory.GetFiles(directory).Length == 2, "bounded history; no temporary files retained");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     internal static void Run()
     {
+        ReportContracts();
         var method = typeof(Feature).GetMethod(nameof(Feature.Update))!;
         var name = typeof(Feature).GetProperty(nameof(Feature.Name))!.GetMethod!;
         var guard = typeof(Entry).GetMethod("Guard", BindingFlags.NonPublic | BindingFlags.Instance)!;

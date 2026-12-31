@@ -1,4 +1,4 @@
-# Cinderbox Performance 0.13.0-alpha.15 — GCO01–GCO05 experimental adapter
+# Cinderbox Performance 0.13.0-alpha.16 — GCO01–GCO05 experimental adapter
 
 Base: alpha.14 / d38a013daf7c5d295ec22384761dfab05e5ecad0. Upstream source reference:
 Karthus3560/stardew-g-core at cf5b521a0026070bab162e24cc41798dd7979c05
@@ -48,12 +48,15 @@ registered anonymous feature event loops yet; GCO06+ remain separate work.
    dynamic module array replacement, viewport candidate parity and movement,
    cap-overflow fallback, opacity threshold, native-array fallback and cache eviction.
    These tests do not execute the actual G-Core assembly.
-2. Install only the new Performance ZIP, leaving G-Core unmodified. At title or
-   after loading run `cb_gco_status` with every mutation and profiling disabled.
-3. Enable only `GCoreProfiling`, restart, follow a repeatable route: first warp to a
-   large farm, repeated warp, autumn leaves, rain, tree-heavy areas, menus and day
-   transition. Run `cb_gco_status` before and after; retain SMAPI log and exact
-   installed G-Core DLL identity. Send the output and actual DLL for review.
+2. Install only the new Performance ZIP, leaving G-Core unmodified. With every
+   mutation and profiling disabled, the launch identity report is exported if
+   G-Core is registered, even if its binary is refused.
+3. Enable only `GCoreProfiling` (GMCM or config.json), restart, follow a repeatable
+   route: first warp to a large farm, repeated warp, autumn leaves, rain,
+   tree-heavy areas, menus and day transition. Save or return to title. Send
+   `gco-reports/gco-profile.json`, `gco-reports/gco-identity.json`, SMAPI log if
+   available and the exact installed G-Core DLL for review. No console needed.
+   The optional `cb_gco_status` command remains available.
 4. Only after target IL review, set the exact reviewed fingerprint and qualify
    each switch in isolation, then combined. Compare ordered leaf placement on
    fixed save/day, gust interactions, moving leaves, roofs with seasonal skins,
@@ -63,3 +66,29 @@ registered anonymous feature event loops yet; GCO06+ remain separate work.
 5. If any hook is refused, leave it native. For rollback set the relevant switch
    false (or remove reviewed fingerprint), then restart. Do not deploy a modified
    G-Core DLL or change G-Core visual feature settings to obtain a benchmark.
+
+## Android automatic reporting (alpha.16)
+
+Reports are stored in the installed Cinderbox Performance mod directory:
+
+- `gco-reports/gco-identity.json`: one identity snapshot per launch if G-Core
+  is registered or GCO capture was requested, including refusal reason.
+- `gco-reports/gco-profile.json`: latest cumulative session snapshot after
+  loading a save, every 60 elapsed seconds during world-ready play, after
+  saving and on return to title, only when profiling or a GCO candidate was
+  requested at launch. The previous gameplay report survives a launch without
+  gameplay capture. Multiple saves/worlds in one process share cumulative counters.
+- Both include a session UUID, UTC capture timestamp, elapsed session time,
+  requested launch switches, Performance version, G-Core runtime identity,
+  per-method counters and hook admission/refusal. They do not include save
+  names, player names, filesystem paths or save contents.
+- Each report is bounded to 256 KiB, with two fixed destinations and one
+  transient same-directory file per write. Serialization/non-destructive
+  replacement is synchronous on the game thread only at checkpoints (never on
+  every frame); errors retain the last successful file and are logged once
+  until recovery. Periodic failures retry no faster than once a minute.
+  A forced process kill may lose the last interval; save/title checkpoints
+  provide the most recent snapshot. No files are uploaded automatically.
+- Profiling defaults remain off. Exporting inventory does not approve a runtime
+  fingerprint or enable mutation. The private-game-reference and real-device
+  qualification gates remain unchanged.

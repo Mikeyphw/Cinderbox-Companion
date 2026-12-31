@@ -97,7 +97,7 @@ internal static class PerformanceMenu
 
         Section("Stardew G-Core (experimental, restart required)");
         Toggle(nameof(PerformanceConfig.GCoreProfiling), "Profile G-Core subsystems",
-            "GCO01: record native method timings and allocations; does not change gameplay. Run cb_gco_status.",
+            "GCO01: record native method timings and allocations. Restart, play normally, then collect gco-reports/gco-profile.json from this mod folder. No console needed.",
             c => c.GCoreProfiling, (c, v) => c.GCoreProfiling = v);
         Toggle(nameof(PerformanceConfig.GCoreDispatchFilter), "Skip empty module hooks",
             "GCO02: preserve original module order and Guard behavior; requires reviewed runtime fingerprint.",
@@ -114,7 +114,7 @@ internal static class PerformanceMenu
         Toggle(nameof(PerformanceConfig.GCoreRoofCache), "Compact roof opacity cache",
             "GCO05: bounded bit-packed cache; content invalidation clears it. No graphics work on a worker thread.",
             c => c.GCoreRoofCache, (c, v) => c.GCoreRoofCache = v);
-        api.AddParagraph(manifest, () => "Mutation requires an independently reviewed G-Core runtime fingerprint in config.json. Merely detecting a version or collecting a hash does not qualify it.");
+        api.AddParagraph(manifest, () => "Mutation requires an independently reviewed G-Core runtime fingerprint in config.json. Merely detecting a version or collecting a hash does not qualify it. The startup identity is exported automatically to gco-reports/gco-identity.json.");
 
         Section("CP09 detailed profiling (restart required)");
         Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",

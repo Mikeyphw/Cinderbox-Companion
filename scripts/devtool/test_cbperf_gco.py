@@ -30,3 +30,21 @@ class GcoContracts(unittest.TestCase):
         self.assertIn("PatchTranspiler(solid!, nameof(SolidTranspiler)) && PatchTranspiler(addRoof!, nameof(RoofTranspiler))", runtime)
         self.assertIn("return __exception", runtime)
         self.assertIn("gco?.Stop()", (MOD / "ModEntry.cs").read_text())
+
+    def test_automatic_android_reports(self):
+        entry = (MOD / "ModEntry.cs").read_text()
+        writer = (MOD / "GcoReportWriter.cs").read_text()
+        menu = (MOD / "PerformanceMenu.cs").read_text()
+        self.assertIn('ExportGcoReport(false, "game-launched")', entry)
+        for event, handler in (("OneSecondUpdateTicked", "Second"), ("SaveLoaded", "Loaded"),
+                               ("Saved", "Saved"), ("ReturnedToTitle", "Title")):
+            self.assertIn(f"{event} += OnGcoReport{handler}", entry)
+            self.assertIn(f"{event} -= OnGcoReport{handler}", entry)
+        self.assertIn("Context.IsWorldReady", entry)
+        self.assertIn("launchConfig.GCoreProfiling", entry)
+        self.assertIn("gcoSchedule.WorldEnded()", entry)
+        self.assertIn('gco-reports/gco-profile.json', menu)
+        self.assertIn('File.Move(temp, destination, overwrite: true)', writer)
+        self.assertIn('MaxBytes = 256 * 1024', writer)
+        self.assertIn('IntervalSeconds = 60', writer)
+        self.assertNotIn('File.Delete(destination)', writer)

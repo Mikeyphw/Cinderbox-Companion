@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
@@ -38,6 +39,12 @@ public sealed class ModEntry : Mod
     private string svoReason = "disabled";
     private GcoRuntime? gco;
     private string gcoReason = "not initialized";
+    private GcoReportWriter? gcoReports;
+    private readonly GcoReportSchedule gcoSchedule = new();
+    private readonly Stopwatch gcoClock = new();
+    private Guid gcoSession;
+    private bool gcoReportFailed;
+    private string gcoReportStatus = "not initialized";
 
     public override void Entry(IModHelper helper)
     {
@@ -172,7 +179,8 @@ public sealed class ModEntry : Mod
         }
         try { gco = GcoRuntime.Install(Helper, Monitor, config, out gcoReason); }
         catch (Exception ex) { gcoReason = "G-Core unavailable: " + ex.GetType().Name; }
-        if (gco != null) Monitor.Log("G-Core: " + gcoReason + ". Run cb_gco_status.", LogLevel.Info);
+        if (gco != null) Monitor.Log("G-Core: " + gcoReason + ".", LogLevel.Info);
+        StartGcoReports();
         if (config.GCoreProfiling || config.GCoreDispatchFilter || config.GCoreDispatchDelegates ||
             config.GCoreLitterCap || config.GCoreLitterSpatial || config.GCoreRoofCache)
             qualification?.MarkChanged("GCO instrumentation or experimental mutation requested; capture separately from CP baseline");
@@ -280,7 +288,7 @@ public sealed class ModEntry : Mod
         string json = cp?.CurrentMode.ToString() ?? "inactive";
         return $"Current session: JSON mode {json} ({cpReason}).\n" +
             $"CP03–04: {evaluation?.MenuStatus() ?? evaluationReason}.\nCP05: {assetCacheReason}.\nCP06: {visualReason}.\nCP10–11: {includeReason}.\n" +
-            $"SCO: {scoReason}.\nG-Core: {gcoReason}. Use cb_gco_status.\n" +
+            $"SCO: {scoReason}.\nG-Core: {gcoReason}. {gcoReportStatus}\n" +
             (restart ? "Restart Cinderbox to apply pending hook settings.\n" : "") + menuSaveStatus + "\nCP09: " + detailedReason + "\nCP07: " + (qualification?.Status ?? "Capture off (restart after enabling).");
     }
 
@@ -311,6 +319,117 @@ public sealed class ModEntry : Mod
         optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
+
+    // Android does not require a working SMAPI console. Inventory is exported
+    // once even with profiling off; periodic gameplay capture is opt-in.
+    private void StartGcoReports()
+    {
+        try
+        {
+            bool gcoCapture = launchConfig.GCoreProfiling || launchConfig.GCoreDispatchFilter ||
+                launchConfig.GCoreDispatchDelegates || launchConfig.GCoreLitterCap ||
+                launchConfig.GCoreLitterSpatial || launchConfig.GCoreRoofCache;
+            if (!gcoCapture && Helper.ModRegistry.Get(GcoRuntime.ModId) == null)
+            {
+                gcoReportStatus = "No G-Core report needed.";
+                return;
+            }
+            gcoSession = Guid.NewGuid();
+            gcoClock.Restart();
+            gcoReports = new(Helper.DirectoryPath);
+            ExportGcoReport(false, "game-launched");
+            if (!gcoCapture) return;
+            Helper.Events.GameLoop.OneSecondUpdateTicked += OnGcoReportSecond;
+            Helper.Events.GameLoop.SaveLoaded += OnGcoReportLoaded;
+            Helper.Events.GameLoop.Saved += OnGcoReportSaved;
+            Helper.Events.GameLoop.ReturnedToTitle += OnGcoReportTitle;
+        }
+        catch (Exception ex)
+        {
+            StopGcoReports();
+            gcoReportStatus = "Automatic report unavailable: " + ex.GetType().Name;
+            Monitor.Log("G-Core " + gcoReportStatus, LogLevel.Warn);
+        }
+    }
+
+    private void OnGcoReportSecond(object? sender, OneSecondUpdateTickedEventArgs e)
+    {
+        if (gcoSchedule.PeriodicDue(gcoClock.Elapsed.TotalSeconds, Context.IsWorldReady))
+            ExportGcoReport(true, "periodic");
+    }
+
+    private void OnGcoReportLoaded(object? sender, SaveLoadedEventArgs e)
+    {
+        gcoSchedule.WorldLoaded(gcoClock.Elapsed.TotalSeconds);
+        ExportGcoReport(true, "save-loaded");
+    }
+
+    private void OnGcoReportSaved(object? sender, SavedEventArgs e)
+    {
+        if (!gcoSchedule.HasWorld) return;
+        gcoSchedule.Attempted(gcoClock.Elapsed.TotalSeconds);
+        ExportGcoReport(true, "saved");
+    }
+
+    private void OnGcoReportTitle(object? sender, ReturnedToTitleEventArgs e)
+    {
+        if (!gcoSchedule.WorldEnded()) return;
+        gcoSchedule.Attempted(gcoClock.Elapsed.TotalSeconds);
+        ExportGcoReport(true, "returned-to-title");
+    }
+
+    private void ExportGcoReport(bool profile, string checkpoint)
+    {
+        if (gcoReports == null) return;
+        try
+        {
+            var snapshot = new
+            {
+                schema = 2,
+                session = gcoSession,
+                checkpoint,
+                capturedUtc = DateTimeOffset.UtcNow,
+                elapsedSessionSeconds = gcoClock.Elapsed.TotalSeconds,
+                cumulativeSessionCounters = true,
+                performanceVersion = ModManifest.Version.ToString(),
+                reason = gcoReason,
+                requested = new
+                {
+                    launchConfig.GCoreProfiling, launchConfig.GCoreDispatchFilter,
+                    launchConfig.GCoreDispatchDelegates, launchConfig.GCoreLitterCap,
+                    launchConfig.GCoreLitterSpatial, launchConfig.GCoreRoofCache
+                },
+                gco = gco?.Report()
+            };
+            if (gcoReports.TryWrite(profile, snapshot, out string? error))
+            {
+                gcoReportStatus = "Report: " + GcoReportWriter.Folder + "/" +
+                    (profile ? GcoReportWriter.ProfileFile : GcoReportWriter.IdentityFile) + " (" + checkpoint + ").";
+                if (gcoReportFailed) Monitor.Log("G-Core report export recovered.", LogLevel.Info);
+                gcoReportFailed = false;
+                return;
+            }
+            GcoReportError(error ?? "write failed");
+        }
+        catch (Exception ex) { GcoReportError(ex.GetType().Name); }
+    }
+
+    private void GcoReportError(string error)
+    {
+        gcoReportStatus = "Automatic report failed: " + error + ". Last successful report is retained.";
+        if (!gcoReportFailed) Monitor.Log(gcoReportStatus, LogLevel.Warn);
+        gcoReportFailed = true;
+    }
+
+    private void StopGcoReports()
+    {
+        Helper.Events.GameLoop.OneSecondUpdateTicked -= OnGcoReportSecond;
+        Helper.Events.GameLoop.SaveLoaded -= OnGcoReportLoaded;
+        Helper.Events.GameLoop.Saved -= OnGcoReportSaved;
+        Helper.Events.GameLoop.ReturnedToTitle -= OnGcoReportTitle;
+        gcoClock.Stop();
+        gcoReports = null;
+    }
 
     private void OnGcoStatus(string command, string[] args)
     {
@@ -431,6 +550,7 @@ public sealed class ModEntry : Mod
         {
             try { configMenu?.Unregister(ModManifest); } catch { }
             configMenu = null;
+            StopGcoReports();
             gco?.Stop(); gco = null;
             Helper.Events.GameLoop.UpdateTicked -= OnScoStartupTick;
             Helper.Events.GameLoop.UpdateTicking -= OnFirstNativeCpTick;

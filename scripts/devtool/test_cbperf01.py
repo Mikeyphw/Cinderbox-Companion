@@ -33,7 +33,7 @@ class PerformanceFoundation(unittest.TestCase):
             self.assertIn(expected, source)
         # SCO's optional two-tick startup snapshot is self-unsubscribing;
         # no perpetual frame hook is permitted.
-        self.assertEqual(source.count("UpdateTicked +="), 1)
+        self.assertEqual(source.count("GameLoop.UpdateTicked +="), 1)
         self.assertIn("UpdateTicked -= OnScoStartupTick", source)
         self.assertIn("if (++scoTicks < 2) return;", source)
         for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start("):
