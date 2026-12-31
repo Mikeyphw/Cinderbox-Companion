@@ -48,6 +48,30 @@ internal static class NativeOwnershipTests
         var image = slots[6];
         Check(!CpNativeOwnership.MatchesShape(image, image.Prefix, null, false), "image pair must stay together");
         Check(!CpNativeOwnership.MatchesRegistration(targets, targets[1], typeof(NativeOwnershipTests).GetMethod(nameof(Run), BindingFlags.Static | BindingFlags.NonPublic), null, false, Guid.Empty), "foreign method refused");
+        // Exercise the exact complete preflight, including late-registration
+        // ordering, duplicate/partial image pair refusal and foreign preservation.
+        var ultraAssembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("UltraSmooth"), AssemblyBuilderAccess.Run);
+        var ultraType = ultraAssembly.DefineDynamicModule("Optimizer").DefineType(CpNativeOwnership.UltraType, TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        foreach (var name in slots.SelectMany(x => new[] { x.Prefix, x.Postfix }).Where(x => x != null).Append("Unexpected_Prefix").Distinct())
+            ultraType.DefineMethod(name!, MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator().Emit(OpCodes.Ret);
+        var optimizer = ultraType.CreateType()!;
+        var mvid = optimizer.Module.ModuleVersionId;
+        var snapshot = new List<CpNativeReconciliation.Registration>();
+        for (int i = 0; i < targets.Length; i++)
+        {
+            if (slots[i].Prefix != null) snapshot.Add(new(targets[i], optimizer.GetMethod(slots[i].Prefix!)!, "prefix"));
+            if (slots[i].Postfix != null) snapshot.Add(new(targets[i], optimizer.GetMethod(slots[i].Postfix!)!, "postfix"));
+        }
+        var foreign = new CpNativeReconciliation.Registration(targets[4], typeof(NativeOwnershipTests).GetMethod(nameof(Run), BindingFlags.Static | BindingFlags.NonPublic)!, "prefix");
+        snapshot.Add(foreign);
+        Check(CpNativeReconciliation.TryPlan(targets, snapshot, mvid, out var plan, out _), "complete qualified registration plan");
+        Check(plan.Length == 8 && plan[0].Target == targets[6] && plan[^1].Target == targets[0] && !plan.Contains(foreign), "dependency order / unrelated owner retained");
+        var missing = snapshot.Where(p => p.Method.Name != image.Postfix).ToArray();
+        Check(!CpNativeReconciliation.TryPlan(targets, missing, mvid, out plan, out _) && plan.Length == 0, "incomplete image pair refuses whole plan");
+        Check(!CpNativeReconciliation.TryPlan(targets, snapshot.Append(snapshot[0]).ToArray(), mvid, out plan, out _) && plan.Length == 0, "duplicate registration refuses whole plan");
+        Check(!CpNativeReconciliation.TryPlan(targets, snapshot.Append(new(targets[0], optimizer.GetMethod("Unexpected_Prefix")!, "prefix")).ToArray(), mvid, out plan, out _) && plan.Length == 0, "late unknown hook refuses entire plan");
+        Check(CpNativeReconciliation.TryPlan(targets, snapshot, Guid.Empty, out plan, out _) && plan.Length == 0, "unqualified Ultra Smooth stays native");
+        Console.WriteLine("CP-F07 startup reconciliation contracts passed.");
         var config = new PerformanceConfig();
         var copy = config.Copy(); copy.NativeContentPatcherInterop = false;
         Check(config.NativeContentPatcherInterop && !config.SameRestartOptions(copy), "independent restart-only preference");

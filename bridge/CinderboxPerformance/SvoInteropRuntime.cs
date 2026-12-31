@@ -39,7 +39,8 @@ internal sealed class SvoInteropRuntime
         try
         {
             var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-            var pbs = assemblies.SingleOrDefault(a => a.GetName().Name == "PureBinarySave");
+            var pbsAssemblies = assemblies.Where(a => a.GetName().Name == "PureBinarySave").ToArray();
+            var pbs = pbsAssemblies.Length == 1 ? pbsAssemblies[0] : null;
             var us = assemblies.SingleOrDefault(a => a.GetName().Name == "UltraSmooth");
             if (us?.ManifestModule.ModuleVersionId != UltraSmoothMvid) return null;
             // Native CP ownership is independent of PureBinarySave.
@@ -162,29 +163,20 @@ internal sealed class SvoInteropRuntime
         if (!nativeCpOwnership || !CpNativeOwnership.TryCapture(out var targets, out nativeCpState)) return;
         try
         {
-            var removals = new List<(MethodBase Target, MethodInfo Method)>();
-            foreach (int index in new[] { 6, 4, 5, 1, 2, 3, 0 })
+            var registrations = new List<CpNativeReconciliation.Registration>();
+            foreach (var target in targets)
             {
-                var target = targets[index];
-                var slot = CpNativeOwnership.Slots[index];
                 var info = Harmony.GetPatchInfo(target);
                 if (info == null) continue;
-                var all = info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers).ToArray();
-                var ultra = all.Where(p => p.PatchMethod.DeclaringType?.FullName == CpNativeOwnership.UltraType &&
-                    p.PatchMethod.Module.ModuleVersionId == UltraSmoothMvid).ToArray();
-                if (ultra.Length == 0) continue;
-                var prefixes = info.Prefixes.Where(p => ultra.Contains(p)).ToArray();
-                var postfixes = info.Postfixes.Where(p => ultra.Contains(p)).ToArray();
-                if (prefixes.Length > 1 || postfixes.Length > 1 ||
-                    !CpNativeOwnership.MatchesRegistration(targets, target, prefixes.SingleOrDefault()?.PatchMethod,
-                        postfixes.SingleOrDefault()?.PatchMethod, ultra.Length != prefixes.Length + postfixes.Length, UltraSmoothMvid) ||
-                    ultra.Any(p => all.Count(x => x.PatchMethod == p.PatchMethod) != 1))
+                void Add(IEnumerable<Patch> patches, string kind)
                 {
-                    nativeCpState = "reconciliation refused: unexpected/duplicate registration at " + slot.Type + "." + slot.Method;
-                    return;
+                    foreach (var patch in patches) registrations.Add(new(target, patch.PatchMethod, kind));
                 }
-                foreach (var patch in ultra) removals.Add((target, patch.PatchMethod));
+                Add(info.Prefixes, "prefix"); Add(info.Postfixes, "postfix");
+                Add(info.Transpilers, "transpiler"); Add(info.Finalizers, "finalizer");
             }
+            if (!CpNativeReconciliation.TryPlan(targets, registrations, UltraSmoothMvid, out var removals, out nativeCpState))
+                return;
             // Full preflight before removing any exact known hook. No owner-wide
             // unpatch, and no changes to unrelated Ultra Smooth or other mods.
             foreach (var item in removals)
@@ -193,7 +185,7 @@ internal sealed class SvoInteropRuntime
                 cpDecisions.Add(item.Target.DeclaringType?.Name + "." + item.Target.Name + ": native Content Patcher (startup reconciliation)");
                 Interlocked.Increment(ref cpConflictsAvoided);
             }
-            nativeCpState = "native protocol v1 ready; startup reconciled " + removals.Count + " hooks";
+            nativeCpState = "native protocol v1 ready; startup reconciled " + removals.Length + " hooks";
         }
         catch (Exception ex) { nativeCpState = "startup reconciliation failed (may be partial): " + ex.GetType().Name; }
     }
@@ -226,7 +218,11 @@ internal sealed class SvoInteropRuntime
             ? new CodeInstruction(i) { operand = replacement } : i).ToList();
     }
 
-    internal void PrepareQualified(RuntimeMethodHandle handle) => PrepareOnce(handle);
+    internal void PrepareQualified(RuntimeMethodHandle handle)
+    {
+        if (legacyArbitration) PrepareOnce(handle);
+        else RuntimeHelpers.PrepareMethod(handle);
+    }
 
     private static void PrepareOnce(RuntimeMethodHandle handle)
     {

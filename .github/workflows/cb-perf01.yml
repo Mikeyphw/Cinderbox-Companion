@@ -7,6 +7,7 @@ on:
       - 'bridge/CinderboxPerformance.Tests/**'
       - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
+      - 'scripts/bridge/qualify_performance_archive.py'
       - 'scripts/devtool/test_cbperf*.py'
       - 'scripts/qualification/**'
       - 'docs/roadmap/CP07-pack-inventory.json'
@@ -17,6 +18,7 @@ on:
       - 'bridge/CinderboxPerformance.Tests/**'
       - 'bridge/CinderboxPerformance.CPTests/**'
       - 'scripts/bridge/package_performance.py'
+      - 'scripts/bridge/qualify_performance_archive.py'
       - 'scripts/devtool/test_cbperf*.py'
       - 'scripts/qualification/**'
       - 'docs/roadmap/CP07-pack-inventory.json'
@@ -54,10 +56,15 @@ jobs:
       - name: Verify standalone archive
         run: |
           python3 -c 'import json,os,zipfile; p=os.path.join(os.environ["RUNNER_TEMP"],"cinderbox-performance.zip"); z=zipfile.ZipFile(p); assert sorted(z.namelist())==["CinderboxPerformance/CinderboxPerformance.dll","CinderboxPerformance/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxPerformance/CinderboxPerformance.dll")[:2]==b"MZ"; assert json.loads(z.read("CinderboxPerformance/manifest.json"))["UniqueID"]=="Mikeyphw.CinderboxPerformance"'
+      - name: Bind candidate to source and managed qualification
+        run: |
+          python3 scripts/bridge/qualify_performance_archive.py --archive "$RUNNER_TEMP/cinderbox-performance.zip" --manifest bridge/CinderboxPerformance/manifest.json --commit "$(git rev-parse HEAD)" --run "$GITHUB_RUN_ID" --receipt "$RUNNER_TEMP/cinderbox-performance-receipt.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: cinderbox-performance-managed
-          path: ${{ runner.temp }}/cinderbox-performance.zip
+          path: |
+            ${{ runner.temp }}/cinderbox-performance.zip
+            ${{ runner.temp }}/cinderbox-performance-receipt.json
           if-no-files-found: error
   private-game-reference-qualification:
     # Never grant a PR or feature-branch build the private repository credential.
