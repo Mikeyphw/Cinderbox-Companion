@@ -11,7 +11,7 @@ namespace CinderboxPerformance;
 
 // GCO01–05: no hard reference to G-Core or game assemblies. Observations are
 // independent of mutation admission. The supported contract is source-mapped
-// but not automatically authorized by a manifest version or an observed hash.
+// with separate reviewed and experimental source-shape admission.
 internal sealed class GcoRuntime
 {
     internal const string ModId = "K4rthus.StardewGCore";
@@ -29,6 +29,8 @@ internal sealed class GcoRuntime
     private readonly Assembly assembly;
     private readonly string version;
     private string? fingerprint;
+    private string admissionMode = "refused";
+    private bool identityReviewed;
     private bool admitted, spatialActive, roofActive, capActive, dispatchActive;
     private FieldInfo? litterField, roofField;
     private MethodInfo? find, updateLitter, drawLitter, addRoof, solid;
@@ -97,7 +99,8 @@ internal sealed class GcoRuntime
             helper.Events.GameLoop.ReturnedToTitle += runtime.OnContentReset;
             helper.Events.Player.Warped += runtime.OnWarp;
             helper.Events.Content.AssetsInvalidated += runtime.OnContentReset;
-            reason = runtime.admitted ? "reviewed identity; experimental hooks individually admitted" : "inventory only; no reviewed binary identity";
+            reason = runtime.admitted ? runtime.admissionMode + "; hooks individually shape/ownership checked" :
+                "inventory only; reviewed fingerprint mismatch or unsupported experimental identity";
             return runtime;
         }
         catch (Exception ex)
@@ -198,7 +201,9 @@ internal sealed class GcoRuntime
     private bool GameThread => Environment.CurrentManagedThreadId == launchThread;
     private void Admit()
     {
-        admitted = GcoIdentity.Approved(fingerprint, config.GCoreApprovedFingerprint);
+        identityReviewed = GcoIdentity.Approved(fingerprint, config.GCoreApprovedFingerprint);
+        admissionMode = GcoIdentity.Admission(fingerprint, config.GCoreApprovedFingerprint, version, config.GCoreExperimentalAdmission);
+        admitted = admissionMode != "refused";
         if (config.GCoreProfiling)
         {
             int count = 0;
@@ -216,11 +221,11 @@ internal sealed class GcoRuntime
         }
         if (!admitted)
         {
-            if (config.GCoreDispatchFilter) states["GCO02"] = "refused: no reviewed runtime fingerprint";
-            if (config.GCoreDispatchDelegates) states["GCO03"] = "refused: no reviewed runtime fingerprint";
-            if (config.GCoreLitterCap) states["GCO04-cap"] = "refused: no reviewed runtime fingerprint";
-            if (config.GCoreLitterSpatial) states["GCO04-spatial"] = "refused: no reviewed runtime fingerprint";
-            if (config.GCoreRoofCache) states["GCO05"] = "refused: no reviewed runtime fingerprint";
+            if (config.GCoreDispatchFilter) states["GCO02"] = "refused: runtime admission";
+            if (config.GCoreDispatchDelegates) states["GCO03"] = "refused: runtime admission";
+            if (config.GCoreLitterCap) states["GCO04-cap"] = "refused: runtime admission";
+            if (config.GCoreLitterSpatial) states["GCO04-spatial"] = "refused: runtime admission";
+            if (config.GCoreRoofCache) states["GCO05"] = "refused: runtime admission";
             return;
         }
         if (config.GCoreDispatchFilter || config.GCoreDispatchDelegates)
@@ -309,7 +314,7 @@ internal sealed class GcoRuntime
         var r = active;
         if (r == null || !r.dispatch.TryGetValue(__originalMethod, out var d)) return code;
         var matches = code.Select((v, i) => (v, i)).Where(x => x.v.Calls(d.Getter)).ToArray();
-        if (matches.Length != 1 || matches[0].v.blocks.Count != 0) return code;
+        if (matches.Length != 1 || matches[0].v.blocks.Count != 0 || code.Count(i => i.Calls(d.Guard)) != 1) return code;
         int index = matches[0].i;
         // Native getter must be called directly on this event-handler instance.
         if (index == 0 || code[index - 1].opcode != OpCodes.Ldarg_0) return code;
@@ -377,7 +382,9 @@ internal sealed class GcoRuntime
         var listType = r.litterField.FieldType;
         var add = listType.GetMethod("Add");
         var count = listType.GetProperty("Count")?.GetMethod;
-        if (add == null || count == null) return code;
+        var trim = listType.GetMethod("RemoveRange");
+        if (add == null || count == null || trim == null || code.Count(i => i.Calls(trim)) != 1 ||
+            code.Count(i => IntegerConstant(i, 5000)) < 2) return code;
         var sites = code.Select((v, i) => (v, i)).Where(x => x.v.Calls(add)).Select(x => x.i).ToArray();
         // Source has exactly two Add sites (initial scatter and under-tree
         // scatter). The latter may be inside the enumerator's try/finally.
@@ -396,6 +403,10 @@ internal sealed class GcoRuntime
         r.applied[__originalMethod] = true;
         return code;
     }
+
+    private static bool IntegerConstant(CodeInstruction i, int value) =>
+        (i.opcode == OpCodes.Ldc_I4 || i.opcode == OpCodes.Ldc_I4_S) &&
+        (i.operand is int n && n == value || i.operand is sbyte b && b == value || i.operand is byte u && u == value);
 
     private static bool CapEnabled() => active is { capActive: true } r && r.GameThread;
 
@@ -449,8 +460,10 @@ internal sealed class GcoRuntime
             code[x.i - 1].opcode == OpCodes.Ldsfld && Equals(code[x.i - 1].operand, r.litterField)).ToArray();
         if (sites.Length != 1 || sites[0].v.labels.Count != 0 || sites[0].v.blocks.Count != 0) return code;
         bool update = __originalMethod == r.updateLitter;
+        int margin = update ? 128 : 64;
+        if (code.Skip(sites[0].i + 1).Count(i => IntegerConstant(i, margin)) < 4) return code;
         var generic = AccessTools.Method(typeof(GcoRuntime), nameof(SpatialList)).MakeGenericMethod(r.litterField.FieldType.GetGenericArguments()[0]);
-        code.InsertRange(sites[0].i, [new(OpCodes.Ldc_I4, update ? 128 : 64), new(OpCodes.Ldc_I4, update ? 1 : 0), new(OpCodes.Call, generic)]);
+        code.InsertRange(sites[0].i, [new(OpCodes.Ldc_I4, margin), new(OpCodes.Ldc_I4, update ? 1 : 0), new(OpCodes.Call, generic)]);
         r.applied[__originalMethod] = true;
         return code;
     }
@@ -496,9 +509,45 @@ internal sealed class GcoRuntime
                 types[0].GetGenericArguments()[0].FullName != "Microsoft.Xna.Framework.Graphics.Texture2D" ||
                 types[0].GetGenericArguments()[1].FullName != "Microsoft.Xna.Framework.Rectangle") return false;
             if (!types[1].IsArray || types[1].GetArrayRank() != 1) return false;
+            if (!RoofReferencesSafe(roofField, addRoof)) return false;
             pixelType = types[1].GetElementType()!;
             if (!pixelType.IsValueType || pixelType.FullName != "Microsoft.Xna.Framework.Color") return false;
             return (bool)typeof(GcoRoofPixels<>).MakeGenericType(pixelType).GetMethod("Prepare", All)!.Invoke(null, null)!;
+        }
+        catch { return false; }
+    }
+    private static bool RoofReferencesSafe(FieldInfo field, MethodInfo producer)
+    {
+        try
+        {
+            var root = field.DeclaringType!;
+            var clear = field.FieldType.GetMethod("Clear", Type.EmptyTypes);
+            if (clear == null) return false;
+            var pending = new Stack<Type>();
+            pending.Push(root);
+            while (pending.TryPop(out var type))
+            {
+                foreach (var nested in type.GetNestedTypes(All)) pending.Push(nested);
+                var methods = type.GetMethods(All | BindingFlags.DeclaredOnly).Cast<MethodBase>()
+                    .Concat(type.GetConstructors(All | BindingFlags.DeclaredOnly));
+                foreach (var method in methods)
+                {
+                    if (method.GetMethodBody() == null || method == producer) continue;
+                    // Most methods never mention this field; avoid decoding them.
+                    var bytes = method.GetMethodBody()!.GetILAsByteArray();
+                    if (bytes == null || bytes.AsSpan().IndexOf(BitConverter.GetBytes(field.MetadataToken)) < 0) continue;
+                    var code = PatchProcessor.GetOriginalInstructions(method);
+                    for (int i = 0; i < code.Count; i++)
+                    {
+                        if (code[i].operand is not FieldInfo reference || reference.Module != field.Module ||
+                            reference.MetadataToken != field.MetadataToken) continue;
+                        if (method.Name == ".cctor" && method.IsStatic && type == root && code[i].opcode == OpCodes.Stsfld) continue;
+                        if (code[i].opcode == OpCodes.Ldsfld && i + 1 < code.Count && code[i + 1].Calls(clear) && !Foreign(method)) continue;
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
         catch { return false; }
     }
@@ -532,7 +581,8 @@ internal sealed class GcoRuntime
         if (set == null || get == null) return code;
         var writes = code.Where(x => x.Calls(set)).ToArray();
         var reads = code.Where(x => x.Calls(get)).ToArray();
-        if (writes.Length != 1 || reads.Length != 1) return code;
+        if (writes.Length != 1 || reads.Length != 1 ||
+            code.Count(i => i.opcode == OpCodes.Ldsfld && Equals(i.operand, r.roofField)) != 2) return code;
         var key = t.GetGenericArguments()[0];
         writes[0].opcode = OpCodes.Call; writes[0].operand = AccessTools.Method(typeof(GcoRuntime), nameof(StoreRoof)).MakeGenericMethod(key, r.pixelType);
         reads[0].opcode = OpCodes.Call; reads[0].operand = AccessTools.Method(typeof(GcoRuntime), nameof(ReadRoof)).MakeGenericMethod(key, r.pixelType);
@@ -603,7 +653,7 @@ internal sealed class GcoRuntime
     internal bool AnyActive => dispatchActive || capActive || spatialActive || roofActive;
     internal object Report() => new
     {
-        schema = 1, mod = ModId, version, mvid = assembly.ManifestModule.ModuleVersionId, fingerprint, admitted,
+        schema = 1, mod = ModId, version, mvid = assembly.ManifestModule.ModuleVersionId, fingerprint, admitted, identityReviewed, admissionMode,
         states = new Dictionary<string, string>(states), capActive, spatialActive, roofActive, dispatchActive,
         dispatch = dispatch.Values.Select(d => new { method = d.Target.Name, refused = d.Refused, installed = applied.GetValueOrDefault(d.Target) }).ToArray(),
         counters = new { dispatchCalls, directCalls, skippedCalls, spatialQueries, spatialCandidates, spatialNative, roofStores, roofHits, roofMisses, roofRefusals },

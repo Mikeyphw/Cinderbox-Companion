@@ -110,6 +110,16 @@ public sealed class ModEntry : Mod
 
     private void OnLaunched(object? sender, GameLaunchedEventArgs e)
     {
+        // One-time active test defaults apply to the known source-mapped G-Core
+        // versions, including upgrades from the earlier profiling-only alphas.
+        var gcoManifest = Helper.ModRegistry.Get(GcoRuntime.ModId)?.Manifest;
+        if (gcoManifest != null && string.Equals(gcoManifest.EntryDll, "StardewGCore.dll", StringComparison.OrdinalIgnoreCase) &&
+            config.ActivateGcoDefaults(gcoManifest.Version.ToString()))
+        {
+            try { Helper.WriteConfig(config); }
+            catch (Exception ex) { Monitor.Log("G-Core active settings could not be persisted: " + ex.GetType().Name, LogLevel.Warn); }
+            Monitor.Log("GCO01–05 active test settings enabled; individual hooks remain subject to runtime checks.", LogLevel.Info);
+        }
         launchConfig = config.Copy();
         try { nativePerformance = NativePerformanceInventory.Capture(); }
         catch { nativePerformance = null; }
@@ -395,7 +405,7 @@ public sealed class ModEntry : Mod
                 reason = gcoReason,
                 requested = new
                 {
-                    launchConfig.GCoreProfiling, launchConfig.GCoreDispatchFilter,
+                    launchConfig.GCoreExperimentalAdmission, launchConfig.GCoreProfiling, launchConfig.GCoreDispatchFilter,
                     launchConfig.GCoreDispatchDelegates, launchConfig.GCoreLitterCap,
                     launchConfig.GCoreLitterSpatial, launchConfig.GCoreRoofCache
                 },

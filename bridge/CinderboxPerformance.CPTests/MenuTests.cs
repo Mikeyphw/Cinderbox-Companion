@@ -46,13 +46,14 @@ internal static class MenuTests
             current = next;
         }, () => "live status");
         Check(!api.TitleOnly && api.Reset != null && api.Save != null, "in-game config registered");
-        Check(api.Bools.Count == 20 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
+        Check(api.Bools.Count == 21 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
         Check(api.Mode.Values.SequenceEqual(new[] { "Off", "Profile", "Replay" }) && api.Mode.Get() == "Profile", "restricted dropdown");
         Check(api.Bools[nameof(PerformanceConfig.ContentPatcherHotCache)].Get(), "existing default hot tier");
         string[] gco = [nameof(PerformanceConfig.GCoreProfiling), nameof(PerformanceConfig.GCoreDispatchFilter),
             nameof(PerformanceConfig.GCoreDispatchDelegates), nameof(PerformanceConfig.GCoreLitterCap),
             nameof(PerformanceConfig.GCoreLitterSpatial), nameof(PerformanceConfig.GCoreRoofCache)];
         Check(gco.All(id => api.Bools.ContainsKey(id) && !api.Bools[id].Get()), "G-Core switches default off");
+        Check(api.Bools[nameof(PerformanceConfig.GCoreExperimentalAdmission)].Get(), "experimental admission exposed");
         var initial = current.Copy();
         api.Bools[nameof(PerformanceConfig.SaveOptimizerInterop)].Set(false);
         Check(current.SaveOptimizerInterop, "interop option remains staged");

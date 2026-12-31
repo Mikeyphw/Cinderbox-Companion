@@ -39,6 +39,18 @@ internal static class GcoIdentity
         actual is { Length: 64 } && expected is { Length: 64 } &&
         string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
 
+    internal static bool ExperimentalVersion(string? version) => version is "1.13.0" or "1.14.0";
+
+    internal static string Admission(string? actual, string? expected, string? version, bool experiment)
+    {
+        if (Approved(actual, expected)) return "reviewed-fingerprint";
+        // An explicit reviewed hash is a strict pin. Never silently override
+        // a mismatch with the experimental path.
+        if (!string.IsNullOrEmpty(expected) || !experiment || !ExperimentalVersion(version) ||
+            actual is not { Length: 64 } || !actual.All(Uri.IsHexDigit)) return "refused";
+        return "experimental-source-shape";
+    }
+
     internal static bool Empty(MethodInfo method)
     {
         try

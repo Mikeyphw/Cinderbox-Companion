@@ -154,6 +154,22 @@ internal static class GcoTests
         Check(!config.GCoreProfiling && !config.GCoreDispatchFilter && !config.GCoreDispatchDelegates &&
             !config.GCoreLitterCap && !config.GCoreLitterSpatial && !config.GCoreRoofCache &&
             string.IsNullOrEmpty(config.GCoreApprovedFingerprint), "all mutations default off");
+        Check(GcoIdentity.Admission(hash, "", "1.13.0", true) == "experimental-source-shape" &&
+            GcoIdentity.Admission(hash, "", "1.14.0", true) == "experimental-source-shape", "source-mapped versions admitted experimentally");
+        Check(GcoIdentity.Admission(hash, "", "1.15.0", true) == "refused" &&
+            GcoIdentity.Admission(hash, "", "1.13.0", false) == "refused" &&
+            GcoIdentity.Admission(null, "", "1.13.0", true) == "refused", "unknown version, opt-out or missing fingerprint refused");
+        Check(GcoIdentity.Admission(hash, new string('b', 64), "1.13.0", true) == "refused" &&
+            GcoIdentity.Admission(hash, hash, "9.0.0", false) == "reviewed-fingerprint", "explicit pin never silently bypassed");
+        Check(!config.ActivateGcoDefaults(null) && !config.ActivateGcoDefaults("1.15.0"), "no migration for absent/unknown G-Core");
+        var active = config.Copy();
+        Check(active.ActivateGcoDefaults("1.13.0") && active.GCoreActiveDefaultsApplied &&
+            active.GCoreProfiling && active.GCoreDispatchFilter && active.GCoreDispatchDelegates &&
+            active.GCoreLitterCap && active.GCoreLitterSpatial && active.GCoreRoofCache &&
+            active.GCoreExperimentalAdmission && active.Scenario() == "custom", "all GCO active on first supported detection");
+        active.GCoreRoofCache = false;
+        active.GCoreExperimentalAdmission = false;
+        Check(!active.ActivateGcoDefaults("1.13.0") && !active.GCoreRoofCache && !active.GCoreExperimentalAdmission, "explicit disable survives restart");
         var changed = config.Copy(); changed.GCoreRoofCache = true;
         Check(!config.SameRestartOptions(changed) && changed.Scenario() == "custom", "separate benchmark and restart");
         Console.WriteLine("GCO01–05 identity, dispatch, spatial and opacity kernel contracts passed.");

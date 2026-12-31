@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MOD = ROOT / "bridge/CinderboxPerformance"
 
 class GcoContracts(unittest.TestCase):
-    def test_optional_and_default_off(self):
+    def test_optional_and_active_preset(self):
         manifest = json.loads((MOD / "manifest.json").read_text())
         self.assertIn({"UniqueID": "K4rthus.StardewGCore", "IsRequired": False}, manifest["Dependencies"])
         self.assertGreaterEqual(int(manifest["Version"].split(".")[-1]), 15)
@@ -17,12 +17,20 @@ class GcoContracts(unittest.TestCase):
             self.assertIn("public bool " + field + " { get; set; }", cfg)
             self.assertIn("nameof(PerformanceConfig." + field + ")", menu)
         self.assertIn('GCoreApprovedFingerprint { get; set; } = ""', cfg)
+        self.assertIn("GCoreActiveDefaultsApplied", cfg)
+        self.assertIn("GCoreRoofCache = true", cfg)
+        self.assertIn("GCoreExperimentalAdmission { get; set; } = true", cfg)
+        self.assertIn("nameof(PerformanceConfig.GCoreExperimentalAdmission)", menu)
+        self.assertIn("config.ActivateGcoDefaults(gcoManifest.Version.ToString())", (MOD / "ModEntry.cs").read_text())
         self.assertNotIn("StardewGCore.dll", (MOD / "CinderboxPerformance.csproj").read_text())
 
     def test_no_version_only_mutation_or_global_patch(self):
         runtime = (MOD / "GcoRuntime.cs").read_text()
         self.assertIn("GcoIdentity.Approved(fingerprint, config.GCoreApprovedFingerprint)", runtime)
         self.assertIn("if (!admitted)", runtime)
+        self.assertIn("GcoIdentity.Admission(fingerprint, config.GCoreApprovedFingerprint, version, config.GCoreExperimentalAdmission)", runtime)
+        self.assertIn("RoofReferencesSafe(roofField, addRoof)", runtime)
+        self.assertIn("identityReviewed, admissionMode", runtime)
         self.assertIn("GcoIdentity.Empty(d.Method)", runtime)
         self.assertIn("PatchTranspiler(d.Target", runtime)
         self.assertNotIn("PatchTranspiler(d.Getter", runtime)

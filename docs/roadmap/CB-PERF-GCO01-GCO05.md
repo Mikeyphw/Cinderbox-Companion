@@ -1,4 +1,4 @@
-# Cinderbox Performance 0.13.0-alpha.16 — GCO01–GCO05 experimental adapter
+# Cinderbox Performance 0.13.0-alpha.17 — GCO01–GCO05 experimental adapter
 
 Base: alpha.14 / d38a013daf7c5d295ec22384761dfab05e5ecad0. Upstream source reference:
 Karthus3560/stardew-g-core at cf5b521a0026070bab162e24cc41798dd7979c05
@@ -10,14 +10,20 @@ The installed G-Core DLL, including any SMAPI rewriting, remains authoritative.
 - Optional exact SMAPI ID K4rthus.StardewGCore, entry DLL StardewGCore.dll and unique loaded assembly.
 - `cb_gco_status` emits a bounded JSON status record with loaded version, MVID,
   runtime fingerprint, per-site IL hashes, patch ownership, timing/allocation counters and independent hook outcomes.
-- `GCoreProfiling` is off by default; when enabled the observational prefixes/finalizers
-  measure real calls, allocations and exceptions without substituting native results.
-- Every mutating option is false by default. A separate reviewed
-  `GCoreApprovedFingerprint` configuration value must match the loaded runtime
-  identity exactly. A reported hash alone is NOT evidence of reviewed compatibility.
-  Do not copy a hash into the field before review of actual IL and device qualification.
-- Source-shaped transpilers refuse ambiguous call patterns. No version string alone
-  authorizes a hook, no user settings altered, no dependency-wide unpatch.
+- Alpha.17 is the active experimental build: once the installed mod advertises
+  1.13.0 or 1.14.0, all six GCO switches (profiling plus five mutation switches)
+  are enabled and the one-time migration is persisted in Performance config.
+  Later user changes are preserved. Other mod settings are untouched. Without
+  detected supported G-Core, raw defaults stay off to preserve CP baselines.
+- `GCoreExperimentalAdmission` permits a complete runtime fingerprint with
+  an empty approved pin on those two versions, subject to each hook's shape
+  and ownership checks. This is explicitly not reviewed or device-qualified.
+  A nonempty `GCoreApprovedFingerprint` remains a strict pin: mismatch refuses
+  mutation even in experimental mode. Disable experimental admission to require
+  review. The report distinguishes identityReviewed and admissionMode.
+- Source-shaped transpilers refuse ambiguous call patterns, cap/viewport
+  constants and unexpected direct roof-cache field consumers. No version
+  string alone authorizes a hook; no dependency-wide unpatch.
 - Ownership is checked when installing and binding plans, again at one-second
   boundaries and before roof generation. Late incompatible changes cause native
   fallback; this is not an atomic cross-mod Harmony registry lock.
@@ -37,7 +43,7 @@ The installed G-Core DLL, including any SMAPI rewriting, remains authoritative.
 The spatial index assumes the reviewed source's append-only per-location leaf lists,
 native position mutations during the guarded update, and synchronous game thread.
 The roof token representation must not escape into another pixel consumer; this
-is why the reviewed identity and paired producer/consumer admission are required.
+is why the paired producer/consumer and direct field-reference checks are required. Experimental admission is not proof of binary equivalence.
 A different compiler's IL or a foreign owner can refuse individual candidates.
 No cross-mod effect ownership is changed. GCO03 does not optimize separately
 registered anonymous feature event loops yet; GCO06+ remain separate work.
@@ -48,16 +54,16 @@ registered anonymous feature event loops yet; GCO06+ remain separate work.
    dynamic module array replacement, viewport candidate parity and movement,
    cap-overflow fallback, opacity threshold, native-array fallback and cache eviction.
    These tests do not execute the actual G-Core assembly.
-2. Install only the new Performance ZIP, leaving G-Core unmodified. With every
-   mutation and profiling disabled, the launch identity report is exported if
-   G-Core is registered, even if its binary is refused.
-3. Enable only `GCoreProfiling` (GMCM or config.json), restart, follow a repeatable
+2. Install alpha.17, leaving G-Core unmodified. The one-time active preset
+   applies automatically on 1.13.0/1.14.0. Check the startup report for the
+   actual admitted and refused sites; requested does not imply applied.
+3. Play with the combined active preset and follow a repeatable
    route: first warp to a large farm, repeated warp, autumn leaves, rain,
    tree-heavy areas, menus and day transition. Save or return to title. Send
    `gco-reports/gco-profile.json`, `gco-reports/gco-identity.json`, SMAPI log if
    available and the exact installed G-Core DLL for review. No console needed.
    The optional `cb_gco_status` command remains available.
-4. Only after target IL review, set the exact reviewed fingerprint and qualify
+4. For formal qualification, review target IL, set the exact reviewed fingerprint and qualify
    each switch in isolation, then combined. Compare ordered leaf placement on
    fixed save/day, gust interactions, moving leaves, roofs with seasonal skins,
    error isolation, graphics resets/asset invalidation and return to title.
@@ -89,6 +95,6 @@ Reports are stored in the installed Cinderbox Performance mod directory:
   until recovery. Periodic failures retry no faster than once a minute.
   A forced process kill may lose the last interval; save/title checkpoints
   provide the most recent snapshot. No files are uploaded automatically.
-- Profiling defaults remain off. Exporting inventory does not approve a runtime
-  fingerprint or enable mutation. The private-game-reference and real-device
+- The alpha.17 active preset requests profiling and mutations; exporting inventory
+  does not itself approve a runtime fingerprint. The private-game-reference and real-device
   qualification gates remain unchanged.
