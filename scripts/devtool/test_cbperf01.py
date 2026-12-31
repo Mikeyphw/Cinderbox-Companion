@@ -19,7 +19,7 @@ class PerformanceFoundation(unittest.TestCase):
         self.assertEqual(project.findtext(".//TargetFramework"), "net10.0")
         refs = {item.get("Include"): item.get("Private") for item in project.findall(".//Reference")}
         self.assertEqual(refs, {"StardewModdingAPI": "false", "SMAPI.Toolkit.CoreInterfaces": "false", "SMAPI.Toolkit": "false", "Newtonsoft.Json": "false", "0Harmony": "false", "Stardew Valley": "false", "StardewValley.GameData": "false", "MonoGame.Framework": "false"})
-        self.assertEqual(manifest["Dependencies"], [{"UniqueID": "spacechase0.GenericModConfigMenu", "IsRequired": False}])
+        self.assertEqual(manifest["Dependencies"], [{"UniqueID": "spacechase0.GenericModConfigMenu", "IsRequired": False}, {"UniqueID": "K4rthus.StardewGCore", "IsRequired": False}])
 
     def test_adapter_inventory_and_scoped_cp_contract(self):
         source = (PROJECT / "ModEntry.cs").read_text()
@@ -33,7 +33,7 @@ class PerformanceFoundation(unittest.TestCase):
             self.assertIn(expected, source)
         # SCO's optional two-tick startup snapshot is self-unsubscribing;
         # no perpetual frame hook is permitted.
-        self.assertEqual(source.count("UpdateTicked +="), 1)
+        self.assertEqual(source.count("GameLoop.UpdateTicked +="), 1)
         self.assertIn("UpdateTicked -= OnScoStartupTick", source)
         self.assertIn("if (++scoTicks < 2) return;", source)
         for prohibited in ("PatchAll(", "Harmony.Patch", "Process.Start("):
@@ -98,3 +98,4 @@ class PerformanceFoundation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

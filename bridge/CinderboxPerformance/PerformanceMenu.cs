@@ -27,7 +27,13 @@ internal static class PerformanceMenu
         PerformanceConfig? draft = null;
         PerformanceConfig Read() => draft ?? get();
         PerformanceConfig Edit() => draft ??= get().Copy();
-        api.Register(manifest, reset: () => draft = new PerformanceConfig(), save: () =>
+        api.Register(manifest, reset: () =>
+        {
+            draft = new PerformanceConfig();
+            // Reset after the one-time activation restores the active preset;
+            // explicit saved switch changes are otherwise preserved.
+            if (get().GCoreActiveDefaultsApplied) draft.ActivateGcoDefaults("1.13.0");
+        }, save: () =>
         {
             var next = Read().Copy();
             try { save(next); }
@@ -95,6 +101,30 @@ internal static class PerformanceMenu
             "For exact qualified UltraSmooth and PureBinarySave assemblies only, avoid duplicate optional warmups. Does not edit other mod settings or change saves.",
             c => c.SaveOptimizerInterop, (c, v) => c.SaveOptimizerInterop = v);
 
+        Section("Stardew G-Core (experimental, restart required)");
+        Toggle(nameof(PerformanceConfig.GCoreExperimentalAdmission), "Allow experimental G-Core patches",
+            "Allow source-shaped candidates on 1.13.0 and 1.14.0 without a reviewed binary pin. A configured fingerprint mismatch always refuses mutation. Restart required.",
+            c => c.GCoreExperimentalAdmission, (c, v) => c.GCoreExperimentalAdmission = v);
+        Toggle(nameof(PerformanceConfig.GCoreProfiling), "Profile G-Core subsystems",
+            "GCO01: record native method timings and allocations. Restart, play normally, then collect gco-reports/gco-profile.json from this mod folder. No console needed.",
+            c => c.GCoreProfiling, (c, v) => c.GCoreProfiling = v);
+        Toggle(nameof(PerformanceConfig.GCoreDispatchFilter), "Skip empty module hooks",
+            "GCO02: preserve original module order and Guard behavior; requires reviewed fingerprint or experimental source-shape admission.",
+            c => c.GCoreDispatchFilter, (c, v) => c.GCoreDispatchFilter = v);
+        Toggle(nameof(PerformanceConfig.GCoreDispatchDelegates), "Reuse guarded module delegates",
+            "GCO03: cache constant diagnostic labels and delegates; fall back when a binding is unsupported.",
+            c => c.GCoreDispatchDelegates, (c, v) => c.GCoreDispatchDelegates = v);
+        Toggle(nameof(PerformanceConfig.GCoreLitterCap), "Avoid generating discarded leaf litter",
+            "GCO04: enforce the existing 5000-leaf limit without lowering density.",
+            c => c.GCoreLitterCap, (c, v) => c.GCoreLitterCap = v);
+        Toggle(nameof(PerformanceConfig.GCoreLitterSpatial), "Index visible leaf litter",
+            "GCO04: select ordered nearby leaves, preserving native motion and rendering.",
+            c => c.GCoreLitterSpatial, (c, v) => c.GCoreLitterSpatial = v);
+        Toggle(nameof(PerformanceConfig.GCoreRoofCache), "Compact roof opacity cache",
+            "GCO05: bounded bit-packed cache; content invalidation clears it. No graphics work on a worker thread.",
+            c => c.GCoreRoofCache, (c, v) => c.GCoreRoofCache = v);
+        api.AddParagraph(manifest, () => "Alpha.17 requests all patches on first detection of G-Core 1.13.0 or 1.14.0. These are experimental until device-qualified. Each hook still checks shape and ownership; disable the experimental switch to require a reviewed fingerprint. The startup identity is exported automatically to gco-reports/gco-identity.json.");
+
         Section("CP09 detailed profiling (restart required)");
         Toggle(nameof(PerformanceConfig.DetailedProfilingEnabled), "Record detailed loading profile",
             "Measure supported CP patch phases and registered save/day handlers. Reports are written after day start or on return to title.",
@@ -117,3 +147,4 @@ internal static class PerformanceMenu
         api.AddParagraph(manifest, status);
     }
 }
+

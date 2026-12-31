@@ -22,11 +22,31 @@ public sealed class PerformanceConfig
     public bool SaveOptimizerInterop { get; set; } = true;
     public bool NativeContentPatcherInterop { get; set; } = true;
 
+    // Alpha.17 activates these switches once on detected supported G-Core.
+    // Raw defaults remain inert for installs without G-Core and CP-only benchmarks.
+    public bool GCoreActiveDefaultsApplied { get; set; }
+    public bool GCoreExperimentalAdmission { get; set; } = true;
+    public bool GCoreProfiling { get; set; }
+    public bool GCoreDispatchFilter { get; set; }
+    public bool GCoreDispatchDelegates { get; set; }
+    public bool GCoreLitterCap { get; set; }
+    public bool GCoreLitterSpatial { get; set; }
+    public bool GCoreRoofCache { get; set; }
+    public string GCoreApprovedFingerprint { get; set; } = "";
+
     public bool DetailedProfilingEnabled { get; set; }
 
     public bool QualificationEnabled { get; set; }
     public string QualificationCacheState { get; set; } = "Unspecified";
     public string QualificationRoute { get; set; } = "standard";
+
+    internal bool ActivateGcoDefaults(string? version)
+    {
+        if (GCoreActiveDefaultsApplied || !GcoIdentity.ExperimentalVersion(version)) return false;
+        GCoreActiveDefaultsApplied = true;
+        GCoreProfiling = GCoreDispatchFilter = GCoreDispatchDelegates = GCoreLitterCap = GCoreLitterSpatial = GCoreRoofCache = true;
+        return true;
+    }
 
     internal static string CacheState(string? value) => value?.ToLowerInvariant() switch
     { "cold" => "Cold", "warm" => "Warm", _ => "Unspecified" };
@@ -35,6 +55,7 @@ public sealed class PerformanceConfig
 
     internal string Scenario()
     {
+        if (GCoreProfiling || GCoreDispatchFilter || GCoreDispatchDelegates || GCoreLitterCap || GCoreLitterSpatial || GCoreRoofCache) return "custom";
         var mode = ParseMode(ContentPatcherMode);
         bool e = ContentPatcherExpressions, p = ContentPatcherPatchEvaluation, a = ContentPatcherAssetCache;
         bool t = ContentPatcherTexturePatches, m = ContentPatcherMapPatches;
@@ -68,6 +89,11 @@ public sealed class PerformanceConfig
     };
 
     internal bool SameRestartOptions(PerformanceConfig other) =>
+        GCoreExperimentalAdmission == other.GCoreExperimentalAdmission &&
+        GCoreProfiling == other.GCoreProfiling && GCoreDispatchFilter == other.GCoreDispatchFilter &&
+        GCoreDispatchDelegates == other.GCoreDispatchDelegates && GCoreLitterCap == other.GCoreLitterCap &&
+        GCoreLitterSpatial == other.GCoreLitterSpatial && GCoreRoofCache == other.GCoreRoofCache &&
+        string.Equals(GCoreApprovedFingerprint, other.GCoreApprovedFingerprint, StringComparison.OrdinalIgnoreCase) &&
         SmartContentOptimizer == other.SmartContentOptimizer && SmartContentOptimizerReplay == other.SmartContentOptimizerReplay &&
         SaveOptimizerInterop == other.SaveOptimizerInterop && NativeContentPatcherInterop == other.NativeContentPatcherInterop &&
         DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
@@ -80,3 +106,4 @@ public sealed class PerformanceConfig
         ContentPatcherTexturePatches == other.ContentPatcherTexturePatches &&
         ContentPatcherMapPatches == other.ContentPatcherMapPatches;
 }
+
