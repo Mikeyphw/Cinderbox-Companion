@@ -21,6 +21,8 @@ internal sealed class SvoInteropRuntime
     private long jitHits, jitNative, cpConflictsAvoided;
     private readonly List<string> cpDecisions = [];
     private MethodInfo? cpApply;
+    private bool nativeCpOwnership, legacyArbitration;
+    private string nativeCpState = "not checked";
     private static SvoInteropRuntime? active;
     private FieldInfo? pbsConfig;
     private MethodInfo? vanilla;
@@ -30,28 +32,37 @@ internal sealed class SvoInteropRuntime
         internal long Skipped, Passed;
     }
 
-    internal static SvoInteropRuntime? Install(bool enabled)
+    internal static SvoInteropRuntime? Install(bool enabled, bool nativeCpOwnership = true)
     {
-        if (!enabled || active != null) return null;
+        if ((!enabled && !nativeCpOwnership) || active != null) return null;
         var r = new SvoInteropRuntime();
         try
         {
             var assemblies = AppDomain.CurrentDomain.GetAssemblies();
             var pbs = assemblies.SingleOrDefault(a => a.GetName().Name == "PureBinarySave");
             var us = assemblies.SingleOrDefault(a => a.GetName().Name == "UltraSmooth");
-            if (pbs?.ManifestModule.ModuleVersionId != SvoRuntime.PbsMvid ||
-                us?.ManifestModule.ModuleVersionId != UltraSmoothMvid) return null;
-            r.pbsConfig = pbs.GetType("PureBinarySave.Patches.SaveGamePatcher", true)!.GetField("_config", Static);
-            if (r.pbsConfig?.FieldType.FullName != "PureBinarySave.ModConfig") return null;
-            r.vanilla = r.pbsConfig.FieldType.GetProperty("UseVanillaXmlLoader")?.GetMethod;
-            if (r.vanilla?.ReturnType != typeof(bool)) return null;
+            if (us?.ManifestModule.ModuleVersionId != UltraSmoothMvid) return null;
+            // Native CP ownership is independent of PureBinarySave.
+            bool pbsQualified = false;
+            if (enabled && pbs?.ManifestModule.ModuleVersionId == SvoRuntime.PbsMvid)
+            {
+                r.pbsConfig = pbs.GetType("PureBinarySave.Patches.SaveGamePatcher", false)?.GetField("_config", Static);
+                r.vanilla = r.pbsConfig?.FieldType.GetProperty("UseVanillaXmlLoader")?.GetMethod;
+                pbsQualified = r.pbsConfig?.FieldType.FullName == "PureBinarySave.ModConfig" && r.vanilla?.ReturnType == typeof(bool);
+            }
+            if (!pbsQualified && !nativeCpOwnership) return null;
+            r.nativeCpOwnership = nativeCpOwnership;
+            r.legacyArbitration = pbsQualified;
             active = r;
             r.AddCpArbitration(us);
-            r.AddJit(us, "UltraSmooth.Optimizers.JitPrewarmer", "PrepareAnyMethod");
-            r.AddJit(pbs, "PureBinarySave.Core.SpeculativePreloadEngine", "PreWarmJitMethods");
-            r.AddJit(pbs, "PureBinarySave.Core.SpeculativePreloadEngine", "<PreWarmJitMethods>g__PrepareAllMethodsOnType|35_0");
-            r.Add(us, "UltraSmooth.Optimizers.MenuPrewarmer", "PrewarmGameMenu", 1);
-            r.Add(us, "UltraSmooth.Optimizers.NpcRouteCacheOptimizer", "PrewarmDailyNpcSchedules", 0);
+            if (pbsQualified)
+            {
+                r.AddJit(us, "UltraSmooth.Optimizers.JitPrewarmer", "PrepareAnyMethod");
+                r.AddJit(pbs!, "PureBinarySave.Core.SpeculativePreloadEngine", "PreWarmJitMethods");
+                r.AddJit(pbs!, "PureBinarySave.Core.SpeculativePreloadEngine", "<PreWarmJitMethods>g__PrepareAllMethodsOnType|35_0");
+                r.Add(us, "UltraSmooth.Optimizers.MenuPrewarmer", "PrewarmGameMenu", 1);
+                r.Add(us, "UltraSmooth.Optimizers.NpcRouteCacheOptimizer", "PrewarmDailyNpcSchedules", 0);
+            }
             return r;
         }
         catch { r.Stop(); return null; }
@@ -95,7 +106,15 @@ internal sealed class SvoInteropRuntime
         HarmonyMethod? postfix, HarmonyMethod? transpiler, HarmonyMethod? finalizer)
     {
         var r = active;
-        if (r != null && transpiler == null && finalizer == null)
+        if (r?.nativeCpOwnership == true && CpNativeOwnership.TryCapture(out var targets, out r.nativeCpState) &&
+            CpNativeOwnership.MatchesRegistration(targets, original, prefix?.method, postfix?.method,
+                transpiler != null || finalizer != null || (prefix != null && prefix.method == null) || (postfix != null && postfix.method == null), UltraSmoothMvid))
+        {
+            r.cpDecisions.Add(original.DeclaringType?.Name + "." + original.Name + ": native Content Patcher");
+            Interlocked.Increment(ref r.cpConflictsAvoided);
+            return null;
+        }
+        if (r?.legacyArbitration == true && transpiler == null && finalizer == null)
         {
             bool Ultra(HarmonyMethod? method, string name) => method?.method?.DeclaringType?.FullName ==
                 "UltraSmooth.Optimizers.ContentPatcherOptimizer" &&
@@ -116,7 +135,7 @@ internal sealed class SvoInteropRuntime
         // Only an exact qualified UltraSmooth overlapping prefix is ceded,
         // and only while our replacement has demonstrably installed.
         // Every other UltraSmooth hook and any failed admission stays native.
-        if (r != null && prefix?.method?.DeclaringType?.FullName == "UltraSmooth.Optimizers.ContentPatcherOptimizer" &&
+        if (r?.legacyArbitration == true && prefix?.method?.DeclaringType?.FullName == "UltraSmooth.Optimizers.ContentPatcherOptimizer" &&
             prefix.method.DeclaringType.Assembly.ManifestModule.ModuleVersionId == UltraSmoothMvid &&
             postfix == null && transpiler == null && finalizer == null)
         {
@@ -134,6 +153,49 @@ internal sealed class SvoInteropRuntime
         }
         r?.cpDecisions.Add(original.DeclaringType?.Name + "." + original.Name + ": Ultra Smooth/native");
         return instance.Patch(original, prefix, postfix, transpiler, finalizer);
+    }
+
+    // One startup reconciliation covers Ultra Smooth registering before our
+    // Entry/GameLaunched handler. Never mutate running day/context handlers.
+    internal void ReconcileNativeCp()
+    {
+        if (!nativeCpOwnership || !CpNativeOwnership.TryCapture(out var targets, out nativeCpState)) return;
+        try
+        {
+            var removals = new List<(MethodBase Target, MethodInfo Method)>();
+            foreach (int index in new[] { 6, 4, 5, 1, 2, 3, 0 })
+            {
+                var target = targets[index];
+                var slot = CpNativeOwnership.Slots[index];
+                var info = Harmony.GetPatchInfo(target);
+                if (info == null) continue;
+                var all = info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers).ToArray();
+                var ultra = all.Where(p => p.PatchMethod.DeclaringType?.FullName == CpNativeOwnership.UltraType &&
+                    p.PatchMethod.Module.ModuleVersionId == UltraSmoothMvid).ToArray();
+                if (ultra.Length == 0) continue;
+                var prefixes = info.Prefixes.Where(p => ultra.Contains(p)).ToArray();
+                var postfixes = info.Postfixes.Where(p => ultra.Contains(p)).ToArray();
+                if (prefixes.Length > 1 || postfixes.Length > 1 ||
+                    !CpNativeOwnership.MatchesRegistration(targets, target, prefixes.SingleOrDefault()?.PatchMethod,
+                        postfixes.SingleOrDefault()?.PatchMethod, ultra.Length != prefixes.Length + postfixes.Length, UltraSmoothMvid) ||
+                    ultra.Any(p => all.Count(x => x.PatchMethod == p.PatchMethod) != 1))
+                {
+                    nativeCpState = "reconciliation refused: unexpected/duplicate registration at " + slot.Type + "." + slot.Method;
+                    return;
+                }
+                foreach (var patch in ultra) removals.Add((target, patch.PatchMethod));
+            }
+            // Full preflight before removing any exact known hook. No owner-wide
+            // unpatch, and no changes to unrelated Ultra Smooth or other mods.
+            foreach (var item in removals)
+            {
+                harmony.Unpatch(item.Target, item.Method);
+                cpDecisions.Add(item.Target.DeclaringType?.Name + "." + item.Target.Name + ": native Content Patcher (startup reconciliation)");
+                Interlocked.Increment(ref cpConflictsAvoided);
+            }
+            nativeCpState = "native protocol v1 ready; startup reconciled " + removals.Count + " hooks";
+        }
+        catch (Exception ex) { nativeCpState = "startup reconciliation failed (may be partial): " + ex.GetType().Name; }
     }
 
     private void AddJit(Assembly assembly, string type, string name)
@@ -222,7 +284,7 @@ internal sealed class SvoInteropRuntime
 
     internal object Report() => new
     {
-        ultraSmoothMvid = UltraSmoothMvid.ToString(), cpConflictsAvoided = Interlocked.Read(ref cpConflictsAvoided), cpDecisions = cpDecisions.ToArray(), refused = refused.ToArray(),
+        ultraSmoothMvid = UltraSmoothMvid.ToString(), nativeCpOwnership, nativeCpState, legacyArbitration, cpConflictsAvoided = Interlocked.Read(ref cpConflictsAvoided), cpDecisions = cpDecisions.ToArray(), refused = refused.ToArray(),
         jit = new { hits = Interlocked.Read(ref jitHits), native = Interlocked.Read(ref jitNative), entries = prepared.Count,
             targets = jitTargets.Select(m => m.Name).ToArray() },
         warmups = lanes.Values.Select(l => new { name = l.Name, skipped = Interlocked.Read(ref l.Skipped),

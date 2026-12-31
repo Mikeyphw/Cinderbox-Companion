@@ -79,6 +79,7 @@ internal sealed class ScoRuntime
     {
         reason = "disabled";
         if (!enabled) return null;
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns pack preparation"; return null; }
         ScoRuntime? runtime = null;
         try
         {
@@ -115,6 +116,7 @@ internal sealed class ScoRuntime
             !string.Equals(linked.ModID, CpId, StringComparison.OrdinalIgnoreCase)) return;
         try
         {
+            if (CpNativeOwnership.HasNativeFork()) return;
             if (CpHookOwnership.HasForeign(runtime.target, Owner)) { runtime.enabled = false; return; }
             // Actual SMAPI returns an array. Do not materialize third-party lazy iterators.
             if (__result is not IContentPack[] packs) return;
