@@ -9,6 +9,11 @@ internal static class Alpha12Tests
     private static int NativeQuery(IEnumerable<int> values, Func<int, bool> predicate) => values.Where(predicate).FirstOrDefault();
     internal static void Run()
     {
+        var adaptive = new ScoRecent<object>(2, 64, 8);
+        for (int i = 0; i < 8; i++) adaptive.Put(i.ToString(), new object(), 8);
+        Check(Enumerable.Range(0, 8).All(i => adaptive.TryGet(i.ToString(), out _)), "adaptive entries grow inside byte cap");
+        adaptive.Put("next", new object(), 8);
+        Check(!adaptive.TryGet("0", out _) && adaptive.TryGet("next", out _), "adaptive LRU enforces byte cap");
         var memo = new ScoValueMemo(2);
         var provider = new object(); var other = new object(); var old = new object(); var next = new object();
         var result = new object();

@@ -46,7 +46,7 @@ internal sealed class ScoDependencyRuntime
                 !set.IsAssignableFrom(immutable) || alias.ReturnType != typeof(string) || dependencies.ReturnType != set ||
                 mutations.Any(m => m.IsStatic || m.IsGenericMethod)) return null;
             var guards = mutations.Append(target).Append(alias).Append(dependencies).ToArray();
-            if (guards.Any(Foreign)) { reason = "foreign dependency owner"; return null; }
+            if (guards.Any(Foreign)) { reason = "foreign dependency owner: " + string.Join("; ", guards.Where(Foreign).Select(m => m.Name + "=" + CpHookOwnership.Summary([m], Owner))); return null; }
             // Only AddDynamicToken and AddAliasTokenName write the two tables
             // consulted by ResolveTokensUsed. Local token add/remove remain
             // ownership guards but do not needlessly invalidate dependency unions.

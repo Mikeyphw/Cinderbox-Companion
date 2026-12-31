@@ -13,7 +13,7 @@ internal static class CpHookOwnership
         if (info == null) return [];
         return info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)
             .Where(p => p.owner != owner &&
-                !IsObserver(p.owner, p.PatchMethod))
+                !IsObserver(p.owner, p.PatchMethod) && !CompatibleMutation(method, owner, p.owner, p.PatchMethod))
             .Select(p => p.owner).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
     }
     internal static bool IsObserver(string owner, MethodInfo method) =>
@@ -30,6 +30,24 @@ internal static class CpHookOwnership
         (owner == "Mikeyphw.CinderboxPerformance.SCO11HF03" &&
         method.DeclaringType?.Assembly == typeof(CpHookOwnership).Assembly && method.DeclaringType.FullName == "CinderboxPerformance.ScoValueRuntime" && method.Name is "ScopePrefix" or "ScopeFinalizer");
 
+    // Both adapters bracket the SAME native alias write. Neither changes its
+    // arguments/result, and both independently invalidate their own versions.
+    // Do not grant either ID blanket observer status on other methods.
+    internal static bool CompatibleMutation(MethodBase target, string owner, string other, MethodInfo patch)
+    {
+        if (target.Name != "AddAliasTokenName" ||
+            target.DeclaringType?.FullName != "ContentPatcher.Framework.ModTokenContext" ||
+            target.Module.ModuleVersionId != new Guid("d26326d5-5063-4482-a4b9-474ca1d7f1b1") ||
+            patch.DeclaringType?.Assembly != typeof(CpHookOwnership).Assembly ||
+            patch.Name is not ("MutationPrefix" or "MutationFinalizer")) return false;
+        return (owner, other, patch.DeclaringType.FullName) switch
+        {
+            ("Mikeyphw.CinderboxPerformance.SCO06", "Mikeyphw.CinderboxPerformance.SCO11HF02", "CinderboxPerformance.ScoResolutionRuntime") => true,
+            ("Mikeyphw.CinderboxPerformance.SCO11HF02", "Mikeyphw.CinderboxPerformance.SCO06", "CinderboxPerformance.ScoDependencyRuntime") => true,
+            _ => false
+        };
+    }
+
     internal static bool HasForeign(MethodBase method, string owner)
     {
         try
@@ -38,10 +56,10 @@ internal static class CpHookOwnership
             if (info == null) return false;
             // Fast path for the ordinary case, no sorting or array creation.
             if (info.Owners.Any(x => x != owner && x != CpDetailedProfiler.Owner &&
-                x != "Mikeyphw.CinderboxPerformance.SCO07SCO08" && x != "Mikeyphw.CinderboxPerformance.SCO11HF02" && x != "Mikeyphw.CinderboxPerformance.SCO11HF03")) return true;
+                x != "Mikeyphw.CinderboxPerformance.SCO07SCO08" && x != "Mikeyphw.CinderboxPerformance.SCO11HF02" && x != "Mikeyphw.CinderboxPerformance.SCO11HF03" && x != "Mikeyphw.CinderboxPerformance.SCO06")) return true;
             return info.Owners.Any(x => x != owner) &&
                 info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)
-                    .Any(p => p.owner != owner && !IsObserver(p.owner, p.PatchMethod));
+                    .Any(p => p.owner != owner && !IsObserver(p.owner, p.PatchMethod) && !CompatibleMutation(method, owner, p.owner, p.PatchMethod));
         }
         catch { return true; }
     }

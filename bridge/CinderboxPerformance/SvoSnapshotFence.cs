@@ -14,7 +14,14 @@ internal sealed class SvoSnapshotFence
     private readonly Dictionary<MethodBase, Lane> targets = new();
     private readonly List<Lane> lanes = [];
     private long generation;
-    private MethodInfo? mapDiskRead;
+    private Func<string, string>? mapPath;
+    private Func<string>? targetFolder;
+    [ThreadStatic] private static bool readingMapWarm;
+    [ThreadStatic] private static (string Path, string Hash)? warmProof;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> mapProofs = new(StringComparer.Ordinal);
+    private long equivalentDiskReuses;
+    private MethodInfo? mapDiskRead, mapCapture;
+    private long mapCaptureCalls, mapCaptureTicks;
     private long mapFileMissing, mapFilePresent, mapDiskReads, mapStateMismatch, mapOtherReject, mapDiskAccepted;
     private sealed class Lane(string name, MethodInfo prewarm, MethodInfo restore, MethodInfo clear, Action reset)
     {
@@ -59,10 +66,10 @@ internal sealed class SvoSnapshotFence
                 new[] { warm, read, reset }.Any(m => !m.IsStatic || CpHookOwnership.HasForeign(m, Owner))) return;
             lane = new Lane(name, warm, read, reset, reset.CreateDelegate<Action>());
             targets.Add(warm, lane); targets.Add(read, lane);
-            harmony.Patch(warm, prefix: Hook(nameof(WarmPrefix)), postfix: Hook(nameof(WarmPostfix)));
+            harmony.Patch(warm, prefix: Hook(nameof(WarmPrefix)), postfix: Hook(nameof(WarmPostfix)), finalizer: Hook(nameof(WarmFinalizer)));
             harmony.Patch(read, prefix: Hook(nameof(RestorePrefix)), postfix: Hook(result == typeof(int) ? nameof(MapRestored) : nameof(AssetRestored)));
             lanes.Add(lane);
-            if (result == typeof(int)) AddMapDiagnostics(type, read);
+            if (result == typeof(int)) { AddMapDiagnostics(type, read); AddMapCapture(type); }
         }
         catch
         {
@@ -85,8 +92,12 @@ internal sealed class SvoSnapshotFence
                 args[2].ParameterType != typeof(long) || args[3].ParameterType != typeof(long) ||
                 args[4].ParameterType != typeof(long).MakeByRefType() || !args[4].IsOut ||
                 !args[5].ParameterType.IsByRef || CpHookOwnership.HasForeign(disk, Owner)) return;
+            var path = map.GetMethod("GetCacheFilePath", Static, null, [typeof(string)], null);
+            if (path?.ReturnType == typeof(string)) mapPath = path.CreateDelegate<Func<string, string>>();
+            var target = map.Assembly.GetType("PureBinarySave.Core.FinalAssetSnapshotCache")?.GetProperty("CurrentTargetSaveFolder", Static)?.GetMethod;
+            if (target?.ReturnType == typeof(string)) targetFolder = target.CreateDelegate<Func<string>>();
             mapDiskRead = disk;
-            harmony.Patch(disk, postfix: Hook(nameof(MapDiskResult)));
+            harmony.Patch(disk, prefix: Hook(nameof(MapDiskPrefix)), postfix: Hook(nameof(MapDiskResult)));
             harmony.Patch(restore, transpiler: Hook(nameof(MapFileProbe)));
         }
         catch
@@ -94,6 +105,30 @@ internal sealed class SvoSnapshotFence
             if (mapDiskRead != null) Unpatch(mapDiskRead);
             mapDiskRead = null;
         }
+    }
+
+    private void AddMapCapture(Type map)
+    {
+        try
+        {
+            var method = map.GetMethods(Static).Single(m => m.Name == "CaptureAndSaveFromXTileContent");
+            if (method.ReturnType != typeof(void) || method.GetParameters().Length != 2 ||
+                CpHookOwnership.HasForeign(method, Owner)) return;
+            harmony.Patch(method, prefix: Hook(nameof(CapturePrefix)), finalizer: Hook(nameof(CaptureFinalizer)));
+            mapCapture = method;
+        }
+        catch { }
+    }
+    private static void CapturePrefix(out long __state)
+    { __state = System.Diagnostics.Stopwatch.GetTimestamp(); }
+    private static Exception? CaptureFinalizer(Exception? __exception, long __state)
+    {
+        if (active is { } r)
+        {
+            Interlocked.Increment(ref r.mapCaptureCalls);
+            Interlocked.Add(ref r.mapCaptureTicks, System.Diagnostics.Stopwatch.GetTimestamp() - __state);
+        }
+        return __exception;
     }
 
     // Observe the native disk existence check itself (no duplicate I/O).
@@ -117,11 +152,36 @@ internal sealed class SvoSnapshotFence
         }
         return exists;
     }
-    private static void MapDiskResult(bool __result, long __3, ref long __4)
+    // A map prewarm is a decoded disk snapshot. Retain it across a broad
+    // invalidation only when the exact disk bytes native restore would read
+    // still match. PBS still checks state hash, mod signature and language.
+    private static string? FileHash(string path)
+    {
+        try
+        {
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (file.Length > 64L * 1024 * 1024) return null;
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file));
+        }
+        catch { return null; }
+    }
+    private static void MapDiskPrefix(string __0, out string? __state)
+    {
+        __state = null;
+        if (!readingMapWarm || active is not { } r) return;
+        r.mapProofs.TryRemove(__0, out _);
+        __state = FileHash(__0);
+    }
+    private static void MapDiskResult(string __0, bool __result, long __3, ref long __4, string? __state)
     {
         if (active is not { } r) return;
         Interlocked.Increment(ref r.mapDiskReads);
-        if (__result) Interlocked.Increment(ref r.mapDiskAccepted);
+        if (__result)
+        {
+            Interlocked.Increment(ref r.mapDiskAccepted);
+            if (readingMapWarm && __state != null && FileHash(__0) == __state)
+                warmProof = (__0, __state);
+        }
         else if (__3 != 0 && __4 != 0 && __3 != __4) Interlocked.Increment(ref r.mapStateMismatch);
         else Interlocked.Increment(ref r.mapOtherReject);
     }
@@ -136,6 +196,7 @@ internal sealed class SvoSnapshotFence
         __state = r == null ? -1 : Interlocked.Read(ref r.generation);
         if (r == null || !r.targets.TryGetValue(__originalMethod, out var lane)) return;
         Interlocked.Increment(ref lane.PrewarmAttempts);
+        readingMapWarm = lane.Name == "MapSnapshotCache"; warmProof = null;
         // A stale previously published entry can otherwise be returned as a
         // native prewarm hit and incorrectly relabeled as current generation.
         long published = Interlocked.Read(ref lane.Published);
@@ -145,19 +206,42 @@ internal sealed class SvoSnapshotFence
     private static void WarmPostfix(MethodBase __originalMethod, long __state, bool __result)
     {
         var r = active;
+        var proof = warmProof; warmProof = null; readingMapWarm = false;
         if (!__result || __state < 0 || r == null || !r.targets.TryGetValue(__originalMethod, out var lane)) return;
         Interlocked.Increment(ref lane.PrewarmHits);
+        if (proof is { } verified && lane.Name == "MapSnapshotCache" && r.mapProofs.Count < 16)
+            r.mapProofs[verified.Path] = verified.Hash;
         Interlocked.Exchange(ref lane.Published, __state);
         if (__state != Interlocked.Read(ref r.generation)) r.ClearStale(lane);
     }
 
-    private static void RestorePrefix(MethodBase __originalMethod)
+    private static Exception? WarmFinalizer(Exception? __exception)
+    {
+        if (__exception != null) { readingMapWarm = false; warmProof = null; }
+        return __exception;
+    }
+
+    private static void RestorePrefix(MethodBase __originalMethod, string? __1)
     {
         var r = active;
         if (r == null || !r.targets.TryGetValue(__originalMethod, out var lane)) return;
         Interlocked.Increment(ref lane.RestoreAttempts);
         long published = Interlocked.Read(ref lane.Published);
-        if (published >= 0 && published != Interlocked.Read(ref r.generation)) r.ClearStale(lane);
+        if (published >= 0 && published != Interlocked.Read(ref r.generation))
+        {
+            if (lane.Name == "MapSnapshotCache" && !Foreign(lane) && r.mapPath != null)
+            {
+                try
+                {
+                    string? folder = __1 ?? r.targetFolder?.Invoke();
+                    string? path = string.IsNullOrEmpty(folder) ? null : r.mapPath(folder);
+                    if (path != null && r.mapProofs.TryRemove(path, out string? expected) && FileHash(path) == expected)
+                    { Interlocked.Increment(ref r.equivalentDiskReuses); return; }
+                }
+                catch { }
+            }
+            r.ClearStale(lane);
+        }
     }
 
     private static void MapRestored(MethodBase __originalMethod, int __result) => RecordRestore(__originalMethod, __result);
@@ -165,6 +249,7 @@ internal sealed class SvoSnapshotFence
     private static void RecordRestore(MethodBase original, int count)
     {
         if (active is not { } r || !r.targets.TryGetValue(original, out var lane)) return;
+        if (lane.Name == "MapSnapshotCache") r.mapProofs.Clear();
         if (count > 0) { Interlocked.Increment(ref lane.RestoreHits); Interlocked.Add(ref lane.RestoredEntries, count); }
         else Interlocked.Increment(ref lane.RestoreMisses);
     }
@@ -175,13 +260,14 @@ internal sealed class SvoSnapshotFence
         {
             if (Foreign(lane)) return;
             lane.Reset();
+            if (lane.Name == "MapSnapshotCache") mapProofs.Clear();
             Interlocked.Exchange(ref lane.Published, -1);
             Interlocked.Increment(ref lane.Cleared);
         }
         catch { Interlocked.Increment(ref lane.Failures); }
     }
 
-    internal object Report() => new { mapDisk = new { installed = mapDiskRead != null, mapFilePresent, mapFileMissing, mapDiskReads, mapDiskAccepted, mapStateMismatch, mapOtherReject }, generation = Interlocked.Read(ref generation),
+    internal object Report() => new { mapDisk = new { installed = mapDiskRead != null, mapFilePresent, mapFileMissing, mapDiskReads, mapDiskAccepted, mapStateMismatch, mapOtherReject, mapCaptureCalls, equivalentDiskReuses, captureMs = mapCaptureTicks * 1000d / System.Diagnostics.Stopwatch.Frequency }, generation = Interlocked.Read(ref generation),
         lanes = lanes.Select(l => new { name = l.Name, published = Interlocked.Read(ref l.Published),
             cleared = Interlocked.Read(ref l.Cleared), failures = Interlocked.Read(ref l.Failures), prewarmAttempts = Interlocked.Read(ref l.PrewarmAttempts), prewarmHits = Interlocked.Read(ref l.PrewarmHits), restoreAttempts = Interlocked.Read(ref l.RestoreAttempts), restoreHits = Interlocked.Read(ref l.RestoreHits), restoreMisses = Interlocked.Read(ref l.RestoreMisses), restoredEntries = Interlocked.Read(ref l.RestoredEntries) }).ToArray() };
 
@@ -192,5 +278,6 @@ internal sealed class SvoSnapshotFence
         if (active == this) active = null;
         foreach (var target in targets.Keys) Unpatch(target);
         if (mapDiskRead != null) Unpatch(mapDiskRead);
+        if (mapCapture != null) Unpatch(mapCapture);
     }
 }

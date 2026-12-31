@@ -432,12 +432,13 @@ internal static class ScoTokenGraph
 
 // Bounded access-order memory cache; repeat history evicts individual cold keys
 // instead of periodically dropping the entire admission history.
-internal sealed class ScoRecent<T>(int maxEntries, long maxBytes) where T : class
+internal sealed class ScoRecent<T>(int maxEntries, long maxBytes, int adaptiveMaxEntries = 0) where T : class
 {
     private sealed record Entry(T Value, long Bytes, LinkedListNode<string> Node);
     private readonly Dictionary<string, Entry> map = new(StringComparer.Ordinal);
     private readonly LinkedList<string> order = new();
-    private long bytes, evictions;
+    private long bytes, evictions, growths;
+    private int capacity = maxEntries;
 
     internal bool TryGet(string key, out T? value)
     {
@@ -456,9 +457,11 @@ internal sealed class ScoRecent<T>(int maxEntries, long maxBytes) where T : clas
     {
         Remove(key);
         if (size > maxBytes || size < 1 || maxEntries < 1) return;
-        while (map.Count >= maxEntries || bytes + size > maxBytes)
+        if (map.Count >= capacity && capacity < adaptiveMaxEntries && bytes <= maxBytes - size)
+        { capacity = Math.Min(adaptiveMaxEntries, Math.Max(capacity + 1, capacity * 2)); growths++; }
+        while (map.Count >= capacity || bytes + size > maxBytes)
         { Remove(order.First!.Value); evictions++; }
         map.Add(key, new(value, size, order.AddLast(key))); bytes += size;
     }
-    internal object Report() => new { entries = map.Count, bytes, evictions, maxEntries, maxBytes };
+    internal object Report() => new { entries = map.Count, bytes, evictions, maxEntries, maxBytes, capacity, adaptiveMaxEntries, growths };
 }

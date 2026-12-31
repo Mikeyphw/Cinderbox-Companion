@@ -19,6 +19,7 @@ internal sealed class SvoInteropRuntime
     private readonly List<MethodBase> jitTargets = [];
     private readonly ConcurrentDictionary<RuntimeMethodHandle, byte> prepared = new();
     private long jitHits, jitNative, cpConflictsAvoided;
+    private readonly List<string> cpDecisions = [];
     private MethodInfo? cpApply;
     private static SvoInteropRuntime? active;
     private FieldInfo? pbsConfig;
@@ -94,6 +95,24 @@ internal sealed class SvoInteropRuntime
         HarmonyMethod? postfix, HarmonyMethod? transpiler, HarmonyMethod? finalizer)
     {
         var r = active;
+        if (r != null && transpiler == null && finalizer == null)
+        {
+            bool Ultra(HarmonyMethod? method, string name) => method?.method?.DeclaringType?.FullName ==
+                "UltraSmooth.Optimizers.ContentPatcherOptimizer" &&
+                method.method.DeclaringType.Assembly.ManifestModule.ModuleVersionId == UltraSmoothMvid &&
+                method.method.Name == name;
+            bool cede = (prefix == null && Ultra(postfix, "ModTokenContext_Constructor_Postfix") &&
+                    ScoResolutionRuntime.OwnsConstructor(original)) ||
+                (postfix == null && Ultra(prefix, "ModTokenContext_UpdateContext_Prefix") && ScoContextFastRuntime.Owns(original)) ||
+                (postfix == null && Ultra(prefix, "OnAssetRequested_Prefix") && ScoContextFastRuntime.Owns(original) &&
+                    CpEvaluation.GroupOwnsPending()) ||
+                (Ultra(prefix, "LoadSourceImage_Prefix") && Ultra(postfix, "LoadSourceImage_Postfix") && (ScoRawImageRuntime.Owns(original) || CpEvaluation.GroupOwnsPending()));
+            if (cede)
+            {
+                r.cpDecisions.Add(original.DeclaringType?.Name + "." + original.Name + ": Cinderbox");
+                Interlocked.Increment(ref r.cpConflictsAvoided); return null;
+            }
+        }
         // Only an exact qualified UltraSmooth overlapping prefix is ceded,
         // and only while our replacement has demonstrably installed.
         // Every other UltraSmooth hook and any failed admission stays native.
@@ -111,8 +130,9 @@ internal sealed class SvoInteropRuntime
                 original.Name == "GetContexts" && prefix.method.Name == "GetContexts_Prefix" &&
                 ScoResolutionRuntime.OwnsTraversal(original);
             if (resolution || (id != null && CpEvaluation.Owns(original, id)))
-            { Interlocked.Increment(ref r.cpConflictsAvoided); return null; }
+            { r.cpDecisions.Add(original.DeclaringType?.Name + "." + original.Name + ": Cinderbox"); Interlocked.Increment(ref r.cpConflictsAvoided); return null; }
         }
+        r?.cpDecisions.Add(original.DeclaringType?.Name + "." + original.Name + ": Ultra Smooth/native");
         return instance.Patch(original, prefix, postfix, transpiler, finalizer);
     }
 
@@ -202,7 +222,7 @@ internal sealed class SvoInteropRuntime
 
     internal object Report() => new
     {
-        ultraSmoothMvid = UltraSmoothMvid.ToString(), cpConflictsAvoided = Interlocked.Read(ref cpConflictsAvoided), refused = refused.ToArray(),
+        ultraSmoothMvid = UltraSmoothMvid.ToString(), cpConflictsAvoided = Interlocked.Read(ref cpConflictsAvoided), cpDecisions = cpDecisions.ToArray(), refused = refused.ToArray(),
         jit = new { hits = Interlocked.Read(ref jitHits), native = Interlocked.Read(ref jitNative), entries = prepared.Count,
             targets = jitTargets.Select(m => m.Name).ToArray() },
         warmups = lanes.Values.Select(l => new { name = l.Name, skipped = Interlocked.Read(ref l.Skipped),

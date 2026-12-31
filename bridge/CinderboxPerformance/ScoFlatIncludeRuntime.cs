@@ -154,7 +154,7 @@ internal sealed class ScoFlatIncludeRuntime
             catch { return splitNative(loader, raw).ToArray(); }
             if (key == null) return splitNative(loader, raw).ToArray();
             if (tree != null) cache.OpenTree(tree, key);
-            if (cache.TryGet(key, fields, out var plan))
+            if (cache.TryGet(key, fields, out var plan, tree))
             {
                 var result = new T[plan!.Rows.Length];
                 try

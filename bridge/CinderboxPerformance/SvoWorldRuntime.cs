@@ -25,11 +25,21 @@ internal sealed class SvoWorldRuntime
             if (game == null) return null;
             active = r;
             const BindingFlags flags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            foreach (var (typeName, name) in new[] { ("StardewValley.SaveGame", "loadDataToLocations"), ("StardewValley.Game1", "loadForNewGame") })
+            foreach (var (typeName, name) in new[] {
+                ("StardewValley.SaveGame", "loadDataToLocations"), ("StardewValley.Game1", "loadForNewGame"),
+                ("StardewValley.GameLocation", "reloadMap"), ("StardewValley.GameLocation", "loadMap"),
+                ("StardewValley.GameLocation", "DayUpdate"), ("StardewValley.Game1", "newDayAfterFade"),
+                ("StardewValley.Game1", "_newDayAfterFade"), ("StardewValley.Game1", "updateLocations") })
             {
                 var methods = game.GetType(typeName)?.GetMethods(flags).Where(m => m.Name == name && !m.IsGenericMethod && m.GetMethodBody() != null).ToArray();
                 if (methods?.Length != 1) { r.refused.Add(name + ": unavailable"); continue; }
-                r.Add(methods[0]);
+                var method = methods[0];
+                r.Add(method);
+                // Iterator bodies contain the actual world/day work, not
+                // just the factory which creates the enumerator.
+                var iterator = method.GetCustomAttribute<System.Runtime.CompilerServices.IteratorStateMachineAttribute>()?.StateMachineType;
+                var move = iterator?.GetMethod("MoveNext", flags, null, Type.EmptyTypes, null);
+                if (move?.GetMethodBody() != null) r.Add(move);
             }
             return r;
         }
@@ -67,7 +77,7 @@ internal sealed class SvoWorldRuntime
                 list[i].operand is not MethodInfo where || list[i+1].operand is not MethodInfo terminal ||
                 where.DeclaringType != typeof(Enumerable) || terminal.DeclaringType != typeof(Enumerable) ||
                 !where.IsGenericMethod || !terminal.IsGenericMethod || where.Name != "Where" ||
-                terminal.Name is not ("FirstOrDefault" or "Any" or "Count") ||
+                terminal.Name is not ("FirstOrDefault" or "First" or "Any" or "Count" or "LongCount") ||
                 where.GetParameters().Length != 2 || terminal.GetParameters().Length != 1 ||
                 list[i].labels.Count != 0 || list[i+1].labels.Count != 0 || list[i].blocks.Count != 0 || list[i+1].blocks.Count != 0) continue;
             var element = where.GetGenericArguments()[0];
@@ -85,7 +95,7 @@ internal sealed class SvoWorldRuntime
         }
         return count;
     }
-    internal object Report() => new { sites, targets = targets.Select(m => m.Name).ToArray(), refused = refused.ToArray() };
+    internal object Report() => new { sites, targets = targets.Select(m => m.DeclaringType?.FullName + "." + m.Name).ToArray(), refused = refused.ToArray() };
     internal void Stop()
     {
         if (active == this) active = null;

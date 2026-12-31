@@ -98,6 +98,10 @@ internal sealed class ScoResolutionRuntime
 
     // The other mod's private GetContexts optimization is optional. Only
     // cede it while our exact traversal and mutation guards are admitted.
+    internal static bool OwnsConstructor(MethodBase target) =>
+        active is { } r && target is ConstructorInfo && target.DeclaringType == r.nativeContext &&
+        r.contexts != null && OwnsTraversal(r.contexts);
+
     internal static bool OwnsTraversal(MethodBase target) =>
         active is { } r && r.contexts == target && r.lookup != null &&
         !r.guards.Any(m => CpHookOwnership.HasForeign(m, Owner));

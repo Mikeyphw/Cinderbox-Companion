@@ -120,6 +120,8 @@ internal sealed class CpEvaluation
         active is { } adapter && adapter.targets.TryGetValue(method, out var target) &&
         target.Id == id && target.State == "installed" && !HasForeignOwner(method);
 
+    internal static bool GroupOwnsPending() => active?.GroupActive("pending-index") == true;
+
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
     internal bool GroupActive(params string[] ids) =>
         ids.All(id => targets.Any(t => t.Value.Id == id && t.Value.State == "installed" && !HasForeignOwner(t.Key)));

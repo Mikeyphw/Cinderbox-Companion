@@ -32,6 +32,8 @@ public sealed class ModEntry : Mod
     private SvoRuntime? svo;
     private SvoInteropRuntime? svoInterop;
     private ScoResolutionRuntime? resolution;
+    private ScoContextFastRuntime? contextFast;
+    private ScoRawImageRuntime? rawImages;
     private SvoSerializerRegistration? serializerRegistration;
     private string svoReason = "disabled";
 
@@ -40,6 +42,8 @@ public sealed class ModEntry : Mod
         config = helper.ReadConfig<PerformanceConfig>();
         svoInterop = SvoInteropRuntime.Install(config.SaveOptimizerInterop);
         resolution = ScoResolutionRuntime.Install(helper, config.SmartContentOptimizer && config.SmartContentOptimizerReplay);
+        contextFast = ScoContextFastRuntime.Install(config.SmartContentOptimizer && config.SmartContentOptimizerReplay);
+        rawImages = ScoRawImageRuntime.Install(helper, config.SmartContentOptimizer && config.ContentPatcherTexturePatches);
         serializerRegistration = SvoSerializerRegistration.Install(config.SaveOptimizerInterop);
         // Qualify our overlapping CP targets before UltraSmooth's GameLaunched
         // registration; a failed early admission is retried on launch.
@@ -127,6 +131,7 @@ public sealed class ModEntry : Mod
             visual = CpVisualRuntime.Install(Helper, config.ContentPatcherTexturePatches, config.ContentPatcherMapPatches, out visualReason);
             sco?.InstallDependencies(Helper);
             resolution ??= ScoResolutionRuntime.Install(Helper, config.SmartContentOptimizer && config.SmartContentOptimizerReplay);
+            contextFast ??= ScoContextFastRuntime.Install(config.SmartContentOptimizer && config.SmartContentOptimizerReplay);
             includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, config.SmartContentOptimizer && config.SmartContentOptimizerReplay, out includeReason);
             svoInterop ??= SvoInteropRuntime.Install(config.SaveOptimizerInterop);
             serializerRegistration ??= SvoSerializerRegistration.Install(config.SaveOptimizerInterop);
@@ -144,6 +149,8 @@ public sealed class ModEntry : Mod
             svo?.Stop(); svo = null;
             svoInterop?.Stop(); svoInterop = null;
             resolution?.Stop(); resolution = null;
+            contextFast?.Stop(); contextFast = null;
+            rawImages?.Stop(); rawImages = null;
             serializerRegistration?.Stop(); serializerRegistration = null;
             ready = false;
             status = [];
@@ -184,7 +191,7 @@ public sealed class ModEntry : Mod
             contentPatcherReason = cpReason, scoReason, sco = sco?.Report(),
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
-            optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
+            optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -263,7 +270,7 @@ public sealed class ModEntry : Mod
         scenario = config.Scenario(), mode = cp?.CurrentMode.ToString() ?? "Off",
         ownershipEvidence = "not-resampled; installed states and live counters only",
         cpReason, evaluationReason, assetCacheReason, visualReason, includeReason,
-        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), tokenResolution = resolution?.Report(), detailedReason,
+        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason,
         cpMetrics = cp?.Report(false), evaluationMetrics = evaluation?.Report(false),
         assetMetrics = assetCache?.Report(false), visualMetrics = visual?.Report(false), includeMetrics = includes?.Report(false)
     };
@@ -278,14 +285,14 @@ public sealed class ModEntry : Mod
         adaptiveReplay = cp?.AdaptiveActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
-        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
+        optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
 
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
     }
 
     private void OnCpStructure(string command, string[] args)

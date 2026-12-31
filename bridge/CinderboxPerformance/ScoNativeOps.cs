@@ -128,7 +128,7 @@ internal static class ScoNativeOps
 // native first use. No normalized, configured or token-dependent values enter.
 internal sealed class ScoConstantSetCache
 {
-    private readonly ScoRecent<IReadOnlySet<string>> entries = new(2048, 4L * 1024 * 1024);
+    private readonly ScoRecent<IReadOnlySet<string>> entries = new(2048, 12L * 1024 * 1024, 32768);
     private readonly object gate = new();
     private long hits, misses, stores;
     internal bool TryGet(string key, out IReadOnlySet<string>? value)

@@ -109,9 +109,16 @@ internal static class ScoFlatTests
             return (int?)report["pending"] == 0;
         }, 5000), "bounded background flat tape publication");
         Check((long?)JObject.FromObject(cache.Report())["diskFailures"] == 0, "flat tape serialization: " + JObject.FromObject(cache.Report()));
-        reopened.OpenTree(new(), rootKey);
+        var replayScope = new ScoFlatIncludePlan.Tree();
+        reopened.OpenTree(replayScope, rootKey);
+        Check(reopened.TryGet(childKey, childFields, out var direct, replayScope) &&
+            direct!.Rows.SequenceEqual(childPlan.Rows) &&
+            (long?)JObject.FromObject(reopened.Report())["treeDirectHits"] == 1, "recursive scope directly selects exact descendant tape");
+        var again = new ScoFlatIncludePlan.Tree();
+        reopened.OpenTree(again, rootKey);
+        Check(reopened.TryGet(otherKey, otherFields, out _, again), "in-process tree reused directly without disk read");
         Check(reopened.TryGet(childKey, childFields, out var warmed) && warmed!.Rows.SequenceEqual(childPlan.Rows) &&
-            (long?)JObject.FromObject(reopened.Report())["treeHits"] == 1, "persisted recursive bundle warms descendant: " + JObject.FromObject(reopened.Report()));
+            (long?)JObject.FromObject(reopened.Report())["treeHits"] == 2, "persisted recursive bundle warms descendant: " + JObject.FromObject(reopened.Report()));
         Check(reopened.TryGet(otherKey, otherFields, out var otherWarm) && otherWarm!.Rows.SequenceEqual(otherPlan.Rows),
             "persistent bundle retains alternative branch without individual publication");
         reopened.Stop();
