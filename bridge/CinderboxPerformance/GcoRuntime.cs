@@ -373,21 +373,24 @@ internal sealed class GcoRuntime
     {
         var code = instructions.ToList();
         var r = active;
-        if (r?.litterField == null || __originalMethod != r.find || __originalMethod.GetMethodBody() == null) return code;
+        if (r?.litterField == null || __originalMethod != r.find || r.find.ReturnType != typeof(void) || __originalMethod.GetMethodBody() == null) return code;
         var listType = r.litterField.FieldType;
         var add = listType.GetMethod("Add");
         var count = listType.GetProperty("Count")?.GetMethod;
         if (add == null || count == null) return code;
         var sites = code.Select((v, i) => (v, i)).Where(x => x.v.Calls(add)).Select(x => x.i).ToArray();
         // Source has exactly two Add sites (initial scatter and under-tree
-        // scatter). Roof additions live in AddRoofLitter. Both are outside EH.
+        // scatter). The latter may be inside the enumerator's try/finally.
+        // Never emit ret inside EH. Native tree/roof loops and the final trim
+        // already enforce the cap when the initial scatter did not fill it.
         int firstException = code.FindIndex(i => i.blocks.Count != 0);
-        if (sites.Length != 2 || firstException < 0 || sites.Any(i => i >= firstException || code[i].blocks.Count != 0)) return code;
-        for (int i = sites.Length - 1; i >= 0; i--)
+        if (sites.Length != 2 || (firstException >= 0 && sites[0] >= firstException)) return code;
+        var safeSites = sites.Where(i => firstException < 0 || i < firstException).ToArray();
+        for (int i = safeSites.Length - 1; i >= 0; i--)
         {
             Label next = generator.DefineLabel();
             var continuation = new CodeInstruction(OpCodes.Nop); continuation.labels.Add(next);
-            code.InsertRange(sites[i] + 1, [new(OpCodes.Call, AccessTools.Method(typeof(GcoRuntime), nameof(CapEnabled))), new(OpCodes.Brfalse, next), new(OpCodes.Ldsfld, r.litterField), new(OpCodes.Callvirt, count),
+            code.InsertRange(safeSites[i] + 1, [new(OpCodes.Call, AccessTools.Method(typeof(GcoRuntime), nameof(CapEnabled))), new(OpCodes.Brfalse, next), new(OpCodes.Ldsfld, r.litterField), new(OpCodes.Callvirt, count),
                 new(OpCodes.Ldc_I4, 5000), new(OpCodes.Blt, next), new(OpCodes.Ret), continuation]);
         }
         r.applied[__originalMethod] = true;
