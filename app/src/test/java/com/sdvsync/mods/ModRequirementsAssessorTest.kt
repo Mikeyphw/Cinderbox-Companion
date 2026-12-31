@@ -43,7 +43,7 @@ class ModRequirementsAssessorTest {
     @Test fun ambiguousVersionRequiresReview() {
         val r=ModRequirementsAssessor.assess(remote,listOf(
             local("main",dependencies=listOf(ModDependency("provider","2.0-beta")),source="nexus:101"),
-            local("provider","2.0-rc")))
+            local("provider","nightly build")))
         assertEquals(RequirementVerdict.REVIEW,r.overall)
     }
     @Test fun satisfiedManifestStillNotAndroidCompatible() {

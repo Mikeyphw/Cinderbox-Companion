@@ -30,3 +30,27 @@ game-stopped deployment, mount visibility checks in the actual runner, explicit
 restore, and no change to the existing shared-storage library until verified.
 No permissive SELinux, world-writable directory, permanent bind mount, unsafe
 symlink traversal, or APK hooking is introduced by this change.
+
+## Follow-up audit and qualification
+
+- Actual upstream SMAPI comparison behavior was inspected at
+  `Pathoschild/SMAPI@c4f7ec04b6f76a3d221f4202a4adf2777a4ea2ae`.
+  Alpha, beta, rc and unofficial prerelease tags are orderable; malformed
+  versions still require review. Regression tests retain genuinely unknown cases.
+- Native and userscript cached status, individual-file chooser, and all-disabled
+  update actions use the same identity/version policy. A listing's mod version
+  can identify a candidate even when its file packaging version differs; the
+  actual archive manifest remains the authority.
+- A large browser transport ZIP can produce multiple bounded native review
+  parts instead of failing merely because their combined payload exceeds one
+  install transaction. Different selected files for the same mod are separate
+  reviews; duplicates inside one archive remain invalid. Limits: 4 GiB browser
+  transport plus 64 MiB overhead, 8 GiB total inflated payload, 24 native parts,
+  3,000 files per part, 128 MiB per member, 1 GiB per native archive. A single
+  mod exceeding the transaction budget remains unsupported.
+- `scripts/cb_root_symlink_fixture.sh` is an optional additional **root-only**
+  isolated feasibility test. It creates a private mount namespace, verifies a
+  real symlink and bind using a temporary marker under /data/local/tmp, and
+  removes the bind and fixture. It refuses if namespace isolation/private
+  propagation cannot be established. It is not an application-context test or
+  persistent root module. Run it only on a device that you control with root.

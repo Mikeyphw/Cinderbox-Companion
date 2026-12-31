@@ -181,7 +181,7 @@ fun ApprovedModsScreen(
         rememberLocalLibraryScroll(viewModel, state, "my-mods", duplicateIds, trailingItems = 0)
     else key(pane) { rememberLazyListState() }
     val presentationScope = state.folderScope
-    val anyEnabled = remember(state.installedMods) { state.installedMods.any { it.enabled } }
+    val anyInstalled = state.installedMods.isNotEmpty()
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
     val hostNames = remember(state.installedMods) {
         state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -337,7 +337,7 @@ fun ApprovedModsScreen(
                                         val key = localModRowKey(mod, id in duplicateIds)
                                         val update = updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version }
                                         val expanded = key in state.expandedLocalRows
-                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, inventoryBusy, anyEnabled), issuesById[id].orEmpty(),
+                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, inventoryBusy, anyInstalled), issuesById[id].orEmpty(),
                                             update,
                                             duplicate, expanded, inventoryBusy,
                                             onExpand = { viewModel.toggleLocalRowExpansion(key, presentationScope) },

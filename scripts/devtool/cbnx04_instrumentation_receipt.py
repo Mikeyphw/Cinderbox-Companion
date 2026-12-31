@@ -29,11 +29,11 @@ methods = (
     'freshAppOwnedSmapiCandidateMayReportNewerModNotExactFile',
     'expiredOrClockInvalidSmapiCacheCannotShowAnUpdate',
     'versionOrIdentifierMismatchCannotPromoteCachedCandidate',
-    'disabledOrAmbiguousSmapiLinkNeverProducesUpdateBadge',
+    'disabledUniqueSmapiLinkUpdatesButAmbiguousLinkDoesNot',
     'forgedOrMalformedVersionCannotBeExportedAsUpdateProof',
     'dashboardFreshSmapiEvidenceIsModOnlyNotExactFile',
     'dashboardFourHourBoundaryAndClockAnomalyAreUncertain',
-    'dashboardDisabledDuplicateAndIgnoredVersionsAreNotActionable',
+    'dashboardDisabledModsAreActionableButDuplicatesAndIgnoredAreNot',
 )
 allowed = set(methods)
 expected_class = 'com.sdvsync.mods.CbNx04AuthorityDeviceTest'

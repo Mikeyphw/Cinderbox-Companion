@@ -105,7 +105,8 @@ unit=source('app/src/test/java/com/sdvsync/mods/ModUpdatesDashboardPolicyTest.kt
 assert 'NexusUpdateEvidence.freshness(snapshot, nowMs)' in policy
 assert 'NexusUpdateEvidence.classify(snapshot,' in policy
 assert 'status == "NEWER" && !it.ignored' in policy
-assert 'counts[id] != 1' in policy and '!mod.enabled' in policy
+assert 'counts[id] != 1' in policy and '!mod.enabled' not in policy
+assert 'state.installedMods.isNotEmpty()' in ui
 assert 'candidateVersion = decision.candidate?.take(80)' in policy
 assert 'onCheckNow = { reviewModel.checkForUpdates() }' in downloads
 assert 'Cbnx04UpdatesDashboard(reviewState,' in downloads
@@ -113,12 +114,12 @@ assert 'cbnx04d.updates-tab' in downloads and 'cbnx04d.download-tab' in download
 assert 'state.updateObservations' in ui and 'state.lastUpdateCheckMs' in ui
 assert 'cbnx04d.updates.check-now' in ui and 'enabled = !state.isLoading && !state.isCheckingUpdates' in ui
 assert 'ModUpdateInsight.freshness(' in ui
-assert 'checkForUpdates()' in vm and 'updateChecker.checkDetailed(enabledMods)' in vm
+assert 'checkForUpdates()' in vm and 'updateChecker.checkDetailed(observed, updateContext = fileManager.updateRuntimeContext())' in vm
 assert not any(x in ui or x in policy for x in ('installFromZip(', 'ModDownloadService.start(', 'httpClient.newCall(', 'WebView(', 'startDownload('))
 assert unit.count('@Test fun ') == 5
 for name in ('dashboardFreshSmapiEvidenceIsModOnlyNotExactFile',
     'dashboardFourHourBoundaryAndClockAnomalyAreUncertain',
-    'dashboardDisabledDuplicateAndIgnoredVersionsAreNotActionable'):
+    'dashboardDisabledModsAreActionableButDuplicatesAndIgnoredAreNot'):
     assert '@Test fun '+name in tests
 for p in ('app/src/main/java/com/sdvsync/ui/screens/Cbnx04UpdatesDashboard.kt',
     'app/src/main/java/com/sdvsync/mods/ModUpdatesDashboardPolicy.kt',

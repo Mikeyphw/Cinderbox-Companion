@@ -62,7 +62,7 @@ internal data class LocalModRowPresentation(
 )
 
 internal fun localModRowPresentation(mod: InstalledMod, state: ModManagerState, duplicate: Boolean,
-    update: ModUpdateInfo?, expanded: Boolean, busy: Boolean, anyEnabled: Boolean): LocalModRowPresentation {
+    update: ModUpdateInfo?, expanded: Boolean, busy: Boolean, anyInstalled: Boolean): LocalModRowPresentation {
     val id = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
     val selectable = !duplicate && com.sdvsync.mods.AdvancedLoadoutPolicy.validId(id) &&
         state.folderScope != null && !state.projectionPending && state.error == null
@@ -78,7 +78,7 @@ internal fun localModRowPresentation(mod: InstalledMod, state: ModManagerState, 
         id in state.pendingMembership && state.membershipApplying, state.membershipErrors[id],
         !busy || state.membershipApplying || state.inventoryReconciling || state.projectionPending,
         if (expanded) state.activeProfileName ?: "Default" else "",
-        expanded && !busy && !state.isCheckingUpdates && anyEnabled, status,
+        expanded && !busy && !state.isCheckingUpdates && anyInstalled, status,
         if (expanded) state.lastUpdateCheckMs else 0L, if (expanded) state.updateError else null)
 }
 
@@ -174,7 +174,7 @@ internal fun LocalModInlineRow(
                 ModUpdateInsight.safeUpdateUrl(update?.updateUrl)?.let { url ->
                     InlineAction(Icons.Outlined.Download, "View available update", !busy && !duplicate, { uriHandler.openUri(url) })
                 }
-                InlineAction(Icons.Outlined.SystemUpdate, "Check updates for enabled mods",
+                InlineAction(Icons.Outlined.SystemUpdate, "Check updates for installed mods",
                     presentation.checkUpdatesAllowed && !selection, onCheckUpdates)
                 InlineAction(Icons.Outlined.Inventory2, "Back up mod", !busy && !selection && !duplicate, onBackup)
                 InlineAction(Icons.Outlined.DeleteOutline, "Remove mod", !busy && !selection && !duplicate, onRemove, Dark.Danger)

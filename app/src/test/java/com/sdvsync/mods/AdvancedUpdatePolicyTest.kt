@@ -18,6 +18,11 @@ class AdvancedUpdatePolicyTest {
         try { action(); fail("Expected refusal") } catch (_: IllegalStateException) {}
     }
 
+    @Test fun listingModVersionIsAHintNotArchiveProof() {
+        assertEquals("2.0", AdvancedUpdatePolicy.listingTarget("1.0", "2.0", "2026.1", "2.0"))
+        assertNull(AdvancedUpdatePolicy.listingTarget("1.0", "2.0", "2026.1", "3.0"))
+        assertNull(AdvancedUpdatePolicy.listingTarget("2.0", null, "2026.1", "1.0"))
+    }
     @Test fun loaderRequirementsDoNotBlockExactUpdateVerification() {
         val a = mod("a", deps = listOf(ModDependency("SMAPI", "999.0")))
         AdvancedUpdatePolicy.verify(listOf(a), file(a), listOf(a.manifest.copy(version = "2.0",

@@ -152,10 +152,15 @@ class InstalledModDetailViewModel(
     }
 
     fun checkForUpdate() {
-        val mod = _state.value.mod ?: return
+        val displayed = _state.value.mod ?: return
+        if (_state.value.isCheckingUpdate) return
+        _state.update { it.copy(isCheckingUpdate = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isCheckingUpdate = true) }
             try {
+                val mod = fileManager.observeInstalledModsForUpdate().singleOrNull {
+                    it.manifest.uniqueID.equals(displayed.manifest.uniqueID, true)
+                } ?: error("Installed mod missing or ambiguous")
+                check(mod.manifest.version == displayed.manifest.version) { "Installed version changed; refresh details" }
                 val result = updateChecker.checkDetailed(listOf(mod), fileManager.updateRuntimeContext())
                 var info = result.updates[mod.manifest.uniqueID]
                 val observation = ModUpdateInsight.observationFor(
@@ -181,10 +186,14 @@ class InstalledModDetailViewModel(
                 _state.update { it.copy(updateInfo = info, observation = observation,
                     lastCheckMs = result.checkedAtMs, updateCheckError = null,
                     isCheckingUpdate = false) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _state.update { it.copy(isCheckingUpdate = false) }
+                throw cancelled
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Update check failed", e)
                 _state.update { it.copy(isCheckingUpdate = false,
-                    updateCheckError = "Update check unavailable; previous status retained") }
+                    updateCheckError = if (e is com.sdvsync.mods.api.SmapiRuntimeUnavailable) e.message
+                        else "Update check unavailable; previous status retained") }
             }
         }
     }

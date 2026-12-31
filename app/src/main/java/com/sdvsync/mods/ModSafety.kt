@@ -389,7 +389,14 @@ internal class ModReviewQueue(private val root: File) {
         val directory = if (useHead) root else backlog
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create review backlog" }
         val base = if (useHead) "mod-review-pending"
-                   else "item-${System.currentTimeMillis()}-${UUID.randomUUID()}"
+                   else {
+                       val latest = directory.listFiles().orEmpty().mapNotNull {
+                           it.name.takeIf { name -> name.startsWith("item-") }
+                               ?.removePrefix("item-")?.substringBefore('-')?.toLongOrNull()
+                       }.maxOrNull() ?: 0L
+                       val timestamp = maxOf(System.currentTimeMillis(), latest + 1)
+                       "item-$timestamp-${UUID.randomUUID()}"
+                   }
         val archive = File(directory, "$base.zip")
         val data = File(directory, "$base.properties")
         val stage = File(directory, ".$base.staging.zip")

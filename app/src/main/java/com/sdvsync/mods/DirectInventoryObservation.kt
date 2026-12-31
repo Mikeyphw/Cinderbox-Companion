@@ -79,7 +79,7 @@ internal object DirectInventoryObservation {
             val cached = exact ?: byDirectory[before.directoryKey]?.singleOrNull()?.takeIf { it.evidence?.manifestKey == before.manifestKey && before.reusable }
             val directlyDirty = changedPaths.any { event -> event == path ||
                 event.equals("$path/manifest.json", true) || event.equals("$path/config.json", true) }
-            val manifest = if (!force && (!scoped || !directlyDirty) && before.reusable && cached != null && cached.evidence == before) {
+            val manifest = if (!force && !directlyDirty && before.reusable && cached != null && cached.evidence == before) {
                 reused++
                 cached.mod.manifest
             } else {

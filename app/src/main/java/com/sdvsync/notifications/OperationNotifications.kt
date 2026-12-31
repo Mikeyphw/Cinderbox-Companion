@@ -18,6 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import com.sdvsync.download.GameDownloadManager
 
 /** Platform-owned Live Updates; foreground service and transaction authority are unchanged. */
 internal object OperationNotifications {
@@ -27,7 +30,9 @@ internal object OperationNotifications {
     // Public Android extras protocol; the convenience Builder method is API 36.1.
     private const val PROMOTION = "android.requestPromotedOngoing"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    @Volatile private var importActive = false
+    private val importActive = MutableStateFlow(false)
+    private const val SMAPI_ID = 409
+    private const val CINDERBOX_ID = 410
 
     fun build(context: Context, channel: String, title: String, detail: String,
               intent: PendingIntent, percent: Int?, ongoing: Boolean = true): Notification {
@@ -75,11 +80,11 @@ internal object OperationNotifications {
     fun start(context: Context) {
         val app = context.applicationContext
         scope.launch {
-            WorkspaceActivity.active.collect { active ->
+            WorkspaceActivity.active.combine(importActive) { active, importing -> active to importing }.collect { (active, importing) ->
                 runCatching {
                     val manager = manager(app)
                     val kinds = active.keys.filter { it != WorkspaceActivityKind.SYNC_PREVIEW }
-                    if (kinds.isEmpty() || importActive) manager.cancel(ID)
+                    if (kinds.isEmpty() || importing) manager.cancel(ID)
                     else {
                         val title = if (kinds.size == 1) when (kinds.single()) {
                             WorkspaceActivityKind.MOD_INSTALL -> "Installing mods"
@@ -96,9 +101,37 @@ internal object OperationNotifications {
                 }
             }
         }
+        scope.launch {
+            GameDownloadManager._smapiProgress.collect { p ->
+                runCatching {
+                    val manager = manager(app)
+                    if (p.isDownloading || p.isRunning) {
+                        val percent = when {
+                            p.isDownloading && p.totalDownloadBytes > 0 -> (p.downloadedBytes.toDouble() * 100 / p.totalDownloadBytes).toInt()
+                            p.isRunning && p.totalFiles > 0 -> (p.extractedFiles.toDouble() * 100 / p.totalFiles).toInt()
+                            else -> null
+                        }
+                        manager.notify(SMAPI_ID,build(app,CHANNEL,
+                            if (p.isDownloading) "Downloading SMAPI" else "Installing SMAPI",
+                            if (p.isDownloading) "Downloading archive" else "Preparing game setup",destination(app),percent))
+                    } else manager.cancel(SMAPI_ID)
+                }
+            }
+        }
+        scope.launch {
+            GameDownloadManager._cinderboxProgress.collect { p ->
+                runCatching {
+                    val manager = manager(app)
+                    if (p.isDownloading) manager.notify(CINDERBOX_ID,build(app,CHANNEL,"Downloading Cinderbox",
+                        "Transferring APK",destination(app),if (p.totalBytes > 0)
+                            (p.downloadedBytes.toDouble() * 100 / p.totalBytes).toInt() else null))
+                    else manager.cancel(CINDERBOX_ID)
+                }
+            }
+        }
     }
     fun importProgress(context: Context, done: Int?, total: Int?) {
-        importActive = true
+        importActive.value = true
         runCatching {
             val manager = manager(context)
             manager.cancel(ID)
@@ -110,7 +143,7 @@ internal object OperationNotifications {
         }
     }
     fun endImport(context: Context) {
-        importActive = false
+        importActive.value = false
         runCatching { manager(context).cancel(IMPORT_ID) }
     }
 }

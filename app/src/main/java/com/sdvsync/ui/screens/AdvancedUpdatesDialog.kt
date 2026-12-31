@@ -220,11 +220,10 @@ private fun UpdateFileChooser(mod: InstalledMod, candidate: String?, onClose: ()
                     scope.launch {
                         try {
                             files = nexus.getModFiles(id).filter { f ->
-                                val v = f.fileVersion
+                                val v = AdvancedUpdatePolicy.listingTarget(mod.manifest.version, candidate, f.fileVersion, f.modVersion)
                                 f.fileId.matches(Regex("[1-9][0-9]{0,11}")) &&
                                     f.categoryName.uppercase(java.util.Locale.ROOT) !in setOf("ARCHIVED", "DELETED") &&
-                                    (if (candidate != null) v == candidate && ModUpdatePolicy.assess(mod.manifest.version, v) == UpdateAssessment.NEWER
-                                    else ModUpdatePolicy.assess(mod.manifest.version, v) == UpdateAssessment.INSTALLED_AHEAD)
+                                    v != null
                             }.take(200)
                             loadedListing = id
                             if (files.isEmpty()) error = "No comparable matching files available."
@@ -237,11 +236,12 @@ private fun UpdateFileChooser(mod: InstalledMod, candidate: String?, onClose: ()
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LazyColumn(Modifier.weight(1f)) {
                     items(files, key = { it.fileId }) { file ->
-                        TextButton(enabled = !busy && loadedListing == listing, onClick = {
-                            onSelect(UpdateFileSelection(AdvancedUpdatePolicy.key(mod.manifest.uniqueID),
-                                mod.manifest.version, file.fileVersion, mod.folderName, loadedListing, file.fileId,
+                        val target = AdvancedUpdatePolicy.listingTarget(mod.manifest.version, candidate, file.fileVersion, file.modVersion)
+                        TextButton(enabled = !busy && loadedListing == listing && target != null, onClick = {
+                            if (target != null) onSelect(UpdateFileSelection(AdvancedUpdatePolicy.key(mod.manifest.uniqueID),
+                                mod.manifest.version, target, mod.folderName, loadedListing, file.fileId,
                                 file.fileName.filterNot(Char::isISOControl).take(160).ifBlank { "Nexus file ${file.fileId}" }))
-                        }) { Text("${file.fileName} · v${file.fileVersion} · #${file.fileId}") }
+                        }) { Text("${file.fileName} · file v${file.fileVersion} · target v${target ?: "unknown"} · #${file.fileId}") }
                     }
                 }
                 TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") }

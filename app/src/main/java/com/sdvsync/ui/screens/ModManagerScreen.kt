@@ -82,7 +82,7 @@ fun ModManagerScreen(
             .eachCount().filterValues { it > 1 }.keys
     }
     val presentationScope = state.folderScope
-    val anyEnabled = remember(state.installedMods) { state.installedMods.any { it.enabled } }
+    val anyInstalled = state.installedMods.isNotEmpty()
     val updatesById = remember(state.updates) { state.updates.values.associateBy { ModSelectionPolicy.normalized(it.uniqueID) } }
     val hostNames = remember(state.installedMods) {
         state.installedMods.groupBy { ModSelectionPolicy.normalized(it.manifest.uniqueID) }
@@ -532,7 +532,7 @@ fun ModManagerScreen(
                                         val key = localModRowKey(mod, id in duplicateIds)
                                         val update = updatesById[id]?.takeIf { it.installedVersion == mod.manifest.version }
                                         val expanded = key in state.expandedLocalRows
-                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, membershipBlocked, anyEnabled), issuesById[id].orEmpty(),
+                                        LocalModInlineRow(mod, localModRowPresentation(mod, state, id in duplicateIds, update, expanded, membershipBlocked, anyInstalled), issuesById[id].orEmpty(),
                                             update,
                                             id in duplicateIds, expanded, membershipBlocked,
                                             onExpand = { viewModel.toggleLocalRowExpansion(key, presentationScope) },

@@ -21,13 +21,19 @@ import java.util.zip.ZipOutputStream
  * Normalize each part into a regular multi-mod ZIP for the existing atomic installer. */
 internal object BatchArchiveImport {
     const val MAX_ARCHIVE = 1_073_741_824L
-    const val MAX_CONTAINER = 4L * MAX_ARCHIVE
+    const val MAX_CONTAINER = 4L * MAX_ARCHIVE + 64L * 1024 * 1024
+    private const val MAX_EXPANDED = 8L * MAX_ARCHIVE
+    private const val MAX_REVIEW_PARTS = 24
+    private const val PART_PAYLOAD_BYTES = MAX_ARCHIVE - 16L * 1024 * 1024
     private const val MAX_CATALOG = 4L * 1024 * 1024
     private const val MAX_IMAGE = 2L * 1024 * 1024
     private const val MAX_FILES = 3000
     private val extensions = setOf("zip", "7z", "rar")
     private val idPattern = Regex("[1-9][0-9]{0,11}")
-    data class Result(val archive: File, val count: Int, val catalogCount: Int, val isBatch: Boolean)
+    data class Part(val archive: File, val count: Int)
+    data class Result(val parts: List<Part>, val count: Int, val catalogCount: Int, val isBatch: Boolean) {
+        val archive: File get() = parts.single().archive
+    }
     data class CatalogRow(val modId: String, val fileId: String, val name: String, val author: String,
         val summary: String, val description: String, val category: String, val picture: String?)
     fun isArchive(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions
@@ -86,6 +92,7 @@ internal object BatchArchiveImport {
     }
     private fun entries(zip: ZipFile): List<ZipEntry> {
         val seen = hashSetOf<String>()
+        require(zip.size() <= 12_000) { "Container entry limit exceeded" }
         val list = zip.entries().asSequence().toList()
         require(list.size <= 12_000) { "Container entry limit exceeded" }
         list.forEach { require(seen.add(safePath(it.name).lowercase(Locale.ROOT))) { "Ambiguous archive entry" } }
@@ -167,7 +174,8 @@ internal object BatchArchiveImport {
             else -> error("Unsupported archive signature")
         }
         if (file.extension == extension) return file
-        val renamed = File(file.parentFile,"input.$extension")
+        val renamed = File(file.parentFile,"${file.nameWithoutExtension}.$extension")
+        check(!renamed.exists())
         check(file.renameTo(renamed))
         return renamed
     }
@@ -209,13 +217,46 @@ internal object BatchArchiveImport {
         require(input.isFile && input.length() in 1..MAX_CONTAINER)
         val parser = ModManifestParser()
         val metadata = OfflineBatchCatalog(context)
-        val output = File(work, "normalized.zip")
-        val budget = ZipBudget(MAX_FILES, 128L * 1024 * 1024, MAX_ARCHIVE)
-        val ids = hashSetOf<String>()
+        val budget = ZipBudget(MAX_FILES * MAX_REVIEW_PARTS, 128L * 1024 * 1024, MAX_EXPANDED)
+        val parts = mutableListOf<Part>()
+        var current: ZipOutputStream? = null
+        var currentFile: File? = null
+        var currentBytes = 0L
+        var currentFiles = 0
+        val partIds = hashSetOf<String>()
         val destinationNames = hashSetOf<String>()
+        val leafNames = hashMapOf<String,String>()
+        var allCount = 0
         val metadataWrites = mutableListOf<Triple<ModManifest, CatalogRow, ByteArray?>>()
+        fun closePart() {
+            current?.close()
+            current = null
+            currentFile?.let {
+                require(it.length() in 1..MAX_ARCHIVE) { "Normalized mod archive exceeds 1 GiB" }
+                parts += Part(it,partIds.size)
+            }
+            currentFile = null
+            currentBytes = 0
+            currentFiles = 0
+            partIds.clear()
+        }
+        fun outputFor(id: String, files: Int, bytes: Long): ZipOutputStream {
+            require(files in 1..MAX_FILES && bytes in 1..PART_PAYLOAD_BYTES) { "One mod exceeds the install transaction budget" }
+            if (current != null && (id in partIds || currentFiles + files > MAX_FILES ||
+                    currentBytes + bytes > PART_PAYLOAD_BYTES)) closePart()
+            if (current == null) {
+                require(parts.size < MAX_REVIEW_PARTS) { "Batch needs more than 24 review parts; select a smaller browser export" }
+                currentFile = File(work,"normalized-${parts.size + 1}.zip")
+                current = ZipOutputStream(currentFile!!.outputStream().buffered())
+            }
+            check(partIds.add(id))
+            currentFiles += files
+            currentBytes += bytes
+            allCount++
+            return requireNotNull(current)
+        }
         var index = 0
-        fun appendArchive(nested: File, out: ZipOutputStream, row: CatalogRow?, picture: ByteArray?) {
+        fun appendArchive(nested: File, row: CatalogRow?, picture: ByteArray?) {
             val dest = File(work, "payload-$index").apply { check(mkdir()) }
             try {
                 extract(nested, dest, budget)
@@ -224,22 +265,29 @@ internal object BatchArchiveImport {
                 val roots = manifests.map { it.parentFile!! }
                 require(roots.none { parent -> roots.any { other -> other != parent &&
                     other.toPath().startsWith(parent.toPath()) } }) { "Nested mod manifests are ambiguous" }
-                manifests.forEachIndexed { ordinal, manifestFile ->
+                val archiveIds = hashSetOf<String>()
+                manifests.sortedBy { it.relativeTo(dest).invariantSeparatorsPath }.forEachIndexed { ordinal, manifestFile ->
                     require(manifestFile.length() in 1..262144)
                     val manifest = requireNotNull(parser.parse(manifestFile.readText())) { "Invalid SMAPI manifest" }
-                    require(ids.add(ModUpdatePolicy.normalizedId(manifest.uniqueID))) { "Duplicate mod ID in batch: ${manifest.uniqueID}" }
+                    val id = ModUpdatePolicy.normalizedId(manifest.uniqueID)
+                    require(archiveIds.add(id)) { "Duplicate mod ID within one downloaded archive: ${manifest.uniqueID}" }
                     val root = manifestFile.parentFile!!
+                    val files = root.walkTopDown().filter { it.isFile }.toList()
+                    val out = outputFor(id, files.size, files.sumOf { it.length() })
                     val baseLeaf = (if (root == dest) manifest.name else root.name)
                         .replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().trimStart('.').take(150)
                         .ifBlank { "Mod-${index}-$ordinal" }
-                    var leaf = baseLeaf
-                    var suffix = 0
-                    while (!destinationNames.add(leaf.lowercase(Locale.ROOT))) {
-                        suffix++
-                        leaf = "${baseLeaf.take(100)}-${manifest.uniqueID.take(40)}-$suffix"
+                    val leaf = leafNames.getOrPut(id) {
+                        var name = baseLeaf
+                        var suffix = 0
+                        while (!destinationNames.add(name.lowercase(Locale.ROOT))) {
+                            suffix++
+                            name = "${baseLeaf.take(100)}-${manifest.uniqueID.take(40)}-$suffix"
+                        }
+                        name
                     }
                     val prefix = "item-$index-$ordinal/$leaf"
-                    root.walkTopDown().filter { it.isFile }.forEach { file ->
+                    files.forEach { file ->
                         val relative = file.relativeTo(root).invariantSeparatorsPath
                         val target = if (file == manifestFile) "manifest.json" else relative
                         out.putNextEntry(ZipEntry("$prefix/$target"))
@@ -251,28 +299,29 @@ internal object BatchArchiveImport {
                 index++
             } finally { dest.deleteRecursively() }
         }
+        try {
         if (input.extension == "zip") ZipFile(input).use { zip ->
             val items = entries(zip)
             val direct = items.any { it.name.substringAfterLast('/').equals("manifest.json", true) }
             // Ordinary ZIPs are intentionally not repacked or interpreted as browser metadata.
             if (direct) {
                 require(input.length() <= MAX_ARCHIVE) { "Mod archive exceeds 1 GiB" }
-                return Result(input, 1, 0, false)
+                return Result(listOf(Part(input,1)), 1, 0, false)
             }
             val members = items.filter { isArchive(it.name) }
             require(members.isNotEmpty() && members.size <= 500) { "No supported mod archives in ZIP" }
-            val catalogEntry = items.firstOrNull { it.name == "cinderbox-batch.json" }
-                ?: items.firstOrNull { it.name == "Mods.html" }
-            val catalog = catalogEntry?.let { entry -> runCatching {
-                val bytes = java.io.ByteArrayOutputStream()
-                zip.getInputStream(entry).use { bounded(it,bytes,MAX_CATALOG) }
-                catalog(bytes.toString("UTF-8"),entry.name.endsWith(".html"))
-            }.getOrDefault(emptyMap()) }.orEmpty()
+            val catalog = listOf("Mods.html", "cinderbox-batch.json").fold(emptyMap<String,CatalogRow>()) { found, name ->
+                val entry = items.firstOrNull { it.name.equals(name,true) }
+                found + (entry?.let { runCatching {
+                    val bytes = java.io.ByteArrayOutputStream()
+                    zip.getInputStream(it).use { input -> bounded(input,bytes,MAX_CATALOG) }
+                    catalog(bytes.toString("UTF-8"),name.endsWith(".html"))
+                }.getOrDefault(emptyMap()) }.orEmpty())
+            }
             var nestedBytes = 0L
             var imageBytes = 0L
             val pictures = hashMapOf<String, ByteArray?>()
-            ZipOutputStream(output.outputStream().buffered()).use { out ->
-                for ((i, entry) in members.withIndex()) {
+            for ((i, entry) in members.withIndex()) {
                     val nested = File(work, "member-$i.${entry.name.substringAfterLast('.').lowercase(Locale.ROOT)}")
                     try {
                         nestedBytes += zip.getInputStream(entry).use { src -> nested.outputStream().use { bounded(src,it,MAX_ARCHIVE) } }
@@ -292,19 +341,20 @@ internal object BatchArchiveImport {
                                 bytes
                             }
                         }
-                        appendArchive(nested,out,row,picture)
+                        appendArchive(detectFormat(nested),row,picture)
                         progress(i+1,members.size)
-                    } finally { nested.delete() }
+                    } finally { nested.delete(); File(work,"member-$i.zip").delete(); File(work,"member-$i.7z").delete(); File(work,"member-$i.rar").delete() }
                 }
-            }
         } else {
-            ZipOutputStream(output.outputStream().buffered()).use { appendArchive(input,it,null,null) }
+            appendArchive(input,null,null)
             progress(1,1)
         }
-        require(output.length() in 1..MAX_ARCHIVE) { "Normalized mod archive exceeds 1 GiB" }
+        closePart()
+        } finally { current?.close() }
+        require(parts.isNotEmpty()) { "No mod archive parts produced" }
         // Advisory only: never associate the catalog with an actual Nexus download receipt.
         metadataWrites.forEach { (manifest,row,picture) -> runCatching { metadata.save(manifest,row,picture) } }
-        return Result(output, ids.size, metadataWrites.size, true)
+        return Result(parts.toList(), allCount, metadataWrites.size, true)
     }
 }
 

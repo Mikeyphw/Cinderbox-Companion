@@ -253,6 +253,7 @@ class ModManagerViewModel(
 ) : ViewModel() {
 
     companion object {
+        private val batchImportActive = java.util.concurrent.atomic.AtomicBoolean(false)
         private const val TAG = "ModManagerVM"
         private val workspaceProfileLock = kotlinx.coroutines.sync.Mutex()
         private val workspaceProfileActive = MutableStateFlow(false)
@@ -720,8 +721,7 @@ class ModManagerViewModel(
     }
 
     fun checkForUpdates() {
-        val mods = _state.value.installedMods
-        if (mods.isEmpty() || _state.value.isCheckingUpdates) return
+        if (_state.value.isCheckingUpdates) return
         _state.update { it.copy(isCheckingUpdates = true, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -750,7 +750,8 @@ class ModManagerViewModel(
             } catch (e: Exception) {
                 AppLogger.w(TAG, "Update check unavailable; previous cache retained")
                 _state.update { it.copy(isCheckingUpdates = false,
-                    updateError = "Update status unavailable; previous results retained") }
+                    updateError = if (e is com.sdvsync.mods.api.SmapiRuntimeUnavailable) e.message
+                        else "Update status unavailable; previous results retained") }
             }
         }
     }
@@ -1217,6 +1218,10 @@ class ModManagerViewModel(
             _state.update { it.copy(importMessage = "Choose up to 24 archive parts at a time") }
             return
         }
+        if (!batchImportActive.compareAndSet(false,true)) {
+            _state.update { it.copy(importMessage = "Another archive import is already running") }
+            return
+        }
         _state.update { it.copy(isImportingArchive = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             var last: ModReviewQueue.Receipt? = null
@@ -1241,7 +1246,7 @@ class ModManagerViewModel(
                                     val count = source.read(buffer)
                                     if (count == -1) break
                                     total += count
-                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER) { "Container exceeds 4 GiB" }
+                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER) { "Container exceeds the 4 GiB export plus overhead limit" }
                                     target.write(buffer,0,count)
                                 }
                             } }
@@ -1253,11 +1258,21 @@ class ModManagerViewModel(
                         // Batch containers always enter the durable native review queue. Ordinary
                         // single ZIP import retains the existing explicit-install behavior.
                         val auto = if (!reviewOnly && !normalized.isBatch && selected.size == 1) fileManager.workspaceDeploymentScope() else null
+                        check(pending.pendingCount() + normalized.parts.size <= 24) {
+                            "Review queue has insufficient space for ${normalized.parts.size} parts; finish earlier reviews and retry"
+                        }
                         if (normalized.isBatch || selected.size > 1) {
-                            // No new review authority is created by catalog fields.
-                            last = pending.enqueue(normalized.archive, "Imported mod batch · ${normalized.count} mods", "local", "")
-                        } else last = pending.enqueue(normalized.archive, "Imported mod archive", "local", "",autoScope = auto)
-                        staged++
+                            // Each batch part is independently reviewed, including alternate files
+                            // with the same UniqueID. No metadata creates install authority.
+                            for ((index, part) in normalized.parts.withIndex()) {
+                                last = pending.enqueue(part.archive,
+                                    "Imported mod batch ${index + 1}/${normalized.parts.size} · ${part.count} mods", "local", "")
+                                staged++
+                            }
+                        } else {
+                            last = pending.enqueue(normalized.archive, "Imported mod archive", "local", "",autoScope = auto)
+                            staged++
+                        }
                     } finally { work.deleteRecursively() }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -1267,6 +1282,7 @@ class ModManagerViewModel(
             } finally {
                 com.sdvsync.notifications.OperationNotifications.endImport(context)
                 activity.close()
+                batchImportActive.set(false)
                 _state.update { it.copy(isImportingArchive = false, importMessage =
                     if (issue != null) "$staged archive part(s) queued; import stopped: $issue"
                     else "$staged archive part(s) queued for installation") }

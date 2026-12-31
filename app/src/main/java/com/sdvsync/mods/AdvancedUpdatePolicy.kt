@@ -23,6 +23,17 @@ object AdvancedUpdatePolicy {
         }
     }
 
+    /** Listings can distinguish file packaging version from mod version. Both are hints;
+     * the archive manifest must still match the exact selected target. */
+    fun listingTarget(installed: String, candidate: String?, fileVersion: String, modVersion: String?): String? {
+        val versions = listOfNotNull(fileVersion, modVersion).distinct()
+        return if (candidate != null) candidate.takeIf {
+            it in versions && ModUpdatePolicy.assess(installed, it) == UpdateAssessment.NEWER
+        } else fileVersion.takeIf {
+            ModUpdatePolicy.assess(installed, it) == UpdateAssessment.INSTALLED_AHEAD
+        } // Never infer a downgrade from a listing-wide mod version.
+    }
+
     /** Known installed graph only. Recheck actual incoming manifests at archive review. */
     fun order(mods: List<InstalledMod>, files: List<UpdateFileSelection>): List<UpdateFileSelection> {
         val selected = files.associateBy { it.uniqueId }

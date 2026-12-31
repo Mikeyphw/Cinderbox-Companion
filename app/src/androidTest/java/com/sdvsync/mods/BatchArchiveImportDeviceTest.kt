@@ -51,7 +51,7 @@ class BatchArchiveImportDeviceTest {
         } finally { work.deleteRecursively() }
     }
 
-    @Test fun metadataIsInertAndDuplicateIdentitiesRefused() {
+    @Test fun metadataIsInertAndAlternateFilesBecomeSeparateReviews() {
         val work = Files.createTempDirectory(context.cacheDir.toPath(),"batch-test-").toFile()
         val id = "Fixture.${UUID.randomUUID()}"
         try {
@@ -61,7 +61,28 @@ class BatchArchiveImportDeviceTest {
             assertEquals(1,result.count)
             assertEquals("Offline",OfflineBatchCatalog(context).read(ModManifestParser().parse(manifest(id))!!)!!.name)
             input.writeBytes(zip("First.zip" to payload(id),"Second.zip" to payload(id)))
+            val alternatives = BatchArchiveImport.normalize(context,input,work) { _,_ -> }
+            assertEquals(2, alternatives.parts.size)
+            assertTrue(alternatives.parts.all { it.count == 1 })
+            input.writeBytes(zip("Invalid.zip" to zip(
+                "A/manifest.json" to manifest(id).toByteArray(),
+                "B/manifest.json" to manifest(id).toByteArray())))
             assertTrue(runCatching { BatchArchiveImport.normalize(context,input,work) { _,_ -> } }.isFailure)
         } finally { work.deleteRecursively() }
     }
+    @Test fun combinedEntryBudgetCreatesMultipleReviewParts() {
+        val work = Files.createTempDirectory(context.cacheDir.toPath(),"batch-test-").toFile()
+        try {
+            fun large(id: String) = zip(*((listOf("Pack/manifest.json" to manifest(id).toByteArray()) +
+                (0 until 1500).map { "Pack/assets/$it.txt" to byteArrayOf(1) }).toTypedArray()))
+            val input = File(work,"input.zip").apply { writeBytes(zip(
+                "First.zip" to large("Test.LargeA"), "Second.zip" to large("Test.LargeB"))) }
+            val result = BatchArchiveImport.normalize(context,input,work) { _,_ -> }
+            assertEquals(2,result.parts.size)
+            result.parts.forEach { part -> ZipFile(part.archive).use { archive ->
+                assertTrue(archive.size() <= 3000)
+            } }
+        } finally { work.deleteRecursively() }
+    }
+
 }

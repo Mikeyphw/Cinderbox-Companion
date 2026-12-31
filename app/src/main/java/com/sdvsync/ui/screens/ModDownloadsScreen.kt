@@ -299,6 +299,7 @@ fun ModDownloadsScreen(
             }
         }
         if (!BuildConfig.CBNX_LAB && !showUpdates) {
+            com.sdvsync.notifications.OperationNotificationSettings()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { archivePicker.launch(arrayOf("application/zip",
                     "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar",

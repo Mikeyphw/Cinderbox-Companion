@@ -4,7 +4,6 @@ import com.sdvsync.util.JsonText
 
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.ModUpdatePolicy
-import com.sdvsync.mods.UpdateAssessment
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModUpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +20,8 @@ import org.json.JSONObject
  * No authentication required.
  */
 data class SmapiUpdateContext(val apiVersion: String? = null, val gameVersion: String? = null)
+class SmapiRuntimeUnavailable : IllegalStateException(
+    "SMAPI runtime version unavailable. Launch the game through SMAPI once, then check again.")
 
 class SmapiUpdateChecker(private val httpClient: OkHttpClient) {
     companion object {
@@ -44,6 +45,11 @@ class SmapiUpdateChecker(private val httpClient: OkHttpClient) {
         // Duplicates and malformed identities never poison the rest of a large library.
         val unique = groups.filter { (id, copies) -> id != null && copies.size == 1 }
             .values.map { it.single() }.filter { it.manifest.version.length in 1..80 }
+        // SMAPI returns no suggestedUpdate without apiVersion, even when there is
+        // a newer release. Do not overwrite prior observations with a misleading
+        // successful all-unknown check.
+        if (unique.isNotEmpty() && updateContext.apiVersion?.let { ModUpdatePolicy.compare(it,it) } == null)
+            throw SmapiRuntimeUnavailable()
         val updates = linkedMapOf<String, ModUpdateInfo>()
         val observations = linkedMapOf<String, com.sdvsync.mods.ModUpdateObservation>()
         try {
