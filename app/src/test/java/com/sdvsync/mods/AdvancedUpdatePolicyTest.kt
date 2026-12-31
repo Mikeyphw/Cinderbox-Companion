@@ -48,6 +48,16 @@ class AdvancedUpdatePolicyTest {
         refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming.copy(uniqueID = "b"))) }
         refuses { AdvancedUpdatePolicy.verify(listOf(a), f, listOf(incoming, mod("b").manifest)) }
     }
+    @Test fun dotRenameAndExistingBundleMembers() {
+        val a = mod("a"); val b = mod("b")
+        val f = file(a)
+        val disabled = a.copy(folderName = ".category/.a", enabled = false)
+        AdvancedUpdatePolicy.validateSource(listOf(disabled, b), f, emptyMap())
+        val incoming = listOf(a.manifest.copy(version = "2.0"), b.manifest.copy(version = "2.0"))
+        AdvancedUpdatePolicy.verify(listOf(disabled, b), f, incoming)
+        refuses { AdvancedUpdatePolicy.verify(listOf(disabled, b), f, incoming, mapOf("b" to "1.0")) }
+        assertTrue(AdvancedUpdatePolicy.completed(listOf(disabled.copy(manifest = incoming.first())), f))
+    }
     @Test fun downgradeCannotBreakReverseDependency() {
         val base = mod("base", "2.0"); val addon = mod("addon", deps = listOf(ModDependency("base", "2.0")))
         val f = file(base, "1.0")

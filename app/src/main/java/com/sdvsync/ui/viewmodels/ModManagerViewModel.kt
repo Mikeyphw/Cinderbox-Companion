@@ -29,6 +29,7 @@ import com.sdvsync.mods.LocalModSortPolicy
 import com.sdvsync.mods.LocalModSearch
 import com.sdvsync.mods.LocalSearchField
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
 import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.ModHealth
 import com.sdvsync.mods.ConflictScan
@@ -379,12 +380,24 @@ class ModManagerViewModel(
         viewModelScope.launch {
             fileManager.inventoryInvalidations.collect {
                 kotlinx.coroutines.delay(500)
-                if (localInventoryVisible.get() && !_state.value.membershipApplying &&
-                    !_state.value.isApplyingBulkSelection && !_state.value.isApplyingReview &&
-                    fileManager.hasInventoryInvalidation()) loadInstalledMods(forceManifestRead = false, scoped = true)
+                if (canReconcileExternalInventory() && fileManager.hasInventoryInvalidation())
+                    loadInstalledMods(forceManifestRead = false, scoped = true)
+            }
+        }
+        // FileObserver is best-effort, especially after move/self events or with
+        // privileged storage. A bounded foreground pass also catches dropped events.
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5_000)
+                if (canReconcileExternalInventory() && fileManager.needsInventoryReconciliation())
+                    loadInstalledMods(forceManifestRead = false, scoped = fileManager.hasInventoryInvalidation())
             }
         }
     }
+
+    private fun canReconcileExternalInventory(): Boolean =
+        localInventoryVisible.get() && !_state.value.membershipApplying &&
+            !_state.value.isApplyingBulkSelection && !_state.value.isApplyingReview
 
     private val _health = MutableStateFlow(ModHealthState())
     val health: StateFlow<ModHealthState> = _health.asStateFlow()
@@ -712,9 +725,9 @@ class ModManagerViewModel(
         _state.update { it.copy(isCheckingUpdates = true, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Only check enabled mods
-                val enabledMods = mods.filter { it.enabled }
-                val result = updateChecker.checkDetailed(enabledMods)
+                // Fresh manifest boundaries, including disabled mods; no full asset walk.
+                val observed = fileManager.observeInstalledModsForUpdate()
+                val result = updateChecker.checkDetailed(observed, updateContext = fileManager.updateRuntimeContext())
                 val updates = result.updates
 
                 // A successful check is the only path permitted to replace cache.
@@ -1011,7 +1024,7 @@ class ModManagerViewModel(
     }
 
     suspend fun freshUpdateInventory() = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        fileManager.observeInstalledModsForCatalog()
+        fileManager.observeInstalledModsForUpdate()
     }
 
     private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview,
@@ -1193,37 +1206,72 @@ class ModManagerViewModel(
         }
     }
 
-    fun importFromUri(uri: Uri) {
+    fun importFromUri(uri: Uri) = importFromUris(listOf(uri))
+
+    fun importFromUris(uris: List<Uri>, reviewOnly: Boolean = false) = importArchives(uris.distinct(), null, reviewOnly)
+    fun importFromFolder(uri: Uri) = importArchives(emptyList(), uri, true)
+
+    private fun importArchives(uris: List<Uri>, folder: Uri?, reviewOnly: Boolean) {
         if (_state.value.isImportingArchive || _state.value.isApplyingReview) return
+        if (uris.size > 24 || (uris.isEmpty() && folder == null)) {
+            _state.update { it.copy(importMessage = "Choose up to 24 archive parts at a time") }
+            return
+        }
         _state.update { it.copy(isImportingArchive = true, importMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            var staged: ModReviewQueue.Receipt? = null
-            val temp = File(context.cacheDir, "m5-import-${java.util.UUID.randomUUID()}.zip")
+            var last: ModReviewQueue.Receipt? = null
+            var staged = 0
+            var issue: String? = null
+            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
+            com.sdvsync.notifications.OperationNotifications.importProgress(context,null,null)
             try {
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: error("Cannot read archive")
-                // SAF input is untrusted: enforce the same archive byte budget before staging.
-                input.use { source -> temp.outputStream().use { target ->
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val count = source.read(buffer)
-                        if (count == -1) break
-                        total += count
-                        require(total <= 1_073_741_824L) { "Archive exceeds the 1 GiB limit" }
-                        target.write(buffer, 0, count)
-                    }
-                } }
-                staged = pending.enqueue(temp, "Imported mod archive", "local", "",
-                    autoScope = fileManager.workspaceDeploymentScope())
-                _state.update { it.copy(importMessage = "Validating archive…") }
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Mod import staging failed", e)
-                _state.update { it.copy(importMessage = "Import failed: ${e.message}") }
+                val selected = if (folder == null) uris else listOf(folder)
+                for (uri in selected) {
+                    val work = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"batch-import-").toFile()
+                    try {
+                        val temp = File(work,"input.zip")
+                        if (folder != null) com.sdvsync.mods.BatchArchiveImport.packFolder(context,uri,temp)
+                        else {
+                            val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read archive")
+                            input.use { source -> temp.outputStream().use { target ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    val count = source.read(buffer)
+                                    if (count == -1) break
+                                    total += count
+                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER) { "Container exceeds 4 GiB" }
+                                    target.write(buffer,0,count)
+                                }
+                            } }
+                        }
+                        val real = com.sdvsync.mods.BatchArchiveImport.detectFormat(temp)
+                        val normalized = com.sdvsync.mods.BatchArchiveImport.normalize(context,real,work) { done,total ->
+                            com.sdvsync.notifications.OperationNotifications.importProgress(context,done,total)
+                        }
+                        // Batch containers always enter the durable native review queue. Ordinary
+                        // single ZIP import retains the existing explicit-install behavior.
+                        val auto = if (!reviewOnly && !normalized.isBatch && selected.size == 1) fileManager.workspaceDeploymentScope() else null
+                        if (normalized.isBatch || selected.size > 1) {
+                            // No new review authority is created by catalog fields.
+                            last = pending.enqueue(normalized.archive, "Imported mod batch · ${normalized.count} mods", "local", "")
+                        } else last = pending.enqueue(normalized.archive, "Imported mod archive", "local", "",autoScope = auto)
+                        staged++
+                    } finally { work.deleteRecursively() }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                AppLogger.e(TAG,"Archive import staging failed",e)
+                issue = e.message ?: "Cannot import archive"
             } finally {
-                temp.delete()
-                _state.update { it.copy(isImportingArchive = false) }
-                staged?.let { if (it.autoScope != null) resumeRequestedArchive(expected = it) else installPendingArchive(it) } ?: refreshSafetyState()
+                com.sdvsync.notifications.OperationNotifications.endImport(context)
+                activity.close()
+                _state.update { it.copy(isImportingArchive = false, importMessage =
+                    if (issue != null) "$staged archive part(s) queued; import stopped: $issue"
+                    else "$staged archive part(s) queued for installation") }
+                val ready = last
+                if (ready?.autoScope != null) resumeRequestedArchive(expected = ready) else refreshSafetyState()
             }
         }
     }

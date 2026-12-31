@@ -38,7 +38,14 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
                         if (relative.isEmpty() && path != null &&
                             listOf(".m5-", ".m8-", ".m9-batch-", ".m25-").any { path.startsWith(it,true) }) return
                         if (category || path == null || path.equals("manifest.json",true) || path.equals("config.json",true)) {
-                            val affected = if (path == null) relative else listOf(relative,path).filter { it.isNotEmpty() }.joinToString("/")
+                            val selfMoved = event and (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) != 0
+                            val childMoved = event and (FileObserver.MOVED_FROM or FileObserver.MOVED_TO) != 0
+                            val affected = when {
+                                selfMoved -> relative.substringBeforeLast('/', "")
+                                category && childMoved -> relative
+                                path == null -> relative
+                                else -> listOf(relative,path).filter { it.isNotEmpty() }.joinToString("/")
+                            }
                             dirty(affected)
                         }
                     }

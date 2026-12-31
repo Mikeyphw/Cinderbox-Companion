@@ -87,8 +87,9 @@ fun ModDownloadsScreen(
     val revision by ModDownloadJournal.revision.collectAsState()
     val records = remember(revision) { journal.list() }
     val reviewQueue = remember(context) { ModReviewQueue(context.filesDir) }
-    val reviewCount = remember(revision) { reviewQueue.pendingCount() }
-    val reviewHead = remember(revision) { reviewQueue.receipt() }
+    val queueRevision by ModReviewQueue.revision.collectAsState()
+    val reviewCount = remember(revision,queueRevision) { reviewQueue.pendingCount() }
+    val reviewHead = remember(revision,queueRevision) { reviewQueue.receipt() }
     val previewMatchesCurrentArchive = reviewState.matchesReceipt(reviewHead)
     var reviewOpen by remember { mutableStateOf(false) }
     var healthOpen by remember { mutableStateOf(false) }
@@ -257,6 +258,7 @@ fun ModDownloadsScreen(
     }
 
     LaunchedEffect(reviewCount) { if (reviewCount == 0) reviewOpen = false }
+    LaunchedEffect(queueRevision, reviewOpen) { if (reviewOpen) reviewModel.refreshSafetyState() }
     if (reviewOpen && !healthOpen) {
         ModArchiveReviewDialog(
             state = reviewState, matchesHead = previewMatchesCurrentArchive && reviewCount > 0,

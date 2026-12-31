@@ -19,6 +19,7 @@ class SdvSyncApp : Application() {
         // Must initialize before DI, AppLogger or any game path accessor is used.
         if (BuildConfig.CBNX_LAB) CinderboxLabBoundary.initialize(this)
         AppLogger.init(this)
+        if (!BuildConfig.CBNX_LAB) com.sdvsync.notifications.OperationNotifications.start(this)
         // Reconcile jobs left active by a previous killed app process.
         // Expiring Nexus links are not persisted and are never silently retried.
         runCatching { ModDownloadJournal(this).markInterrupted() }

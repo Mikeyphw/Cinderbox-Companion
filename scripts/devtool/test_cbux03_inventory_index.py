@@ -53,7 +53,7 @@ class InventoryIndexContract(unittest.TestCase):
     def test_direct_scoped_metadata_and_mutation_deltas_are_bounded(self):
         direct = read("mods/DirectInventoryObservation.kt")
         self.assertIn("cached.evidence == before",direct)
-        self.assertIn("!force && !scoped",direct)
+        self.assertIn("!force && (!scoped || !directlyDirty)",direct)
         self.assertIn("scopes.flatMap(::boundaries)",direct)
         self.assertIn("unchanged + rows",direct)
         tree = read("mods/ModTreePaths.kt")

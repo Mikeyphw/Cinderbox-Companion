@@ -28,6 +28,7 @@ internal object DirectInventoryObservation {
     fun observe(root: File, prior: InventoryImage?, force: Boolean, changedPaths: Set<String> = emptySet(),
                 parse: (String) -> com.sdvsync.mods.models.ModManifest?): Observation {
         val old = prior?.records.orEmpty().associateBy { it.mod.folderName }
+        val byDirectory = prior?.records.orEmpty().filter { it.evidence?.reusable == true }.groupBy { it.evidence!!.directoryKey }
         var read = 0
         var reused = 0
         var readBytes = 0L
@@ -74,8 +75,11 @@ internal object DirectInventoryObservation {
             val before = evidence(file)
             manifestBytes += before.size
             require(manifestBytes <= 32L * 1024 * 1024) { "Mod manifests exceed metadata budget" }
-            val cached = old[path]
-            val manifest = if (!force && !scoped && before.reusable && cached != null && cached.evidence == before) {
+            val exact = old[path]
+            val cached = exact ?: byDirectory[before.directoryKey]?.singleOrNull()?.takeIf { it.evidence?.manifestKey == before.manifestKey && before.reusable }
+            val directlyDirty = changedPaths.any { event -> event == path ||
+                event.equals("$path/manifest.json", true) || event.equals("$path/config.json", true) }
+            val manifest = if (!force && (!scoped || !directlyDirty) && before.reusable && cached != null && cached.evidence == before) {
                 reused++
                 cached.mod.manifest
             } else {

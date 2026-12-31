@@ -35,6 +35,7 @@ data class InstalledModDetailState(
     val loadError: String? = null,
     val updateInfo: ModUpdateInfo? = null,
     val metadata: ModMetadata? = null,
+    val offlineMetadata: com.sdvsync.mods.OfflineBatchCatalog.Info? = null,
     val isCheckingUpdate: Boolean = false,
     val observation: ModUpdateObservation? = null,
     val lastCheckMs: Long = 0L,
@@ -84,7 +85,7 @@ class InstalledModDetailViewModel(
             val issues = ModCompatibility.audit(mods).filter { it.uniqueId.equals(uniqueId, ignoreCase = true) }
             // A missing or unreadable cache must not hide a valid local manifest.
             _state.update { it.copy(mod = mod, loadError = loadError, compatibilityIssues = issues,
-                metadata = null, updateInfo = null, observation = null, lastCheckMs = 0, updateCheckError = null) }
+                metadata = null, offlineMetadata = mod?.let { fileManager.offlineBatchMetadata(it.manifest) }, updateInfo = null, observation = null, lastCheckMs = 0, updateCheckError = null) }
             try {
             val metadata = dataStore.getModMetadata(uniqueId)
             val updateCache = dataStore.getUpdateCache()
@@ -155,7 +156,7 @@ class InstalledModDetailViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isCheckingUpdate = true) }
             try {
-                val result = updateChecker.checkDetailed(listOf(mod))
+                val result = updateChecker.checkDetailed(listOf(mod), fileManager.updateRuntimeContext())
                 var info = result.updates[mod.manifest.uniqueID]
                 val observation = ModUpdateInsight.observationFor(
                     mod.manifest.uniqueID, mod.manifest.version, result.observations)

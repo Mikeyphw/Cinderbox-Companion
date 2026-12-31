@@ -48,12 +48,16 @@ object AdvancedUpdatePolicy {
     fun installed(mods: List<InstalledMod>, file: UpdateFileSelection): InstalledMod? =
         mods.filter { key(it.manifest.uniqueID) == file.uniqueId }.singleOrNull()
 
+    internal fun sameLogicalFolder(a: String, b: String): Boolean =
+        ModTreePaths.valid(a) && ModTreePaths.valid(b) &&
+            a.split('/').map { it.removePrefix(".") } == b.split('/').map { it.removePrefix(".") }
+
     fun completed(mods: List<InstalledMod>, file: UpdateFileSelection): Boolean =
-        installed(mods, file)?.let { it.folderName == file.folder && it.manifest.version == file.targetVersion } == true
+        installed(mods, file)?.let { sameLogicalFolder(it.folderName, file.folder) && it.manifest.version == file.targetVersion } == true
 
     fun validateSource(mods: List<InstalledMod>, file: UpdateFileSelection, pins: Map<String, String>) {
         val local = requireNotNull(installed(mods, file)) { "Installed UniqueID missing or duplicated" }
-        check(local.folderName == file.folder && local.manifest.version == file.installedVersion) {
+        check(sameLogicalFolder(local.folderName, file.folder) && local.manifest.version == file.installedVersion) {
             "Installed version or folder changed; rebuild the update plan"
         }
         check(file.uniqueId !in pins) { "Mod is pinned; unpin it before version changes" }
@@ -62,18 +66,33 @@ object AdvancedUpdatePolicy {
     }
 
     /** Compare the actual archive, never the Nexus listing, with the replacement contract. */
-    fun verify(mods: List<InstalledMod>, file: UpdateFileSelection, manifests: List<ModManifest>) {
-        val incoming = manifests.singleOrNull()
-        check(incoming != null && key(incoming.uniqueID) == file.uniqueId && incoming.version == file.targetVersion) {
-            "Update archive must contain exactly ${file.uniqueId} v${file.targetVersion}"
+    fun verify(mods: List<InstalledMod>, file: UpdateFileSelection, manifests: List<ModManifest>,
+               pins: Map<String, String> = emptyMap()) {
+        val incoming = manifests.groupBy { key(it.uniqueID) }
+        check(incoming.values.all { it.size == 1 } &&
+            incoming[file.uniqueId]?.singleOrNull()?.version == file.targetVersion) {
+            "Update archive must contain exactly one ${file.uniqueId} v${file.targetVersion}"
         }
-        val local = requireNotNull(installed(mods, file))
-        val proposed = mods.map { if (it == local) it.copy(manifest = incoming) else it }
-        // Existing unrelated broken mods do not prevent repair. Evaluate the actual
-        // required edges in both directions; use the strict update version comparator.
+        val installed = mods.groupBy { key(it.manifest.uniqueID) }
+        // A bundle may refresh other existing mods, but cannot silently add a new
+        // identity, downgrade a companion, or change a pinned companion version.
+        incoming.forEach { (id, versions) ->
+            val local = installed[id]?.singleOrNull() ?: error("Unexpected or duplicate update identity: $id")
+            val target = versions.single()
+            if (id != file.uniqueId) {
+                check(target.version == local.manifest.version || id !in pins &&
+                    ModUpdatePolicy.assess(local.manifest.version, target.version) == UpdateAssessment.NEWER) {
+                    "Unexpected companion version change: $id"
+                }
+            }
+        }
+        val proposed = mods.map { local ->
+            incoming[key(local.manifest.uniqueID)]?.singleOrNull()?.let { local.copy(manifest = it) } ?: local
+        }
+        // Compare actual required edges; existing unrelated problems do not block repair.
         val before = blockers(mods)
         val after = blockers(proposed)
-        val introduced = after.filter { it !in before || it.first == file.uniqueId }
+        val introduced = after.filter { it !in before || it.first in incoming }
         check(introduced.isEmpty()) { "Incompatible version: ${introduced.first().second}" }
     }
 

@@ -97,7 +97,7 @@ def check_source(root: Path) -> None:
     if 'android:usesCleartextTraffic="false"' not in manifest or 'android:allowBackup="false"' not in manifest:
         raise QualificationError("App security manifest guard failed")
     gradle = (root / "app/build.gradle.kts").read_text()
-    if 'applicationId = "com.sdvsync"' not in gradle or "compileSdk = 35" not in gradle:
+    if 'applicationId = "com.sdvsync"' not in gradle or "compileSdk = 36" not in gradle:
         raise QualificationError("Unexpected Android package or compile SDK")
 
 

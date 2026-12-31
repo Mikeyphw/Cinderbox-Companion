@@ -127,8 +127,8 @@ internal object InventoryIndexPolicy {
             if (previous.size > 1) continue
             when {
                 previous.isEmpty() && mod.enabled -> result.add(id)
-                previous.size == 1 && previous.single().enabled != mod.enabled &&
-                    ((id in desired) == previous.single().enabled) -> if (mod.enabled) result.add(id) else result.remove(id)
+                previous.size == 1 && previous.single().enabled != mod.enabled ->
+                    if (mod.enabled) result.add(id) else result.remove(id)
             }
         }
         return result

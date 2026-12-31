@@ -17,7 +17,8 @@ def check(root=ROOT):
     assert 'LaunchedEffect(store)' in ui and 'try { refresh() }' in ui
     assert 'Select all eligible' in ui and 'Choose older version' in ui
     assert 'withDependencyBinding' in store and 'withVerified' in store and 'edit.commit()' in store
-    assert 'manifests.singleOrNull()' in policy and 'incoming.version == file.targetVersion' in policy
+    assert 'incoming[file.uniqueId]?.singleOrNull()?.version == file.targetVersion' in policy
+    assert 'incoming.values.all { it.size == 1 }' in policy and 'change.folder == installed[id]?.singleOrNull()?.folderName' in store
     assert 'fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId' in service
     manager = read('mods/ModFileManager.kt')
     assert 'updates.withRequestedBinding(source, modId, fileId, plan.inventory)' in manager

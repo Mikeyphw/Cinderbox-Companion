@@ -10,7 +10,7 @@ plugins {
 
 android {
     namespace = "com.sdvsync"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sdvsync"
@@ -176,6 +176,8 @@ dependencies {
     implementation(libs.protobuf.java)
     implementation(libs.spongycastle)
     implementation(libs.xz)
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("com.github.junrar:junrar:8.1.0")
 
     // Networking
     implementation(libs.okhttp)

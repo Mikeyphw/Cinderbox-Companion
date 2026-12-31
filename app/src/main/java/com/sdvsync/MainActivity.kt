@@ -137,6 +137,8 @@ import org.koin.core.parameter.parametersOf
 class MainActivity : ComponentActivity() {
     private var openDownloadsRequested by mutableStateOf(false)
     private var openConsoleRequested by mutableStateOf(false)
+    private var openOperationsRequested by mutableStateOf(false)
+    private var archiveImports by mutableStateOf<List<android.net.Uri>>(emptyList())
     private var nxmNotice by mutableStateOf<String?>(null)
     private var highlightedDownloadJobId by mutableStateOf<String?>(null)
 
@@ -197,6 +199,7 @@ class MainActivity : ComponentActivity() {
         openDownloadsRequested = !isUserscriptWakeScheme(intent) && intent?.getBooleanExtra("cinderbox_open_downloads", false) == true
         highlightedDownloadJobId = if (isUserscriptWakeScheme(intent)) null else intent?.getStringExtra("cinderbox_download_job_id")
         consumeConsoleShortcut(intent)
+        openOperationsRequested = intent?.getBooleanExtra("cinderbox_open_operations",false) == true
         handleIncomingIntent(intent)
         // Only launch a foreground service from a STARTED (visible) Activity.
         // The service remains active while the app is backgrounded and until logout/opt-out.
@@ -214,6 +217,28 @@ class MainActivity : ComponentActivity() {
             SdvSyncTheme {
                 val navController = rememberNavController()
                 val snackbar = remember { SnackbarHostState() }
+                val archiveModel: ModManagerViewModel = koinViewModel(viewModelStoreOwner = this@MainActivity, key = "incoming-archive")
+                val archiveState by archiveModel.state.collectAsState()
+                LaunchedEffect(archiveImports, archiveState.isImportingArchive) {
+                    if (archiveImports.isNotEmpty() && !archiveState.isImportingArchive) {
+                        val selected = archiveImports
+                        archiveImports = emptyList()
+                        archiveModel.importFromUris(selected, reviewOnly = true)
+                        navController.openWorkspaceGlobal("download_queue")
+                    }
+                }
+                LaunchedEffect(archiveState.importMessage) {
+                    archiveState.importMessage?.let { message ->
+                        snackbar.showSnackbar(message)
+                        archiveModel.clearImportMessage()
+                    }
+                }
+                LaunchedEffect(openOperationsRequested) {
+                    if (openOperationsRequested) {
+                        navController.openWorkspaceGlobal("operation_center")
+                        openOperationsRequested = false
+                    }
+                }
                 Box(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background)) {
                     SdvSyncNavGraph(navController, highlightedDownloadJobId)
                     SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
@@ -268,6 +293,7 @@ class MainActivity : ComponentActivity() {
             openDownloadsRequested = true
         }
         consumeConsoleShortcut(intent)
+        openOperationsRequested = intent.getBooleanExtra("cinderbox_open_operations",false)
         handleIncomingIntent(intent)
     }
 
@@ -281,6 +307,17 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (!BuildConfig.CBNX_LAB && intent.action in setOf(Intent.ACTION_SEND,Intent.ACTION_SEND_MULTIPLE)) {
+            @Suppress("DEPRECATION")
+            val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE)
+                intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
+                else listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
+            val candidates = streams.filter { it.scheme == "content" }.distinct()
+            if (candidates.isNotEmpty() && candidates.size <= 24 && archiveImports.size + candidates.size <= 24)
+                archiveImports = (archiveImports + candidates).distinct()
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            return
+        }
         // Even explicit VIEW intents are not Nexus install authority in the lab.
         if (BuildConfig.CBNX_LAB && intent.action == Intent.ACTION_VIEW) {
             intent.data = null
@@ -300,8 +337,17 @@ class MainActivity : ComponentActivity() {
                 "NXM_RECEIVED_VIEW" else "NXM_RECEIVED_OTHER_ACTION")
         }
         if (uri != null && intent.action == Intent.ACTION_VIEW && uri.scheme != "nxm") {
-            // Likely a .sdvsync file opened via share/file manager
-            pendingImportUri = uri
+            val type = intent.type.orEmpty().lowercase(java.util.Locale.ROOT)
+            val name = runCatching {
+                contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+            if (uri.scheme == "content" && !name.endsWith(".sdvsync",true) &&
+                (com.sdvsync.mods.BatchArchiveImport.isArchive(name) || type in setOf("application/zip",
+                    "application/x-zip-compressed","application/x-7z-compressed","application/vnd.rar","application/x-rar-compressed"))) {
+                if (archiveImports.size < 24) archiveImports = (archiveImports + uri).distinct()
+            } else pendingImportUri = uri
             intent.data = null
             return
         }

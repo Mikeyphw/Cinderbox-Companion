@@ -507,6 +507,21 @@ class ModFileManager(
     /** Optional catalog badges: read-only observation, no recovery, migrations or mod writes. */
     @Synchronized fun observeInstalledModsForCatalog(): List<InstalledMod> = scanInventory(withSize = false)
 
+    @Synchronized fun observeInstalledModsForUpdate(): List<InstalledMod> =
+        scanInventoryForReview(emptySet(), archiveBackend() as? PrivilegedArchiveBackend).mods
+
+    /** Version context is advisory, sourced from the actual last local runtime log. */
+    fun offlineBatchMetadata(manifest: com.sdvsync.mods.models.ModManifest) = OfflineBatchCatalog(context).read(manifest)
+
+    fun updateRuntimeContext(): com.sdvsync.mods.api.SmapiUpdateContext {
+        val report = runCatching {
+            val log = File(com.sdvsync.cinderbox.CinderboxPaths.DESKTOP_DIR, "ErrorLogs/SMAPI-latest.txt")
+            if (!log.isFile || !com.sdvsync.local.PlatformStoragePaths.inspect(log).safe) null
+            else log.inputStream().use(ModHealth::analyzeLog)
+        }.getOrNull()?.takeUnless { it.conflictingVersions }
+        return com.sdvsync.mods.api.SmapiUpdateContext(report?.apiVersion, report?.gameVersion)
+    }
+
     private fun scanInventory(withSize: Boolean = true): List<InstalledMod> {
         inventoryWork.catalogStart()
         LocalLibraryTrace.counters(inventoryWork.snapshot())

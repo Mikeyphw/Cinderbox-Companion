@@ -133,6 +133,19 @@ fun InstalledModDetailScreen(
             if (state.removalBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (mod.manifest.description.isNotBlank()) Text(mod.manifest.description, color = Dark.Ink,
                 style = MaterialTheme.typography.bodyMedium)
+            state.offlineMetadata?.let { info ->
+                Text("Imported Nexus catalog · offline", color = Dark.Muted, style = MaterialTheme.typography.labelMedium)
+                info.picture?.let { picture ->
+                    coil3.compose.AsyncImage(model = picture, contentDescription = "Imported mod picture",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp))
+                }
+                if (info.category.isNotBlank()) Text(info.category, color = Dark.Muted)
+                if (info.summary.isNotBlank()) Text(info.summary, color = Dark.Ink)
+                if (info.description.isNotBlank()) Text(info.description, color = Dark.Ink,
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Nexus listing ${info.modId} · file ${info.fileId} (catalog, not verified download)",
+                    color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
+            }
             if (mod.hasConfig == true) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Settings, null, tint = Dark.Muted, modifier = Modifier.size(18.dp))
                 Text("Configuration file present", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)

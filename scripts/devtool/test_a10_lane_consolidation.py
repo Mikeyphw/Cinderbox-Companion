@@ -18,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[2]
 DISPATCH='.github/workflows/devtool-android-build.yml'
 LEGACY='.github/workflows/build.yml'
 M3='scripts/devtool/m3_build_evidence.py'
-LEGACY_SHA256='525e19c3ede05aa675dbaaa7d0d239a67b0ff0cd55ad94e6ee530cafa3c0bd3f'
+LEGACY_SHA256='f650afa62df487768bd52b972459235a21ee24351df85fc36b54a0c5f8befb61'
 A10_START='      # A10: keep the original Devtool legacy artifact contract only when'
 A10_END='      - name: M23 synthetic Android test source contract\n'
 

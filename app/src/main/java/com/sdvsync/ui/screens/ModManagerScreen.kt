@@ -96,11 +96,9 @@ fun ModManagerScreen(
 
     // File picker for zip import
     val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importFromUri(uri)
-        }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importFromUris(uris)
     }
 
     // Show import result toast
@@ -199,7 +197,7 @@ fun ModManagerScreen(
                 onBackups = { viewModel.refreshSafetyState(); showSnapshots = true },
                 onUpdates = { viewModel.checkForUpdates() },
                 onBrowse = onBrowseClick,
-                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", "application/octet-stream")) },
                 onHealth = { showHealth = true },
                 onOrganize = { organizationSelection = emptySet(); organizationScope = state.folderScope; showOrganization = true }
             )
@@ -249,7 +247,7 @@ fun ModManagerScreen(
                     ) {
                         CinderboxAdvancedModsEmpty(
                             onBrowse = onBrowseClick,
-                            onImportZip = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                            onImportZip = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed", "application/octet-stream")) },
                             onImportProfile = { importProfile.launch(arrayOf("application/json", "text/plain")) }
                         )
                             if (state.profiles.isNotEmpty()) {

@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          sdkmanager --install 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0'
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
