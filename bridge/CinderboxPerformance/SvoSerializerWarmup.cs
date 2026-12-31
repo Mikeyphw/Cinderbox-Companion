@@ -22,6 +22,9 @@ internal sealed class SvoSerializerWarmup
     private readonly SvoInteropRuntime? interop;
     private readonly SvoSerializerRegistration? registration;
     private readonly SvoXmlReaderRuntime? xml;
+    private readonly SvoGeneratedReaderRuntime? generated = SvoGeneratedReaderRuntime.Create();
+    private long lateGenerations;
+    private bool pendingDiscovery;
     private long observedGeneration = -1;
     private int ticks, prepared, failures, discovered, cooldown;
     private long elapsedTicks, maxTicks;
@@ -72,13 +75,20 @@ internal sealed class SvoSerializerWarmup
             if (cooldown > 0) { cooldown--; return; }
             long generation = registration?.Generation ?? 0;
             bool changed = generation != observedGeneration;
-            if (changed) observedGeneration = generation;
-            if (changed || ++ticks % 120 == 1) Discover();
+            if (changed) { if (observedGeneration >= 0) lateGenerations += Math.Max(0, generation - observedGeneration); observedGeneration = generation; pendingDiscovery = true; }
+            if (pendingDiscovery || ++ticks % 120 == 1)
+            {
+                long discoverStart = Stopwatch.GetTimestamp();
+                pendingDiscovery = Discover();
+                if (Stopwatch.GetTimestamp() - discoverStart > Stopwatch.Frequency / 250)
+                { cooldown = 10; return; }
+            }
             if (admitted.Count >= 4096 || pending.First is not { } next) return;
             var method = next.Value; pending.RemoveFirst(); queued.Remove(method.MethodHandle);
             long start = Stopwatch.GetTimestamp();
             try
             {
+                generated?.Inspect(method);
                 if (interop != null) interop.PrepareQualified(method.MethodHandle);
                 else RuntimeHelpers.PrepareMethod(method.MethodHandle);
                 prepared++;
@@ -95,18 +105,20 @@ internal sealed class SvoSerializerWarmup
         catch { failures++; Stop(); }
     }
 
-    private void Discover()
+    private bool Discover()
     {
         // One candidate assembly per discovery interval; no file scans and no
         // triggering serializer creation or SpaceCore registration.
-        if (seen.Count >= 64 || admitted.Count >= 4096) return;
-        var assembly = AppDomain.CurrentDomain.GetAssemblies().Reverse().FirstOrDefault(a =>
+        if (seen.Count >= 64 || admitted.Count >= 4096) return false;
+        Assembly? assembly = null;
+        while (registration?.TryTakeAssembly(out assembly) == true && assembly != null && seen.Contains(assembly)) assembly = null;
+        assembly ??= AppDomain.CurrentDomain.GetAssemblies().Reverse().FirstOrDefault(a =>
         {
             string name = a.GetName().Name ?? "";
             return !seen.Contains(a) && !a.IsCollectible &&
                 (name == "Microsoft.GeneratedCode" || name.EndsWith(".XmlSerializers", StringComparison.Ordinal));
         });
-        if (assembly == null) return;
+        if (assembly == null) return false;
         seen.Add(assembly);
         try
         {
@@ -137,9 +149,10 @@ internal sealed class SvoSerializerWarmup
             }
         }
         catch { failures++; }
+        return true;
     }
 
-    internal object Report() => new { discovered, prepared, pending = pending.Count, failures, observedGeneration, registration = registration?.Report(), xml = xml?.Report(),
+    internal object Report() => new { discovered, prepared, pending = pending.Count, failures, observedGeneration, lateGenerations, outstandingGenerations = Math.Max(0, (registration?.Generation ?? 0) - observedGeneration), discoveryPending = pendingDiscovery, generated = generated?.Report(), registration = registration?.Report(), xml = xml?.Report(),
         totalMs = elapsedTicks * 1000d / Stopwatch.Frequency, maxMethodMs = maxTicks * 1000d / Stopwatch.Frequency };
-    internal void Stop() => helper.Events.GameLoop.UpdateTicked -= Tick;
+    internal void Stop() { helper.Events.GameLoop.UpdateTicked -= Tick; generated?.Stop(); }
 }

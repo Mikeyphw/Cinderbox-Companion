@@ -15,6 +15,10 @@ internal sealed class SvoSerializerRegistration
     private readonly List<MethodBase> targets = [];
     private readonly ConditionalWeakTable<XmlSerializer, object> seen = new();
     private readonly object gate = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Assembly> generated = new();
+    private readonly HashSet<Assembly> generatedSeen = [];
+    private readonly FieldInfo? tempAssembly = typeof(XmlSerializer).GetField("_tempAssembly", BindingFlags.NonPublic | BindingFlags.Instance);
+    private long queuedAssemblies;
     private static SvoSerializerRegistration? active;
     private long generation, registrations, serializers;
 
@@ -62,12 +66,21 @@ internal sealed class SvoSerializerRegistration
                 r.seen.Add(__result, new object());
                 Interlocked.Increment(ref r.serializers);
                 Interlocked.Increment(ref r.generation);
+                // Read only already-created serializer metadata. This covers
+                // serializers created after initial assembly discovery.
+                var temp = r.tempAssembly?.GetValue(__result);
+                var assembly = temp?.GetType().GetField("_assembly", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(temp) as Assembly;
+                if (assembly == null && __result.GetType().Namespace == "Microsoft.Xml.Serialization.GeneratedAssembly")
+                    assembly = __result.GetType().Assembly;
+                if (assembly != null && !assembly.IsCollectible && r.generatedSeen.Count < 64 && r.generatedSeen.Add(assembly))
+                { r.generated.Enqueue(assembly); Interlocked.Increment(ref r.queuedAssemblies); }
             }
         }
         catch { } // Never affect native registration or return value.
     }
+    internal bool TryTakeAssembly(out Assembly? assembly) => generated.TryDequeue(out assembly);
     internal long Generation => Interlocked.Read(ref generation);
-    internal object Report() => new { mvid = SpaceCoreMvid.ToString(), generation = Generation, registrations, serializers };
+    internal object Report() => new { mvid = SpaceCoreMvid.ToString(), generation = Generation, registrations, serializers, queuedAssemblies, pendingAssemblies = generated.Count };
     internal void Stop()
     {
         if (active == this) active = null;

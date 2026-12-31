@@ -19,6 +19,7 @@ internal sealed class ScoResolutionRuntime
     private Func<object, string, bool, object?>? resolve;
     private Func<object, object>? parent;
     private Type? nativeParent, nativeContext;
+    private ScoValueRuntime? valueRuntime;
     private long epoch, hits, nativeReads, scopes, rejectedScopes;
 
     internal static ScoResolutionRuntime? Install(IModHelper helper, bool enabled)
@@ -89,6 +90,7 @@ internal sealed class ScoResolutionRuntime
                 r.targets.Add(target);
                 r.harmony.Patch(target, prefix: Hook(nameof(ScopePrefix)), finalizer: Hook(nameof(ScopeFinalizer)));
             }
+            r.valueRuntime = ScoValueRuntime.Install(cp, update, patchUpdate);
             return r;
         }
         catch { r.Stop(); return null; }
@@ -141,9 +143,10 @@ internal sealed class ScoResolutionRuntime
         return false;
     }
 
-    internal object Report() => new { hits, nativeReads, scopes, rejectedScopes, epoch };
+    internal object Report() => new { hits, nativeReads, scopes, rejectedScopes, epoch, dynamicMemo = valueRuntime?.Report() };
     internal void Stop()
     {
+        valueRuntime?.Stop();
         if (active == this) active = null;
         scope = null;
         foreach (var target in targets) try { harmony.Unpatch(target, HarmonyPatchType.All, Owner); } catch { }

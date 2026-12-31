@@ -38,7 +38,8 @@ internal sealed class CpDetailedProfiler
     private PatchIdentity Identify(object patch) => new(
         Bound((packProperty!.GetValue(patch) as IContentPack)?.Manifest.UniqueID),
         indexProperty!.GetValue(patch) is int[] index ? Bound(string.Join(".", index.Take(16))) : "");
-    private bool pending, stopped;
+    private bool pending, pendingLoaded, stopped;
+    private bool initialHandlers;
     private readonly List<object> stages = [];
     private readonly long started = Stopwatch.GetTimestamp();
     private long failures;
@@ -67,7 +68,7 @@ internal sealed class CpDetailedProfiler
             active = r;
             r.InstallCp();
             r.InstallWorld();
-            r.RefreshHandlers();
+            helper.Events.GameLoop.UpdateTicked += r.OnInitialTick;
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
             helper.Events.GameLoop.SaveLoaded += r.OnSaveLoaded;
             helper.Events.GameLoop.DayStarted += r.OnDay;
@@ -203,7 +204,7 @@ internal sealed class CpDetailedProfiler
                 if (!ambiguous.Contains(entry.Key) && !targets.ContainsKey(entry.Key) && targets.Count < HandlerLimit)
                     Add(entry.Key, entry.Value, true);
             if (ambiguous.Count > 0) Note("ambiguous shared handler methods excluded");
-            Note("registered concrete SaveLoaded/DayStarted methods sampled at launch and SaveParsed");
+            Note("registered concrete SaveLoaded/DayStarted methods sampled on initial tick and SaveParsed");
         }
         catch (Exception ex) { Note("event handler discovery: " + ex.GetType().Name); }
     }
@@ -288,17 +289,26 @@ internal sealed class CpDetailedProfiler
         return __exception;
     }
 
+    private void OnInitialTick(object? s, UpdateTickedEventArgs e)
+    {
+        helper.Events.GameLoop.UpdateTicked -= OnInitialTick;
+        if (initialHandlers || stopped) return;
+        initialHandlers = true;
+        RefreshHandlers();
+    }
     private void OnStage(object? s, LoadStageChangedEventArgs e)
     {
         string stage = e.NewStage.ToString();
         if (stages.Count < 128) stages.Add(new { stage, atMs = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3) });
-        if (stage == "SaveParsed") { loadEpoch++; loadHandlerWindow = true; loadHandlers = new(partitioned: true); RefreshHandlers(); Checkpoint("save-parsed"); }
-        else if (stage == "SaveLoadedLocations") Checkpoint("locations-loaded");
+        if (stage == "SaveParsed") { loadEpoch++; loadHandlerWindow = true; loadHandlers = new(partitioned: true); initialHandlers = true; RefreshHandlers(); Checkpoint("save-parsed"); }
+        // The final ordinary-session report retains all stage timestamps.
+        // Avoid copying and queuing the full report at intermediate load stages.
     }
-    private void OnSaveLoaded(object? s, SaveLoadedEventArgs e) => Checkpoint("save-loaded-handler");
+    private void OnSaveLoaded(object? s, SaveLoadedEventArgs e) => pendingLoaded = true;
     private void OnDay(object? s, DayStartedEventArgs e) => pending = true;
     private void OnSecond(object? s, OneSecondUpdateTickedEventArgs e)
-    { if (pending) { pending = false; loadHandlerWindow = false; Checkpoint("after-day-start"); } }
+    { if (pending) { pending = pendingLoaded = false; loadHandlerWindow = false; Checkpoint("after-day-start"); }
+      else if (pendingLoaded) { pendingLoaded = false; Checkpoint("save-loaded-handler"); } }
     private void OnTitle(object? s, ReturnedToTitleEventArgs e) => Checkpoint("returned-to-title");
     private void OnAssetReady(object? s, AssetReadyEventArgs e) => trace.Ready(e.Name.Name);
     private void OnInvalidated(object? s, AssetsInvalidatedEventArgs e) => trace.Invalidated(e.Names.Count);
@@ -333,6 +343,7 @@ internal sealed class CpDetailedProfiler
         if (stopped) return;
         stopped = true;
         if (active == this) active = null;
+        helper.Events.GameLoop.UpdateTicked -= OnInitialTick;
         helper.Events.Specialized.LoadStageChanged -= OnStage;
         helper.Events.GameLoop.SaveLoaded -= OnSaveLoaded;
         helper.Events.GameLoop.DayStarted -= OnDay;

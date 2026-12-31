@@ -26,7 +26,9 @@ internal static class CpHookOwnership
         (owner == "Mikeyphw.CinderboxPerformance.SCO11HF02" &&
         method.DeclaringType?.Assembly == typeof(CpHookOwnership).Assembly &&
         method.DeclaringType.FullName == "CinderboxPerformance.ScoResolutionRuntime" &&
-        method.Name is "ScopePrefix" or "ScopeFinalizer");
+        method.Name is "ScopePrefix" or "ScopeFinalizer") ||
+        (owner == "Mikeyphw.CinderboxPerformance.SCO11HF03" &&
+        method.DeclaringType?.Assembly == typeof(CpHookOwnership).Assembly && method.DeclaringType.FullName == "CinderboxPerformance.ScoValueRuntime" && method.Name is "ScopePrefix" or "ScopeFinalizer");
 
     internal static bool HasForeign(MethodBase method, string owner)
     {
@@ -36,7 +38,7 @@ internal static class CpHookOwnership
             if (info == null) return false;
             // Fast path for the ordinary case, no sorting or array creation.
             if (info.Owners.Any(x => x != owner && x != CpDetailedProfiler.Owner &&
-                x != "Mikeyphw.CinderboxPerformance.SCO07SCO08" && x != "Mikeyphw.CinderboxPerformance.SCO11HF02")) return true;
+                x != "Mikeyphw.CinderboxPerformance.SCO07SCO08" && x != "Mikeyphw.CinderboxPerformance.SCO11HF02" && x != "Mikeyphw.CinderboxPerformance.SCO11HF03")) return true;
             return info.Owners.Any(x => x != owner) &&
                 info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)
                     .Any(p => p.owner != owner && !IsObserver(p.owner, p.PatchMethod));

@@ -37,7 +37,7 @@ class CpFoundation(unittest.TestCase):
         self.assertIn("cb_cp_status", source)
         self.assertIn("cb_cp_mode", source)
         manifest = json.loads((MOD / "manifest.json").read_text())
-        self.assertEqual(manifest["Version"], "0.13.0-alpha.11")
+        self.assertEqual(manifest["Version"], "0.13.0-alpha.12")
         packager = (ROOT / "scripts/bridge/package_performance.py").read_text()
         self.assertIn("CinderboxPerformance.CPTests", packager)
         self.assertIn("for path in (PROJECT / 'manifest.json', dll)", packager)

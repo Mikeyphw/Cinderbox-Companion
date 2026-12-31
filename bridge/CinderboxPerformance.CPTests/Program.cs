@@ -102,6 +102,7 @@ try
     Console.WriteLine("CP02 session include cache contracts passed.");
     EvaluationTests.Run();
     Alpha11Tests.Run();
+    Alpha12Tests.Run();
     AssetCacheTests.Run(dir);
     VisualTests.Run();
     MenuTests.Run();

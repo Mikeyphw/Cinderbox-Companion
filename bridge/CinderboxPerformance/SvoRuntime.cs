@@ -35,6 +35,7 @@ internal sealed class SvoRuntime
     private SvoSerializerWarmup? serializerWarmup;
     private SvoXmlReaderRuntime? xmlReader;
     private SvoSnapshotFence? snapshotFence;
+    private SvoWorldRuntime? worldRuntime;
     private Func<bool>? finalSnapshotRestored, mapSnapshotRestored;
     private double priorTotal;
     private static readonly string[] ReadMetrics =
@@ -147,6 +148,7 @@ internal sealed class SvoRuntime
                 r.xmlReader = SvoXmlReaderRuntime.Install(pbs, registration);
                 r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop, registration, r.xmlReader);
                 r.snapshotFence = SvoSnapshotFence.Install(pbs);
+                r.worldRuntime = SvoWorldRuntime.Install();
             }
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
             helper.Events.Content.AssetsInvalidated += r.OnInvalidated;
@@ -264,7 +266,7 @@ internal sealed class SvoRuntime
     }
 
     internal object Report() => new { reason, mvid = pbs?.ManifestModule.ModuleVersionId.ToString(),
-        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), xmlReader = xmlReader?.Report(), snapshot = SnapshotStatus(), snapshotFence = snapshotFence?.Report(), snapshotInvalidation = new {
+        ownership, interop = interop?.Report(), preload = PreloadStatus(), serializerWarmup = serializerWarmup?.Report(), xmlReader = xmlReader?.Report(), snapshot = SnapshotStatus(), snapshotFence = snapshotFence?.Report(), worldReconstruction = worldRuntime?.Report(), snapshotInvalidation = new {
             generation = Interlocked.Read(ref invalidationGeneration), events = Interlocked.Read(ref invalidationEvents),
             assets = Interlocked.Read(ref invalidatedAssets) }, assetCachePolicy = "PBS reserved for whole session", delegateCount = metrics.Count,
         refusals, failures, loads = loads.ToArray() };
@@ -273,6 +275,7 @@ internal sealed class SvoRuntime
         serializerWarmup?.Stop();
         xmlReader?.Stop();
         snapshotFence?.Stop();
+        worldRuntime?.Stop();
         helper.Events.Specialized.LoadStageChanged -= OnStage;
         helper.Events.Content.AssetsInvalidated -= OnInvalidated;
         helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond;
