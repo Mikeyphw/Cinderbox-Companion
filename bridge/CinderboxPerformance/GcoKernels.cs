@@ -113,9 +113,14 @@ internal sealed class GcoDispatchPlan<TModule, TEntry, TArg> where TModule : cla
                 null, [typeof(TArg)], null) ?? throw new InvalidOperationException("missing override");
             var name = module.GetType().GetMethod(baseName.Name, BindingFlags.Instance | BindingFlags.Public,
                 null, Type.EmptyTypes, null) ?? throw new InvalidOperationException("missing module name");
+            // Reflection can return a different MethodInfo/ReflectedType for
+            // the identical inherited method. Canonicalize by definition.
+            bool inheritedBase = actual.Module == baseMethod.Module && actual.MetadataToken == baseMethod.MetadataToken &&
+                actual.DeclaringType == baseMethod.DeclaringType;
+            if (inheritedBase) actual = baseMethod;
             dependencies.Add(actual);
             dependencies.Add(name);
-            if (filter && actual == baseMethod && GcoIdentity.Empty(actual) && !foreign(actual) &&
+            if (filter && inheritedBase && GcoIdentity.Empty(actual) && !foreign(actual) &&
                 !foreign(name) && !foreign(guardMethod) && GcoIdentity.ConstantName(name, out _))
                 continue;
             kept.Add(module);

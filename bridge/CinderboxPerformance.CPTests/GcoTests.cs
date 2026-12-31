@@ -55,7 +55,9 @@ internal static class GcoTests
         var calls = new List<string>();
         Feature[] modules = [new EmptyFeature(), new ActiveFeature(calls, "first"), new ThrowFeature(), new ActiveFeature(calls, "last")];
         var plan = new GcoDispatchPlan<Feature, Entry, int>(modules, method, name, guard, " draw", true, true, _ => false);
-        Check(plan.Skipped == 1 && plan.CanDirect && plan.Matches(modules), "empty filtering and direct delegate admission");
+        Check(plan.Skipped == 1, $"empty filtering: skipped {plan.Skipped}");
+        Check(plan.CanDirect, "direct delegate admission");
+        Check(plan.Matches(modules), "module snapshot matches");
         var entry = new Entry();
         plan.Run(entry, 10); plan.Run(entry, 11);
         Check(calls.SequenceEqual(new[] { "first:10", "last:10", "first:11", "last:11" }), "order and exception isolation");
