@@ -98,7 +98,7 @@ fun ModManagerScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.importFromUris(uris)
+        if (uris.size > 1) viewModel.importPersistentArchives(uris) else if (uris.isNotEmpty()) viewModel.importFromUris(uris)
     }
 
     // Show import result toast

@@ -308,7 +308,8 @@ class ModDownloadService : Service() {
             downloaded = true
             phase = "validation"
             updateProgressNotification("Validating mod archive")
-            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this)
+            val requireApproval = item.forceReview || ModDownloadPreferences.requiresApproval(this) ||
+                AdvancedUpdateStore(this).requiresReview(item.source, item.modId, item.fileId)
             val outcome = if (requireApproval || authorizedScope == null) {
                 RequestedArchiveOutcome.Deferred(if (requireApproval) "Download ready; install when requested"
                     else "Original Mods storage could not be bound")
@@ -514,9 +515,26 @@ class ModDownloadService : Service() {
             "Mod download results", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    private fun progressNotification(text: String, percent: Int?): Notification =
-        com.sdvsync.notifications.OperationNotifications.build(this, CHANNEL,
-            "Cinderbox downloads", text, contentIntent(), percent)
+    private fun progressNotification(text: String, percent: Int?): Notification {
+        // Exact-job controls only while transfer cancellation is safe. PendingIntent
+        // identity includes both job and action; a stale chip cannot cancel a later job.
+        val controls = synchronized(workLock) {
+            val id = activeId
+            if (id == null || activePhase != "DOWNLOADING") emptyList()
+            else listOf(ACTION_PAUSE_JOB to "Pause", ACTION_CANCEL_JOB to "Cancel").map { (actionId, label) ->
+                val intent = Intent(this, ModDownloadService::class.java).apply {
+                    action = actionId
+                    data = android.net.Uri.parse("cinderbox-transfer://control/$id/$actionId")
+                    putExtra(EXTRA_JOB_ID, id)
+                }
+                val pi = PendingIntent.getForegroundService(this, 0, intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                com.sdvsync.notifications.OperationNotifications.Control(label, pi)
+            }
+        }
+        return com.sdvsync.notifications.OperationNotifications.build(this, CHANNEL,
+            "Cinderbox downloads", text, contentIntent(), percent, controls = controls)
+    }
 
     private fun updateProgressNotification(text: String, percent: Int? = null) {
         runCatching { getSystemService(NotificationManager::class.java)

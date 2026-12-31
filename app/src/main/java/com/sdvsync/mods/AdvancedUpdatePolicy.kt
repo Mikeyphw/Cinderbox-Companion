@@ -3,6 +3,7 @@ package com.sdvsync.mods
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModManifest
 import com.sdvsync.mods.models.ModUpdateInfo
+import com.sdvsync.mods.models.RemoteModFile
 import java.util.Locale
 
 data class UpdateFileSelection(val uniqueId: String, val installedVersion: String, val targetVersion: String,
@@ -14,9 +15,10 @@ object AdvancedUpdatePolicy {
     fun key(id: String) = id.lowercase(Locale.ROOT)
     fun eligible(mods: List<InstalledMod>, updates: Collection<ModUpdateInfo>, pins: Map<String, String>): List<InstalledMod> {
         val groups = mods.groupBy { key(it.manifest.uniqueID) }
+        val byId = updates.groupBy { key(it.uniqueID) }
         return mods.filter { mod ->
             val id = key(mod.manifest.uniqueID)
-            groups[id]?.size == 1 && id !in pins && updates.any {
+            groups[id]?.size == 1 && id !in pins && byId[id].orEmpty().any {
                 key(it.uniqueID) == id && it.installedVersion == mod.manifest.version &&
                     ModUpdatePolicy.assess(mod.manifest.version, it.latestVersion) == UpdateAssessment.NEWER
             }
@@ -32,6 +34,25 @@ object AdvancedUpdatePolicy {
         } else fileVersion.takeIf {
             ModUpdatePolicy.assess(installed, it) == UpdateAssessment.INSTALLED_AHEAD
         } // Never infer a downgrade from a listing-wide mod version.
+    }
+
+    /** Bulk lookup never guesses between alternate main/optional files.
+     * Both the listing and selected version must be unambiguous. */
+    fun uniqueListing(mod: InstalledMod): String? = mod.manifest.updateKeys.mapNotNull {
+        it.takeIf { key -> key.matches(Regex("(?i)Nexus:[1-9][0-9]{0,11}")) }?.substringAfter(':')
+    }.distinct().singleOrNull()
+
+    fun uniqueExactFile(mod: InstalledMod, target: String, listing: String,
+                        files: List<RemoteModFile>): UpdateFileSelection? {
+        if (uniqueListing(mod) != listing) return null
+        val matches = files.filter {
+            it.fileId.matches(Regex("[1-9][0-9]{0,11}")) &&
+                it.categoryName.uppercase(Locale.ROOT) !in setOf("ARCHIVED", "DELETED") &&
+                listingTarget(mod.manifest.version, target, it.fileVersion, it.modVersion) == target
+        }
+        val file = matches.singleOrNull() ?: return null
+        return UpdateFileSelection(key(mod.manifest.uniqueID), mod.manifest.version, target,
+            mod.folderName, listing, file.fileId, file.fileName.take(160).ifBlank { mod.manifest.name.take(160) })
     }
 
     /** Known installed graph only. Recheck actual incoming manifests at archive review. */

@@ -248,18 +248,113 @@ internal class ModReviewQueue(private val root: File) {
 
     data class Receipt(val name: String, val source: String, val modId: String,
         val fileId: String, val sha256: String, val jobId: String, val batchManaged: Boolean? = null,
-        val autoScope: String? = null, val queueId: String? = null, val explicitInstall: Boolean = false)
+        val autoScope: String? = null, val queueId: String? = null, val explicitInstall: Boolean = false,
+        val importKey: String? = null)
 
     private fun next(): File? = backlog.listFiles()?.filter {
         it.isFile && it.name.startsWith("item-") && it.name.endsWith(".zip") && File(backlog, it.name.removeSuffix(".zip") + ".properties").isFile
     }?.minByOrNull { it.name }
 
+    private val promotion get() = File(root, ".mod-review-promotion")
+    private val rotation get() = File(root, ".mod-review-rotation")
+    private val admissionMarkers get() = File(root, "mod-review-import-receipts")
+
+    /** Complete only a witnessed two-file publish. A malformed witness is never
+     * interpreted as an archive or silently discarded. */
+    private fun recoverStaged(directory: File) {
+        val staged = directory.listFiles().orEmpty().filter {
+            it.isFile && it.name.startsWith(".") && it.name.endsWith(".staging.properties") &&
+                (it.name.startsWith(".item-") || it.name == ".mod-review-pending.staging.properties")
+        }
+        require(staged.size <= 24) { "Too many interrupted review admissions" }
+        directory.listFiles().orEmpty().filter { it.isFile && it.name.startsWith(".") &&
+            it.name.endsWith(".staging.zip") && (it.name.startsWith(".item-") ||
+                it.name == ".mod-review-pending.staging.zip") }.forEach { orphan ->
+            if (!File(directory, orphan.name.removeSuffix(".zip") + ".properties").exists()) orphan.delete()
+        }
+        staged.forEach { props ->
+            val base = props.name.removePrefix(".").removeSuffix(".staging.properties")
+            val archive = File(directory, "$base.zip")
+            val stage = File(directory, ".$base.staging.zip")
+            val data = File(directory, "$base.properties")
+            val receipt = readReceipt(props)
+            check(Regex("[a-f0-9]{64}").matches(receipt.sha256) && receipt.queueId != null &&
+                !data.exists() && archive.exists() != stage.exists()) { "Interrupted review admission requires inspection" }
+            val bytes = if (archive.exists()) archive else stage
+            // Recovery restores only private staging, not approval. The exact
+            // receipt SHA is checked by archiveForReview's planner or archive().
+            // Never hash a multi-GiB file on the UI-thread queue listing path.
+            check(bytes.isFile && bytes.length() in 1..1_073_741_824L)
+            if (bytes == stage) check(stage.renameTo(archive))
+            check(props.renameTo(data))
+            markImportAdmission(receipt.importKey)
+            changed()
+        }
+    }
+
+    private fun finishPromotion() {
+        if (!promotion.isFile) return
+        val base = promotion.readText().trim()
+        require(base.matches(Regex("item-[0-9]+-[a-f0-9-]{36}"))) { "Invalid review promotion witness" }
+        val archive = File(backlog, "$base.zip")
+        val props = File(backlog, "$base.properties")
+        check(archive.exists() != pending.exists() && props.exists() != metadata.exists()) {
+            "Interrupted review promotion is ambiguous"
+        }
+        if (!pending.exists()) check(archive.renameTo(pending)) { "Cannot restore pending review archive" }
+        if (!metadata.exists()) check(props.renameTo(metadata)) { "Cannot restore pending review metadata" }
+        check(promotion.delete()) { "Cannot clear review promotion witness" }
+    }
+
+    private fun finishRotation() {
+        if (!rotation.isFile) return
+        val base = rotation.readText().trim()
+        require(base.matches(Regex("item-[0-9]+-[a-f0-9-]{36}")))
+        val archive = File(backlog, "$base.zip")
+        val props = File(backlog, "$base.properties")
+        check(archive.exists() != pending.exists() && props.exists() != metadata.exists()) {
+            "Interrupted review rotation is ambiguous"
+        }
+        if (!archive.exists()) check(pending.renameTo(archive))
+        if (!props.exists()) check(metadata.renameTo(props))
+        check(rotation.delete())
+    }
+
+    /** Move the exact unapproved head behind other reviews, without touching ZIP
+     * bytes or download identity. Useful when an earlier required provider arrives late. */
+    fun deferHead(expected: Receipt) = synchronized(queueLock) {
+        promoteIfNeeded()
+        check(receipt() == expected && expected.autoScope == null && pendingCount() > 1 &&
+            pending.isFile && metadata.isFile) { "Review head changed or cannot be deferred" }
+        val latest = backlog.listFiles().orEmpty().mapNotNull {
+            it.name.takeIf { name -> name.startsWith("item-") }
+                ?.removePrefix("item-")?.substringBefore('-')?.toLongOrNull()
+        }.maxOrNull() ?: 0
+        val base = "item-${maxOf(System.currentTimeMillis(), latest + 1)}-${UUID.randomUUID()}"
+        val temp = File(root, ".mod-review-rotation.tmp")
+        try {
+            temp.outputStream().use { out -> out.write(base.toByteArray()); out.fd.sync() }
+            Files.move(temp.toPath(), rotation.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            finishRotation()
+            promoteIfNeeded()
+            changed()
+        } finally { temp.delete() }
+    }
+
     private fun promoteIfNeeded() {
+        finishPromotion()
+        finishRotation()
+        recoverStaged(root)
+        recoverStaged(backlog)
         if (pending.exists() || metadata.exists()) return
         val archive = next() ?: return
-        val props = File(backlog, archive.name.removeSuffix(".zip") + ".properties")
-        check(archive.renameTo(pending)) { "Cannot restore pending review archive" }
-        check(props.renameTo(metadata)) { "Cannot restore pending review metadata" }
+        val base = archive.name.removeSuffix(".zip")
+        val temporary = File(root, ".mod-review-promotion.tmp")
+        try {
+            temporary.outputStream().use { out -> out.write(base.toByteArray()); out.fd.sync() }
+            Files.move(temporary.toPath(), promotion.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            finishPromotion()
+        } finally { temporary.delete() }
     }
 
     fun hasPending(): Boolean = synchronized(queueLock) {
@@ -321,7 +416,7 @@ internal class ModReviewQueue(private val root: File) {
                 when (value) { "true" -> true; "false" -> false; else -> error("Invalid review origin") }
             }, props.getProperty("auto_scope")?.also { require(Regex("[a-f0-9]{64}").matches(it)) },
             props.getProperty("queue_id")?.also { require(UUID.fromString(it).toString() == it) },
-            props.getProperty("explicit_install") == "true")
+            props.getProperty("explicit_install") == "true", props.getProperty("import_key"))
     }
 
     fun receipt(): Receipt = synchronized(queueLock) {
@@ -335,6 +430,35 @@ internal class ModReviewQueue(private val root: File) {
             backlog.listFiles().orEmpty().filter { it.isFile && it.name.startsWith("item-") && it.name.endsWith(".zip") }.sortedBy { it.name }
                 .map { it to File(backlog, it.name.removeSuffix(".zip") + ".properties") }
                 .filter { it.second.isFile }
+    }
+
+    /** An admission marker records queueing, never installation. It survives
+     * consumption while an import checkpoint is pending. */
+    private fun markImportAdmission(key: String?) {
+        if (key == null) return
+        require(key.matches(Regex("[a-f0-9-]{36}-[0-9]+-[0-9]+")))
+        check(admissionMarkers.isDirectory || admissionMarkers.mkdirs())
+        val marker = File(admissionMarkers, key)
+        if (!marker.exists()) {
+            val stage = File(admissionMarkers, ".$key")
+            stage.outputStream().use { out -> out.write(key.toByteArray()); out.fd.sync() }
+            Files.move(stage.toPath(), marker.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
+    }
+
+    fun importAdmitted(key: String): Boolean = synchronized(queueLock) {
+        require(key.matches(Regex("[a-f0-9-]{36}-[0-9]+-[0-9]+")))
+        val matches = automaticEntries().map { (_, data) -> readReceipt(data) }
+            .filter { it.source == "local" && it.importKey == key }
+        check(matches.size <= 1) { "Ambiguous import receipt" }
+        if (matches.isNotEmpty()) markImportAdmission(key)
+        File(admissionMarkers, key).isFile
+    }
+
+    fun forgetImportAdmissions(id: String) = synchronized(queueLock) {
+        require(UUID.fromString(id).toString() == id)
+        admissionMarkers.listFiles().orEmpty().filter { it.name.startsWith("$id-") || it.name.startsWith(".$id-") }
+            .forEach { it.delete() }
     }
 
     fun automaticReceipts(): List<Receipt> = synchronized(queueLock) {
@@ -376,7 +500,9 @@ internal class ModReviewQueue(private val root: File) {
 
     fun enqueue(file: File, name: String, source: String, modId: String,
                 fileId: String = "", jobId: String = "", batchManaged: Boolean? = null,
-                autoScope: String? = null) = synchronized(queueLock) {
+                autoScope: String? = null, importKey: String? = null, beforeAdmission: () -> Unit = {}) = synchronized(queueLock) {
+        require(importKey == null || source == "local" && jobId.isEmpty() && autoScope == null &&
+            importKey.matches(Regex("[a-f0-9-]{36}-[0-9]+-[0-9]+")))
         require(autoScope == null || (batchManaged != true && Regex("[a-f0-9]{64}").matches(autoScope)))
         require(file.isFile && file.length() in 1..1_073_741_824L) { "Invalid mod archive size" }
         require(fileId.isEmpty() || Regex("[1-9][0-9]{0,11}").matches(fileId)) {
@@ -404,6 +530,7 @@ internal class ModReviewQueue(private val root: File) {
         check(!archive.exists() && !data.exists()) { "Review destination occupied" }
         val digest = MessageDigest.getInstance("SHA-256")
         val queueId = UUID.randomUUID().toString()
+        beforeAdmission()
         try {
             file.inputStream().buffered().use { input ->
                 stage.outputStream().buffered().use { output ->
@@ -417,6 +544,7 @@ internal class ModReviewQueue(private val root: File) {
                 }
             }
             check(stage.length() == file.length()) { "Archive staging incomplete" }
+            java.io.RandomAccessFile(stage, "rw").use { it.fd.sync() }
             val digestHex = digest.digest().joinToString("") { "%02x".format(it) }
             val props = Properties().apply {
                 setProperty("name", name.take(150)); setProperty("source", source.take(50))
@@ -425,15 +553,18 @@ internal class ModReviewQueue(private val root: File) {
                 batchManaged?.let { setProperty("batch_managed", it.toString()) }
                 autoScope?.let { setProperty("auto_scope", it) }
                 setProperty("queue_id", queueId)
+                importKey?.let { setProperty("import_key", it) }
             }
-            stageProps.outputStream().use { props.store(it, "Redacted mod download receipt") }
+            stageProps.outputStream().use { props.store(it, "Redacted mod download receipt"); it.fd.sync() }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }
             check(stageProps.renameTo(data)) { "Cannot publish review receipt" }
+            markImportAdmission(importKey)
             changed()
-            Receipt(name.take(150), source.take(50), modId.take(100), fileId, digestHex, jobId.take(64), batchManaged, autoScope, queueId)
+            Receipt(name.take(150), source.take(50), modId.take(100), fileId, digestHex, jobId.take(64), batchManaged, autoScope, queueId, importKey = importKey)
         } finally {
-            if (stage.exists()) stage.delete()
-            if (stageProps.exists()) stageProps.delete()
+            if (!stageProps.exists()) stage.delete()
+            // If publish was interrupted after the durable witness, keep both
+            // files so the next open can verify and finish the admission.
         }
     }
 

@@ -44,12 +44,15 @@ internal object DirectInventoryObservation {
                 while (ancestor.isNotEmpty() && ancestor !in old) ancestor = ancestor.substringBeforeLast('/', "")
                 ancestor.ifEmpty { candidate }
             }.toSet().let { candidates ->
-                if (candidates.any { !ModTreePaths.valid(it) }) emptySet()
+                if (candidates.any { !ModTreePaths.valid(it) } ||
+                    candidates.any { candidate -> old.keys.any { it.equals(candidate,true) && it != candidate } })
+                    emptySet()
                 else candidates.filter { path -> candidates.none { it != path && path.startsWith("$it/") } }.toSet()
             }
         val observedCategories = linkedSetOf<String>()
-        fun boundaries(subtree: String?) = ModTreePaths.reviewManifests(root,subtree, observedCategories) { folder ->
-            if (force || subtree != null) false else {
+        val scopeCache = ModTreePaths.ResolveCache()
+        fun boundaries(subtree: String?) = ModTreePaths.reviewManifests(root,subtree, observedCategories, scopeCache) { folder ->
+            if (force) false else {
                 val remembered = old[ModTreePaths.relative(root,folder)]?.evidence
                 remembered?.reusable == true && runCatching {
                     val directory = attrs(folder)
@@ -77,7 +80,7 @@ internal object DirectInventoryObservation {
             require(manifestBytes <= 32L * 1024 * 1024) { "Mod manifests exceed metadata budget" }
             val exact = old[path]
             val cached = exact ?: byDirectory[before.directoryKey]?.singleOrNull()?.takeIf { it.evidence?.manifestKey == before.manifestKey && before.reusable }
-            val directlyDirty = changedPaths.any { event -> event == path ||
+            val directlyDirty = changedPaths.any { event -> event.isEmpty() || event == path ||
                 event.equals("$path/manifest.json", true) || event.equals("$path/config.json", true) }
             val manifest = if (!force && !directlyDirty && before.reusable && cached != null && cached.evidence == before) {
                 reused++

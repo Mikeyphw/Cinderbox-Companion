@@ -84,9 +84,12 @@ fun ModDownloadsScreen(
     val installation: GameInstallationAdapter = koinInject()
     val reviewModel: ModManagerViewModel = koinViewModel()
     val reviewState by reviewModel.state.collectAsState()
+    val importRevision by reviewModel.importRevision.collectAsState()
+    val persistentImportRunning by reviewModel.persistentImportRunning.collectAsState()
+    val savedImport = remember(importRevision, persistentImportRunning, reviewState.isImportingArchive) { reviewModel.savedImportSummary() }
     val archivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris -> if (uris.isNotEmpty()) reviewModel.importFromUris(uris, reviewOnly = true) }
+    ) { uris -> if (uris.isNotEmpty()) reviewModel.importPersistentArchives(uris) }
     val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri -> if (uri != null) reviewModel.importFromFolder(uri) }
@@ -304,13 +307,23 @@ fun ModDownloadsScreen(
                 OutlinedButton(onClick = { archivePicker.launch(arrayOf("application/zip",
                     "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar",
                     "application/x-rar-compressed", "application/octet-stream")) },
-                    enabled = !reviewState.isImportingArchive && !reviewState.isApplyingReview,
+                    enabled = savedImport == null && !persistentImportRunning && !reviewState.isImportingArchive && !reviewState.isApplyingReview,
                     modifier = Modifier.weight(1f)) { Text("Import archives") }
                 OutlinedButton(onClick = { folderPicker.launch(null) },
-                    enabled = !reviewState.isImportingArchive && !reviewState.isApplyingReview,
+                    enabled = savedImport == null && !persistentImportRunning && !reviewState.isImportingArchive && !reviewState.isApplyingReview,
                     modifier = Modifier.weight(1f)) { Text("Import folder") }
             }
-            if (reviewState.isImportingArchive) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (persistentImportRunning || reviewState.isImportingArchive) LinearProgressIndicator(Modifier.fillMaxWidth())
+            savedImport?.let { summary ->
+                Text("Saved import · $summary", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (persistentImportRunning) TextButton(onClick = reviewModel::pauseArchiveImport) { Text("Pause import") }
+                    else {
+                        TextButton(onClick = reviewModel::resumeSavedImport) { Text("Resume import") }
+                        TextButton(onClick = reviewModel::discardSavedImport) { Text("Discard remainder") }
+                    }
+                }
+            }
             reviewState.importMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -341,6 +354,9 @@ fun ModDownloadsScreen(
                             Button(onClick = showReview, enabled = !reviewState.isPreparingReview && !reviewState.isApplyingReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text("Install next") }
                         }
                     }
+                    if (reviewCount > 1 && reviewHead.autoScope == null)
+                        TextButton(enabled = !reviewState.isApplyingReview && !reviewState.isPreparingReview,
+                            onClick = { reviewOpen = false; reviewModel.deferPendingReview(reviewHead) }) { Text("Move current review to end") }
                     if (reviewState.isPreparingReview || reviewState.isApplyingReview) LinearProgressIndicator(Modifier.fillMaxWidth())
                     reviewState.importMessage?.let { Text(it, color = Dark.Ink) }
                     if (reviewCount > 0 && previewMatchesCurrentArchive && (!reviewState.canInstallReviewed || reviewState.importMessage != null) &&

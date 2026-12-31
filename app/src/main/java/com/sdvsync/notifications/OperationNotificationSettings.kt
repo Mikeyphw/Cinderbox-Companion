@@ -23,6 +23,7 @@ internal fun OperationNotificationSettings() {
     var promoted by remember { mutableStateOf(true) }
     fun refresh() {
         enabled = manager.areNotificationsEnabled()
+        OperationNotifications.refreshPresentation()
         promoted = Build.VERSION.SDK_INT < 36 || manager.canPostPromotedNotifications()
     }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
@@ -30,13 +31,15 @@ internal fun OperationNotificationSettings() {
         refresh()
         onPauseOrDispose { }
     }
-    if (!enabled) TextButton(onClick = {
+    if (!enabled) {
+        TextButton(onClick = {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             request.launch(Manifest.permission.POST_NOTIFICATIONS)
         else openSettings(context, false)
     }) { Text("Enable operation notifications") }
-    else if (!promoted) TextButton(onClick = { openSettings(context, true) }) { Text("Enable Android Live Updates") }
+        TextButton(onClick = { openSettings(context, false) }) { Text("Notification settings") }
+    } else if (!promoted) TextButton(onClick = { openSettings(context, true) }) { Text("Enable Android Live Updates") }
 }
 
 private fun openSettings(context: Context, promoted: Boolean) {

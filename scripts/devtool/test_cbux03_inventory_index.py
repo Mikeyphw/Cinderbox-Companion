@@ -58,7 +58,7 @@ class InventoryIndexContract(unittest.TestCase):
         self.assertIn("unchanged + rows",direct)
         tree = read("mods/ModTreePaths.kt")
         self.assertIn("knownLeaf(dir)",tree)
-        self.assertIn("val folder = resolve(root, subtree)",tree)
+        self.assertIn("val folder = resolve(root, subtree, scopeCache)",tree)
         fm = read("mods/ModFileManager.kt")
         self.assertIn("publishInventoryChange(emptyList(), removed = setOf(review.folder)",fm)
         self.assertIn("renames = fresh.preview.steps.associate",fm)

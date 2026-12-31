@@ -44,10 +44,11 @@ internal object BatchArchiveImport {
                 it.none { c -> c == '\\' || c == ':' || c.isISOControl() } }) { "Unsafe archive member" }
         return path
     }
-    private fun bounded(input: InputStream, output: OutputStream, limit: Long): Long {
+    private fun bounded(input: InputStream, output: OutputStream, limit: Long, checkActive: () -> Unit = {}): Long {
         var total = 0L
         val buffer = ByteArray(64 * 1024)
         while (true) {
+            checkActive()
             val n = input.read(buffer)
             if (n < 0) break
             total += n
@@ -100,9 +101,10 @@ internal object BatchArchiveImport {
     }
 
     // All nested inputs are copied into private staging; no extraction to shared storage.
-    private fun extract(input: File, dest: File, budget: ZipBudget) {
+    private fun extract(input: File, dest: File, budget: ZipBudget, checkActive: () -> Unit) {
         val seen = hashSetOf<String>()
         fun member(name: String, directory: Boolean, stream: InputStream?) {
+            checkActive()
             budget.nextEntry()
             val path = safePath(name)
             require(seen.add(path.lowercase(Locale.ROOT))) { "Ambiguous nested ZIP member" }
@@ -112,7 +114,13 @@ internal object BatchArchiveImport {
             else {
                 require(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
                 require(!target.exists())
-                target.outputStream().buffered().use { budget.copyEntry(requireNotNull(stream), it) }
+                target.outputStream().buffered().use { budget.copyEntry(object : java.io.FilterInputStream(requireNotNull(stream)) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        checkActive()
+                        return super.read(b, off, len)
+                    }
+                    override fun read(): Int { checkActive(); return super.read() }
+                }, it) }
             }
         }
         when (input.extension.lowercase(Locale.ROOT)) {
@@ -133,6 +141,7 @@ internal object BatchArchiveImport {
             "rar" -> Archive(input).use { archive ->
                 require(!archive.isEncrypted && !archive.isPasswordProtected) { "Encrypted RAR is unsupported" }
                 for (header in archive.fileHeaders) {
+                    checkActive()
                     require(!header.isEncrypted && !header.isSplitBefore && !header.isSplitAfter &&
                         header.redirection == null) { "Linked, encrypted or multi-volume RAR entry is unsupported" }
                     val path = safePath(header.fileName.replace('\\','/'))
@@ -147,6 +156,7 @@ internal object BatchArchiveImport {
                     target.outputStream().buffered().use { raw ->
                         var bytes = 0L
                         fun account(count: Int) {
+                            checkActive()
                             bytes += count
                             require(bytes <= 128L * 1024 * 1024) { "RAR entry limit exceeded" }
                             budget.accountBytes(count.toLong())
@@ -181,7 +191,7 @@ internal object BatchArchiveImport {
     }
 
     /** SAF library folders are packaged without accessing arbitrary filesystem paths. */
-    fun packFolder(context: Context, uri: android.net.Uri, target: File) {
+    fun packFolder(context: Context, uri: android.net.Uri, target: File, checkActive: () -> Unit = {}) {
         val root = androidx.documentfile.provider.DocumentFile.fromTreeUri(context,uri)
             ?: error("Choose a downloaded Nexus library folder")
         var visited = 0
@@ -191,6 +201,7 @@ internal object BatchArchiveImport {
             fun walk(dir: androidx.documentfile.provider.DocumentFile, prefix: String, depth: Int) {
                 require(depth <= 24) { "Library folder depth limit" }
                 for (child in dir.listFiles()) {
+                    checkActive()
                     require(++visited <= 12_000) { "Library folder entry limit" }
                     val name = child.name ?: error("Unnamed library entry")
                     require('/' !in name)
@@ -203,7 +214,7 @@ internal object BatchArchiveImport {
                         val limit = if (isArchive(name)) MAX_ARCHIVE else if (name.endsWith(".html",true) ||
                             name.endsWith(".json",true)) MAX_CATALOG else MAX_IMAGE
                         val input = context.contentResolver.openInputStream(child.uri) ?: error("Cannot read library file")
-                        input.use { bytes += bounded(it,output,limit) }
+                        input.use { bytes += bounded(it,output,limit,checkActive) }
                         require(bytes <= MAX_CONTAINER) { "Library exceeds 4 GiB" }
                         output.closeEntry()
                     }
@@ -213,7 +224,7 @@ internal object BatchArchiveImport {
         }
     }
 
-    fun normalize(context: Context, input: File, work: File, progress: (Int, Int) -> Unit): Result {
+    fun normalize(context: Context, input: File, work: File, checkActive: () -> Unit = {}, progress: (Int, Int) -> Unit): Result {
         require(input.isFile && input.length() in 1..MAX_CONTAINER)
         val parser = ModManifestParser()
         val metadata = OfflineBatchCatalog(context)
@@ -259,12 +270,12 @@ internal object BatchArchiveImport {
         fun appendArchive(nested: File, row: CatalogRow?, picture: ByteArray?) {
             val dest = File(work, "payload-$index").apply { check(mkdir()) }
             try {
-                extract(nested, dest, budget)
+                extract(nested, dest, budget, checkActive)
                 val manifests = dest.walkTopDown().filter { it.isFile && it.name.equals("manifest.json", true) }.toList()
                 require(manifests.isNotEmpty()) { "No SMAPI manifests in ${nested.name}" }
-                val roots = manifests.map { it.parentFile!! }
-                require(roots.none { parent -> roots.any { other -> other != parent &&
-                    other.toPath().startsWith(parent.toPath()) } }) { "Nested mod manifests are ambiguous" }
+                val roots = manifests.map { it.parentFile!! }.toHashSet()
+                require(roots.none { root -> generateSequence(root.parentFile) { it.parentFile }
+                    .takeWhile { it.toPath().startsWith(dest.toPath()) }.any { it in roots } }) { "Nested mod manifests are ambiguous" }
                 val archiveIds = hashSetOf<String>()
                 manifests.sortedBy { it.relativeTo(dest).invariantSeparatorsPath }.forEachIndexed { ordinal, manifestFile ->
                     require(manifestFile.length() in 1..262144)
@@ -288,6 +299,7 @@ internal object BatchArchiveImport {
                     }
                     val prefix = "item-$index-$ordinal/$leaf"
                     files.forEach { file ->
+                        checkActive()
                         val relative = file.relativeTo(root).invariantSeparatorsPath
                         val target = if (file == manifestFile) "manifest.json" else relative
                         out.putNextEntry(ZipEntry("$prefix/$target"))
@@ -324,7 +336,7 @@ internal object BatchArchiveImport {
             for ((i, entry) in members.withIndex()) {
                     val nested = File(work, "member-$i.${entry.name.substringAfterLast('.').lowercase(Locale.ROOT)}")
                     try {
-                        nestedBytes += zip.getInputStream(entry).use { src -> nested.outputStream().use { bounded(src,it,MAX_ARCHIVE) } }
+                        nestedBytes += zip.getInputStream(entry).use { src -> nested.outputStream().use { bounded(src,it,MAX_ARCHIVE,checkActive) } }
                         require(nestedBytes <= MAX_CONTAINER) { "Nested archive byte limit exceeded" }
                         val row = catalog[entry.name]
                         val picture = row?.picture?.let { path ->
