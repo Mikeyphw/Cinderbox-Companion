@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CinderboxRootProbe</AssemblyName>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="StardewModdingAPI" HintPath="$(SmapiReferenceDir)/StardewModdingAPI.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireSmapiReference" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll')" Text="Set SmapiReferenceDir to the pinned Android SMAPI reference." />
+  </Target>
+</Project>

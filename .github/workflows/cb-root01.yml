@@ -1,0 +1,60 @@
+name: CB-ROOT01 standalone physical qualification kit
+on:
+  pull_request:
+    paths:
+      - 'bridge/CinderboxRootProbe/**'
+      - 'bridge/CinderboxRootProbe.Tests/**'
+      - 'scripts/cb_root01_*'
+      - 'scripts/bridge/package_root_probe.py'
+      - 'scripts/devtool/test_cbroot01.py'
+      - 'docs/roadmap/CB-ROOT01.md'
+      - '.github/workflows/cb-root01.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'bridge/CinderboxRootProbe/**'
+      - 'bridge/CinderboxRootProbe.Tests/**'
+      - 'scripts/cb_root01_*'
+      - 'scripts/bridge/package_root_probe.py'
+      - 'scripts/devtool/test_cbroot01.py'
+      - 'docs/roadmap/CB-ROOT01.md'
+      - '.github/workflows/cb-root01.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  managed-and-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Offline safety and evidence correlation
+        run: |
+          sh -n scripts/cb_root01_device.sh
+          python3 -m unittest discover -s scripts/devtool -p test_cbroot01.py -v
+      - name: Build against pinned Android SMAPI release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-smapi-ref" "$RUNNER_TEMP/cb-root01-kit"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/cb-smapi-ref"
+          python3 scripts/bridge/package_root_probe.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output "$RUNNER_TEMP/cb-root01-kit/CinderboxRootProbe-1.0.0.zip"
+      - name: Verify standalone archive and stage physical kit
+        run: |
+          python3 -c 'import os,json,zipfile; p=os.path.join(os.environ["RUNNER_TEMP"],"cb-root01-kit","CinderboxRootProbe-1.0.0.zip"); z=zipfile.ZipFile(p); assert sorted(z.namelist()) == ["CinderboxRootProbe/CinderboxRootProbe.dll","CinderboxRootProbe/config.json","CinderboxRootProbe/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxRootProbe/CinderboxRootProbe.dll")[:2] == b"MZ"; assert json.loads(z.read("CinderboxRootProbe/config.json")) == {"Token":""}'
+          cp scripts/cb_root01_device.sh scripts/cb_root01_assess.py docs/roadmap/CB-ROOT01.md "$RUNNER_TEMP/cb-root01-kit/"
+          git rev-parse HEAD > "$RUNNER_TEMP/cb-root01-kit/SOURCE_COMMIT"
+          cd "$RUNNER_TEMP/cb-root01-kit"
+          sha256sum CinderboxRootProbe-1.0.0.zip cb_root01_device.sh cb_root01_assess.py CB-ROOT01.md SOURCE_COMMIT > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cb-root01-qualification-kit
+          path: ${{ runner.temp }}/cb-root01-kit/
+          if-no-files-found: error
