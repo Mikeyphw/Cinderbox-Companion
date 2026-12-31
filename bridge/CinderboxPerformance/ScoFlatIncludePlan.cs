@@ -18,6 +18,8 @@ internal sealed class ScoFlatIncludePlan
     }
     internal const int MaxInputs = 2048, MaxRows = 16384;
     private const long MaxPlanBytes = 4L * 1024 * 1024;
+    private const int MaxTreePlans = 1024;
+    private const long MaxTreeBytes = 4L * 1024 * 1024;
     private readonly CpTokenCache disk;
     private readonly ScoRecent<Plan> hot = new(256, 16L * 1024 * 1024, 4096);
     private readonly ScoRecent<string> absent = new(2048, 2048);
@@ -30,7 +32,7 @@ internal sealed class ScoFlatIncludePlan
     private readonly ScoRecent<string> delayed = new(512, 4096, 4096);
     private sealed record KeyEntry(Input[] Inputs, string Key);
     private long keyHits, keyMisses, deferredWrites, mergedTrees, unchangedTrees;
-    private long pendingBytes, treeReads, treeHits, treeStores, treePlans, treeRefused, treeDirectHits;
+    private long pendingBytes, treeReads, treeHits, treeStores, treePlans, treeRefused, treeDirectHits, partialTrees;
     internal sealed class Tree
     {
         internal string? Root;
@@ -42,7 +44,7 @@ internal sealed class ScoFlatIncludePlan
         {
             if (Ordered.ContainsKey(key)) return;
             long bytes = plan.Bytes;
-            if (Ordered.Count >= 256 || Bytes + bytes > 2L * 1024 * 1024) { Truncated = true; return; }
+            if (Ordered.Count >= MaxTreePlans || Bytes + bytes > MaxTreeBytes) { Truncated = true; return; }
             Ordered.Add(key, plan); Bytes += bytes;
         }
     }
@@ -169,7 +171,7 @@ internal sealed class ScoFlatIncludePlan
         {
             if (!disk.TryRead(TreeKey(root), out var body) || body is not JObject o ||
                 (int?)o["schema"] != 1 || (string?)o["root"] != root ||
-                o["plans"] is not JArray plans || plans.Count is < 1 or > 256) return;
+                o["plans"] is not JArray plans || plans.Count is < 1 or > MaxTreePlans) return;
             var loaded = new Tree { Root = root };
             foreach (var item in plans)
             {
@@ -206,7 +208,9 @@ internal sealed class ScoFlatIncludePlan
     }
     internal void CompleteTree(Tree tree)
     {
-        if (tree.Root == null || tree.Truncated || tree.Ordered.Count < 2 || !tree.Ordered.ContainsKey(tree.Root)) return;
+        tree.Replay = null; // never retain the previous tree through a chain of new observations
+        if (tree.Truncated) Interlocked.Increment(ref partialTrees);
+        if (tree.Root == null || tree.Ordered.Count < 2 || !tree.Ordered.ContainsKey(tree.Root)) return;
         // The bundle is a flat, ordered tape of native-observed branches.
         // It is only a prefetch hint: each actual branch rechecks its live
         // input shape before replay, so changed branches cannot reuse stale data.
@@ -220,7 +224,9 @@ internal sealed class ScoFlatIncludePlan
                 var combined = new Tree { Root = root };
                 foreach (var item in prior.Ordered) combined.Record(item.Key, item.Value);
                 foreach (var item in tree.Ordered) combined.Record(item.Key, item.Value);
-                if (!combined.Truncated) { tree = combined; mergedTrees++; }
+                if (combined.Ordered.Count == prior.Ordered.Count)
+                { unchangedTrees++; return; }
+                tree = combined; mergedTrees++;
             }
             if (Publish(TreeKey(root), tree, tree.Bytes))
             {
@@ -322,7 +328,7 @@ internal sealed class ScoFlatIncludePlan
     {
         lock (gate) return new { hotHits, diskHits, misses, stores, refused, rows, savedSplits, savedNames,
             replayMs = replayTicks * 1000d / Stopwatch.Frequency, compileMs = compileTicks * 1000d / Stopwatch.Frequency,
-            keyHits, keyMisses, deferredWrites, mergedTrees, unchangedTrees, keyMemo = keyMemo.Report(), recentTrees = recentTrees.Report(), pending, pendingBytes, dropped, diskFailures, treeReads, treeHits, treeStores, treePlans, treeRefused, treeDirectHits, hot = hot.Report(), disk = disk.Report() };
+            keyHits, keyMisses, deferredWrites, mergedTrees, unchangedTrees, keyMemo = keyMemo.Report(), recentTrees = recentTrees.Report(), pending, pendingBytes, dropped, diskFailures, treeReads, treeHits, treeStores, treePlans, treeRefused, treeDirectHits, partialTrees, hot = hot.Report(), disk = disk.Report() };
     }
     internal void Stop() => Volatile.Write(ref stopped, 1);
 }

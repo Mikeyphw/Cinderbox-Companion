@@ -118,7 +118,7 @@ internal sealed class ScoResolutionRuntime
         {
             if (r.guards.Any(m => CpHookOwnership.HasForeign(m, Owner)))
             { Interlocked.Increment(ref r.rejectedScopes); return; }
-            scope = new(); Interlocked.Increment(ref r.scopes);
+            scope = __state ?? new(); Interlocked.Increment(ref r.scopes);
         }
         catch { scope = null; }
     }

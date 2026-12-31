@@ -80,7 +80,7 @@ internal sealed class ScoValueRuntime
         __state = scope; scope = null;
         if (active is not { } r) return;
         if (new CpHookOwnership.Snapshot().AnyForeign(r.guards, Owner)) { r.refused++; return; }
-        scope = new();
+        scope = __state ?? new(); // nested qualified updates share immutable provider/snapshot keys
     }
     private static Exception? ScopeFinalizer(Exception? __exception, ScoValueMemo? __state)
     { scope = __state; return __exception; }

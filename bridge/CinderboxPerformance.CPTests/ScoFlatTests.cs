@@ -81,6 +81,9 @@ internal static class ScoFlatTests
         Check(ScoFlatIncludePlan.Decode(bad, fields) == null, "invalid source ordinal refused");
         Check(ScoFlatIncludePlan.Decode(ScoFlatIncludePlan.Encode(plan), [new("Load", "B", null, null)]) == null, "changed source refused");
         string rootKey = cache.Key(fields)!;
+        var capacityTree = new ScoFlatIncludePlan.Tree();
+        for (int i = 0; i < 1025; i++) capacityTree.Record(i.ToString(), plan);
+        Check(capacityTree.Ordered.Count == 1024 && capacityTree.Truncated, "bounded wide recursive tree retains partial branches");
         var childFields = new[] { new ScoFlatIncludePlan.Input("Load", "child", null, null) };
         var childPlan = new ScoFlatIncludePlan.Plan(childFields, [new(0, false, "child", null, null, "Load child")]);
         string childKey = cache.Key(childFields)!;
@@ -117,6 +120,8 @@ internal static class ScoFlatTests
         var again = new ScoFlatIncludePlan.Tree();
         reopened.OpenTree(again, rootKey);
         Check(reopened.TryGet(otherKey, otherFields, out _, again), "in-process tree reused directly without disk read");
+        reopened.CompleteTree(again);
+        Check(again.Replay == null, "completed scope does not retain prior tree");
         Check(reopened.TryGet(childKey, childFields, out var warmed) && warmed!.Rows.SequenceEqual(childPlan.Rows) &&
             (long?)JObject.FromObject(reopened.Report())["treeHits"] == 2, "persisted recursive bundle warms descendant: " + JObject.FromObject(reopened.Report()));
         Check(reopened.TryGet(otherKey, otherFields, out var otherWarm) && otherWarm!.Rows.SequenceEqual(otherPlan.Rows),

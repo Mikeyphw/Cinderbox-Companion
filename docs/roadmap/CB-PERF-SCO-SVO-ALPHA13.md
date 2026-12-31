@@ -12,14 +12,17 @@ Changes (existing on-disk cache keys/formats preserved):
   without re-inserting or looking up every descendant in the global LRU.
   Live branch fields still must match exactly. Native CP executes dynamic
   Includes, inheritance, validation, constructor payloads and effects;
-  this is not a full replacement of the recursive PatchLoader.
+  this is not a full replacement of the recursive PatchLoader. Bounded
+  partial bundles retain useful observed branches rather than dropping whole
+  oversize graphs; no historical replay reference chains.
 - SCO11-HF04: mutual, exact alias-mutation ownership admission for the
   dependency and resolution adapters; real conflicting method/owner in
   refusal reports. The native ModTokenContext no-work fast path checks
   live HasNewTokens, exact immutable local providers and changed-token
-  dependents. Unknown providers or ownership yield to native. Normalized
-  delegate-dependent conditions remain native; no arbitrary normalizer
-  result memoization.
+  dependents. Unknown providers or ownership yield to native. Normalized conditions cache only exact invariant string operations or
+  straight-line CP wrappers verified by IL, with an independent budget and
+  per-method ownership checks. Arbitrary normalizers remain native. Nested qualified contexts reuse the
+  outer exact-identity/epoch memo; independent updates do not share it.
 - SVO06-HF03: for the pinned PBS build, file-byte proof acquired around a
   successful native map prewarm read permits reuse across an invalidation
   only when native restore would read identical disk content. PBS still

@@ -18,7 +18,9 @@ internal sealed class ScoStaticRuntime
     private MethodInfo? split, contains, contextUpdate;
     private ScoContextRuntime? contextSelection;
     [ThreadStatic] private static bool contextScope;
-    private long constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantOtherBypass, contextScopes;
+    private long constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantNormalizedEligible, constantOtherBypass, contextScopes;
+    private readonly Dictionary<MethodInfo, MethodInfo[]?> normalizers = new();
+    private readonly ScoConstantSetCache normalizedSets = new(512, 2L * 1024 * 1024, 4096);
     private MethodBase[] setGuards = [], hasModGuards = [];
     private Type? stringType, literalType, setType, tokenType, providerType, argumentType;
     private Func<object, bool>? ready, mutable, hasTokens;
@@ -185,12 +187,62 @@ internal sealed class ScoStaticRuntime
     private static Exception? ContextFinalizer(Exception? __exception, bool __state)
     { contextScope = __state; return __exception; }
 
-    private static bool ConstantPrefix(object? __0, object? __1, ref object __result, out string? __state)
+    // Accept only a direct invariant BCL string operation, or a straight-line
+    // CP wrapper whose IL loads only its string input and calls those exact
+    // operations. Captured state, culture-sensitive calls, branches, random
+    // providers and foreign patches cannot enter the normalized cache.
+    private static bool PureStringMethod(MethodInfo method) =>
+        method.DeclaringType == typeof(string) && !method.IsStatic && method.ReturnType == typeof(string) &&
+        method.GetParameters().Length == 0 && method.Name is "Trim" or "TrimStart" or "TrimEnd" or "ToLowerInvariant" or "ToUpperInvariant";
+
+    private static MethodInfo[]? InspectNormalizer(MethodInfo method)
+    {
+        if (PureStringMethod(method)) return [method];
+        if (method.Module.ModuleVersionId != new Guid("d26326d5-5063-4482-a4b9-474ca1d7f1b1") ||
+            method.ReturnType != typeof(string) || method.GetParameters().Length != 1 ||
+            method.GetParameters()[0].ParameterType != typeof(string)) return null;
+        var il = method.GetMethodBody()?.GetILAsByteArray();
+        if (il == null || il.Length < 2 || il.Length > 64 || il[0] != (method.IsStatic ? 0x02 : 0x03) || il[^1] != 0x2a) return null;
+        var calls = new List<MethodInfo> { method };
+        for (int i = 1; i < il.Length - 1;)
+        {
+            if (il[i] is not (0x28 or 0x6f) || i + 5 > il.Length - 1 ||
+                method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1)) is not MethodInfo called || !PureStringMethod(called)) return null;
+            calls.Add(called); i += 5;
+        }
+        return calls.ToArray();
+    }
+
+    private string? NormalizerKey(object candidate)
+    {
+        if (candidate is not Func<string, string> normalize || normalize.GetInvocationList().Length != 1) return null;
+        try
+        {
+            MethodInfo method = normalize.Method;
+            MethodInfo[]? guards;
+            lock (normalizers)
+            {
+                if (!normalizers.TryGetValue(method, out guards))
+                {
+                    guards = InspectNormalizer(method);
+                    if (normalizers.Count < 128) normalizers[method] = guards;
+                }
+            }
+            if (guards == null || guards.Any(Foreign)) return null;
+            if (method.DeclaringType == typeof(string) && normalize.Target != null) return null;
+            return method.Module.ModuleVersionId + ":" + method.MetadataToken + ":";
+        }
+        catch { return null; }
+    }
+
+    private static bool ConstantPrefix(object? __0, object? __1, ref object __result, out (string Key, bool Normalized)? __state)
     {
         __state = null;
         var r = active;
         if (r == null || !(CpIncludeRuntime.StaticConstantsScope || contextScope) || !r.constantsEnabled) return true;
-        if (__1 != null) { Interlocked.Increment(ref r.constantNormalizedBypass); return true; }
+        string? normalizer = __1 == null ? "" : r.NormalizerKey(__1);
+        if (normalizer == null) { Interlocked.Increment(ref r.constantNormalizedBypass); return true; }
+        if (__1 != null) Interlocked.Increment(ref r.constantNormalizedEligible);
         try
         {
             string? key;
@@ -207,19 +259,22 @@ internal sealed class ScoStaticRuntime
             }
             else { Interlocked.Increment(ref r.constantOtherBypass); return true; }
             if (key == null || key.Length > 4096) return true;
-            if (r.sets.TryGet(key, out var result)) { __result = result!; return false; }
-            __state = key;
+            bool normalized = __1 != null;
+            if (normalized) key = normalizer + key;
+            var cache = normalized ? r.normalizedSets : r.sets;
+            if (cache.TryGet(key, out var result)) { __result = result!; return false; }
+            __state = (key, normalized);
         }
         catch { __state = null; r.constantsEnabled = false; }
         return true;
     }
 
-    private static void ConstantPostfix(object __result, string? __state)
+    private static void ConstantPostfix(object __result, (string Key, bool Normalized)? __state)
     {
         var r = active;
         if (r?.constantsEnabled != true || __state == null || __result?.GetType() != r.setType ||
             __result is not IReadOnlySet<string> set) return;
-        try { r.sets.Put(__state, set); } catch { r.constantsEnabled = false; }
+        try { var state = __state.Value; (state.Normalized ? r.normalizedSets : r.sets).Put(state.Key, set); } catch { r.constantsEnabled = false; }
     }
 
     private static bool HasModPrefix(object __instance, object __0, object __1, ref object __result)
@@ -244,7 +299,7 @@ internal sealed class ScoStaticRuntime
         catch { r.hasModEnabled = false; return true; }
     }
 
-    internal object Report() => new { constantsEnabled, constantsReason, constantSets = sets.Report(), constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantOtherBypass, contextScopes, contextSelection = contextSelection?.Report(), hasModEnabled, hasModReason, native = ScoNativeOps.Report() };
+    internal object Report() => new { constantsEnabled, constantsReason, constantSets = sets.Report(), normalizedSets = normalizedSets.Report(), constantLiteralEligible, constantDynamicEligible, constantNormalizedBypass, constantNormalizedEligible, constantOtherBypass, contextScopes, contextSelection = contextSelection?.Report(), hasModEnabled, hasModReason, native = ScoNativeOps.Report() };
     private void Unpatch(MethodBase m) { try { harmony.Unpatch(m, HarmonyPatchType.All, Owner); } catch { } }
     internal void Stop()
     {

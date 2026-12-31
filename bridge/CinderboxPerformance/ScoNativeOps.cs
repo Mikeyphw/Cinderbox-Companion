@@ -126,9 +126,9 @@ internal static class ScoNativeOps
 
 // Constant condition results are the actual immutable CP set, obtained from
 // native first use. No normalized, configured or token-dependent values enter.
-internal sealed class ScoConstantSetCache
+internal sealed class ScoConstantSetCache(int initial = 2048, long budget = 12L * 1024 * 1024, int maxEntries = 32768)
 {
-    private readonly ScoRecent<IReadOnlySet<string>> entries = new(2048, 12L * 1024 * 1024, 32768);
+    private readonly ScoRecent<IReadOnlySet<string>> entries = new(initial, budget, maxEntries);
     private readonly object gate = new();
     private long hits, misses, stores;
     internal bool TryGet(string key, out IReadOnlySet<string>? value)
