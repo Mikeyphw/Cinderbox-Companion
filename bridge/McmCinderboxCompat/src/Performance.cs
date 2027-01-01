@@ -85,7 +85,7 @@ internal static class Performance
         Patch(h,Method(menuType,"BuildSidebarModList",0),post:nameof(SidebarBuilt));
         Patch(h,Method(menuType,"BuildSettingsList",0),post:nameof(SettingsBuilt));
         installed.Add("MCM-CB05: responsive fullscreen sizing / touch targets");
-        installed.Add("MCM-PERF02: retain stock viewport culling, measure sidebar construction (full row virtualization pending)");
+        
         installed.Add("MCM-PERF07/09: idle tick gate + phase diagnostics");
     }
     static MethodInfo? Method(Type? t,string n,int c)
@@ -291,5 +291,6 @@ internal static class Performance
             touchLayouts.Add(row,new TouchLayout{Applied=true});
         }
     }
-    internal static void Status()=>Bootstrap.Log($"Font registrations deferred={fontDeferred}, realized={fontLoaded}; layout-coalesced={layoutSkipped}; bounded cache trims={cacheTrim}; coalesced search requests={staleSearchSkipped}; draw depth={drawDepth}. Full virtual row construction and physical acceptance remain pending.");
+    internal static bool Drawing=>drawDepth>0;
+    internal static void Status()=>Bootstrap.Log($"Font registrations deferred={fontDeferred}, realized={fontLoaded}; layout-coalesced={layoutSkipped}; bounded cache trims={cacheTrim}; coalesced search requests={staleSearchSkipped}; draw depth={drawDepth}. Physical acceptance remains pending.");
 }

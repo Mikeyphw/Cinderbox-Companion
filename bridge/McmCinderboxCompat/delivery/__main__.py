@@ -4,6 +4,8 @@ from pathlib import Path
 from patch import patch,sha,EXPECTED,MVID,HELPER
 PATCHED="d229100b631a2be8dba11dc634ef212b22e86555b8dfd49c86e3c50a1e1f1086"
 HELPER_FILE=HELPER+".dll"
+PREVIOUS_HELPER="b49e1a4003d94b717f0d2d622ce01e0ad5b8c698d60f7a31902c1f5ad28ac5fd"
+PREVIOUS_RELEASE="MCM-CB-1.0.0-candidate"
 UID="palmhacker13.ModernConfigMenu"
 def resource(name):
     with zipfile.ZipFile(sys.argv[0]) as z:return z.read(name)
@@ -80,21 +82,27 @@ def main():
     if args.action=="apply":
         if current==PATCHED and helper.exists() and sha(helper.read_bytes())==expected_helper:
             print("Already installed.");return
-        if current!=EXPECTED:raise ValueError("unexpected DLL; no changes")
-        if helper.exists() and sha(helper.read_bytes())!=expected_helper:raise ValueError("conflicting helper DLL")
-        transformed=patch(dll)
+        if current not in (EXPECTED,PATCHED):raise ValueError("unexpected DLL; no changes")
+        state={"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":expected_helper,"release":manifest["release"]}
+        previous={**state,"helper":PREVIOUS_HELPER,"release":PREVIOUS_RELEASE}
+        prior=json.loads(journal.read_text()) if journal.exists() else None
+        existing=sha(helper.read_bytes()) if helper.exists() else None
+        if prior is not None and prior not in (previous,state):raise ValueError("previous release journal conflict")
+        if existing not in (None,expected_helper,PREVIOUS_HELPER):raise ValueError("conflicting helper DLL")
+        if existing==PREVIOUS_HELPER and prior not in (previous,state):raise ValueError("previous helper lacks verified journal")
+        if current==PATCHED and (prior is None or not backup.exists() or existing is None):
+            raise ValueError("patched installation lacks verified backup/journal/helper")
+        if prior is not None and not backup.exists():raise ValueError("journal lacks original backup")
+        if backup.exists() and sha(backup.read_bytes())!=EXPECTED:raise ValueError("backup conflict")
+        transformed=patch(dll) if current==EXPECTED else orig
         if sha(transformed)!=PATCHED:raise ValueError("patched hash mismatch")
         root.mkdir(parents=True,exist_ok=True)
-        if backup.exists():
-            if sha(backup.read_bytes())!=EXPECTED:raise ValueError("backup conflict")
-        else:atomic(backup,orig,0o600)
-        # Journal and backup precede helper and DLL publication. No live MCM DLL points
-        # to a missing helper even after an interruption between atomic renames.
-        state={"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":expected_helper,"release":manifest["release"]}
-        if journal.exists() and json.loads(journal.read_text())!=state:raise ValueError("previous release journal conflict")
+        if not backup.exists():atomic(backup,orig,0o600)
+        # Publish journal first. An interruption leaves either exact old or new helper;
+        # both are accepted on retry, never an unrecognized helper.
         atomic(journal,json.dumps(state,indent=2).encode(),0o600)
-        if not helper.exists():atomic(helper,data,dll.stat().st_mode)
-        atomic(dll,transformed,dll.stat().st_mode)
+        if existing!=expected_helper:atomic(helper,data,dll.stat().st_mode)
+        if current==EXPECTED:atomic(dll,transformed,dll.stat().st_mode)
         print("Installed. Backup:",backup)
         print("Physical test: open MCM, type in search, swipe, adjust a slider, exit, run mcm_cb_status.")
     elif args.action=="rollback":
@@ -102,7 +110,11 @@ def main():
         state=json.loads(journal.read_text())
         if state.get("target")!=str(target) or state.get("original")!=EXPECTED or sha(backup.read_bytes())!=EXPECTED:raise ValueError("backup identity mismatch")
         if current not in (EXPECTED,PATCHED):raise ValueError("installed DLL changed; refusing rollback")
-        if helper.exists() and sha(helper.read_bytes())!=state["helper"]:raise ValueError("helper changed; refusing rollback")
+        valid_states=(
+            {"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":expected_helper,"release":manifest["release"]},
+            {"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":PREVIOUS_HELPER,"release":PREVIOUS_RELEASE})
+        if state not in valid_states:raise ValueError("unrecognized rollback journal")
+        if helper.exists() and sha(helper.read_bytes()) not in (state["helper"],PREVIOUS_HELPER):raise ValueError("helper changed; refusing rollback")
         if current==PATCHED:atomic(dll,backup.read_bytes(),dll.stat().st_mode)
         if helper.exists():helper.unlink()
         print("Original DLL restored; rollback evidence retained.")

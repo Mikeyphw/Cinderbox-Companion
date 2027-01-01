@@ -22,7 +22,9 @@ public static class Bootstrap
     static readonly HashSet<string> warnings = new();
     static readonly List<string> installed = new();
     static bool active, direct, dispatching, down, ending, beginPending, overlayCapture, keyboardBroken, dropdownDragged;
-    static object? capturedDropdown;
+    static object? capturedDropdown, longTarget;
+    static long longStart;
+    static bool longConsumed;
     static int dropdownAnchor;
     static Task<string>? orphanKeyboard;
     static int x,y, startX,startY, releaseFrame, ticks, scaleEpoch, callbackThread;
@@ -119,6 +121,7 @@ public static class Bootstrap
             Patch(M("ModernConfigMenu.ModEntry"),"OnUpdateTicked",2,"BeforeTick","AfterTick",required:false);
             Patch(M("ModernConfigMenu.ModEntry"),"OnMenuChanged",2,post:"MenuChanged",required:false);
             Performance.Install(mcm,harmony,installed);
+            MobileUI.Install(mcm,harmony,installed,game);
             RegisterStatus();
             installed.Add("MCM-INTEROP01–03: exact input identity, optional runtime ABI, ownership/qualification reporting");
             Log("MCM compatibility candidate initialized: "+string.Join("; ",installed)+
@@ -267,6 +270,7 @@ public static class Bootstrap
         {
             var m=Menu();
             captureMenu=IsMenu(m)?m:null;
+            MobileUI.CancelTip(captureMenu);
             (x,y)=Normalize(rx,ry);startX=x;startY=y;
             overlayCapture=captureMenu==null&&ButtonBounds(x,y)!=null;
             if(captureMenu==null&&!overlayCapture)return;
@@ -278,6 +282,8 @@ public static class Bootstrap
                 if(InRect(Get(dropdown,"Bounds"),lx,ly)&&!InRect(Invoke(dropdown,"GetScrollbarTrackBounds"),lx,ly))
                     capturedDropdown=dropdown;
             }
+            longTarget=captureMenu!=null&&capturedDropdown==null?MobileUI.TouchTarget(captureMenu,x,y,Math.Max(.1,Num(Get(ui,"ActiveScale"),1))):null;
+            longStart=Stopwatch.GetTimestamp();longConsumed=false;
             down=true;beginPending=captureMenu!=null&&capturedDropdown==null;ending=false;releaseFrame=-1;
         }catch(Exception ex){ResetPointer();Warn("Touch begin: "+ex.GetBaseException().Message);}
     }
@@ -295,7 +301,7 @@ public static class Bootstrap
     static void ResetPointer()
     {
         down=ending=beginPending=overlayCapture=dispatching=false;
-        captureMenu=null;capturedDropdown=null;dropdownDragged=false;releaseFrame=-1;
+        captureMenu=null;capturedDropdown=null;longTarget=null;longConsumed=false;dropdownDragged=false;releaseFrame=-1;
     }
     static bool FilterClick()=>!active||!MenuTouch||dispatching;
     static bool FilterOverlay(ref bool __result)
@@ -309,7 +315,7 @@ public static class Bootstrap
     static class ButtonReader<TState,TButton>{internal static readonly ReadButton<TState,TButton> Read=typeof(TState).GetProperty("LeftButton",All)!.GetMethod!.CreateDelegate<ReadButton<TState,TButton>>();}
     static TButton PointerButton<TState,TButton>(ref TState state)
     {
-        if(MenuTouch)return (TButton)Enum.ToObject(typeof(TButton),down?1:0);
+        if(MenuTouch)return (TButton)Enum.ToObject(typeof(TButton),down&&!longConsumed&&longTarget==null?1:0);
         return ButtonReader<TState,TButton>.Read(ref state);
     }
     static MethodInfo? PointerReplacement(MethodInfo m)
@@ -341,7 +347,14 @@ public static class Bootstrap
         {
             if(!ReferenceEquals(observedMenu,__instance)){observedMenu=__instance;scaleEpoch++;Performance.MenuOpened(__instance);}
             if(captureMenu!=null&&!ReferenceEquals(captureMenu,__instance))ResetPointer();
-            if(beginPending&&ReferenceEquals(captureMenu,__instance))
+            if(longTarget!=null&&ReferenceEquals(captureMenu,__instance))
+            {
+                var scale=Math.Max(.1,Num(Get(ui,"ActiveScale"),1));
+                int gesture=MobileUI.Gesture(Stopwatch.GetElapsedTime(longStart).TotalMilliseconds,x-startX,y-startY,scale,ending);
+                if(gesture==2){longConsumed=MobileUI.LongPress(__instance,longTarget,x,y,scale);if(longConsumed)beginPending=false;longTarget=null;}
+                else if(gesture==1)longTarget=null;
+            }
+            if(beginPending&&longTarget==null&&!longConsumed&&ReferenceEquals(captureMenu,__instance))
             {
                 beginPending=false;dispatching=true;
                 try{Invoke(__instance,"receiveLeftClick",startX,startY,true);}finally{dispatching=false;}
@@ -382,11 +395,12 @@ public static class Bootstrap
                         if(!dropdownDragged&&ReferenceEquals(capturedDropdown,Get(__instance,"ActiveDropdownOverlay")))
                             Invoke(__instance,"receiveLeftClick",x,y,true);
                     }
-                    else Invoke(__instance,"releaseLeftClick",x,y);
+                    else if(!longConsumed) Invoke(__instance,"releaseLeftClick",x,y);
                 }
                 finally{dispatching=false;ending=false;capturedDropdown=null;}
             }
             Performance.AfterUpdate(__instance);
+            MobileUI.Update(__instance,down,longTarget!=null,keyboardTask!=null?keyboardBox:null);
         }catch(Exception ex){ResetPointer();Warn("MCM release: "+ex.GetBaseException().Message);}
     }
     static Exception? UpdateFault(Exception? __exception){if(__exception!=null)ResetPointer();return __exception;}
@@ -417,14 +431,15 @@ public static class Bootstrap
                 finally{dispatching=false;}
             }
             if(!down&&!ending&&ticks>releaseFrame)ResetPointer();
-            if(!IsMenu(m)&&observedMenu!=null){observedMenu=null;Performance.MenuClosed();}
+            if(!IsMenu(m)&&observedMenu!=null){observedMenu=null;Performance.MenuClosed();MobileUI.Closed();}
             if(keyboardTask!=null&&!ReferenceEquals(keyboardMenu,m))CancelKeyboard();
             if(orphanKeyboard?.IsCompleted==true){if(orphanKeyboard.IsFaulted)_=orphanKeyboard.Exception;orphanKeyboard=null;}
             if(direct)PublishZone(m);
+            MobileUI.Idle(IsMenu(m),Performance.Drawing);
         }catch(Exception ex){UnbindTouch();Warn("MCM touch disabled after tick failure: "+ex.GetBaseException().Message);}
     }
     static void MenuChanged(){if(active&&!ReferenceEquals(captureMenu,Menu())&&captureMenu!=null)ResetPointer();}
-    static void BeforeExit(){ResetPointer();CancelKeyboard();ClearZone();Performance.MenuClosed();observedMenu=null;}
+    static void BeforeExit(){ResetPointer();CancelKeyboard();ClearZone();Performance.MenuClosed();MobileUI.Closed();observedMenu=null;}
     static void PublishZone(object? menu)
     {
         if(zoneSet==null||zoneRemove==null||rectangle==null)return;
@@ -542,6 +557,6 @@ public static class Bootstrap
             Log($"Harmony ownership: {owned} MCM/guarded-font targets; {shared} shared. No external owner removed.");
         }catch(Exception ex){Warn("Ownership diagnostics: "+ex.GetBaseException().Message);}
         lock(times)foreach(var(k,v)in times)Log($"{k}: count={v.Count}, mean={v.Ticks*1000d/Stopwatch.Frequency/v.Count:F2}ms, max={v.Max*1000d/Stopwatch.Frequency:F2}ms");
-        Performance.Status();
+        Performance.Status();MobileUI.Status();
     }
 }

@@ -43,10 +43,10 @@ jobs:
       - name: Verify installer and package
         run: |
           python3 -m compileall -q bridge/McmCinderboxCompat/delivery
-          python3 bridge/McmCinderboxCompat/delivery/package.py bridge/McmCinderboxCompat/src/bin/Release/net10.0/McmCinderboxCompat.dll "$RUNNER_TEMP/MCM-CB-1.0.0-candidate.pyz"
-          python3 "$RUNNER_TEMP/MCM-CB-1.0.0-candidate.pyz" --help
+          python3 bridge/McmCinderboxCompat/delivery/package.py bridge/McmCinderboxCompat/src/bin/Release/net10.0/McmCinderboxCompat.dll "$RUNNER_TEMP/MCM-CB-1.1.0-candidate.pyz"
+          python3 "$RUNNER_TEMP/MCM-CB-1.1.0-candidate.pyz" --help
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: mcm-cb-candidate
-          path: ${{ runner.temp }}/MCM-CB-1.0.0-candidate.pyz
+          path: ${{ runner.temp }}/MCM-CB-1.1.0-candidate.pyz
           if-no-files-found: error
