@@ -35,19 +35,21 @@ internal static class NativeConsoleFixtures
         check(batch.Calls == 2, "resolved graphics overloads");
         var type = NativeMenuFactory.Build(typeof(FixtureMenu), typeof(SpriteBatch), typeof(Keys), typeof(Buttons), typeof(Rectangle));
         var messages = new List<(string,object?[])>();
-        var menu = (FixtureMenu)Activator.CreateInstance(type, new object[] { new Action<string,object?[]>((name,args) => messages.Add((name,args))) })!;
+        var menu = (FixtureMenu)Activator.CreateInstance(type, new object[] { new Action<string,object?[]>((name,args) => messages.Add((name,args))), 0,0,800,600 })!;
         menu.draw(batch); menu.receiveLeftClick(2,3,true); menu.receiveKeyPress(Keys.A); menu.receiveGamePadButton(Buttons.A);
         menu.receiveScrollWheelAction(-120); menu.gameWindowSizeChanged(new(0,0,1,1), new(0,0,2,2));
-        check(menu.Vanilla == 0 && messages.Count == 6 && messages[0].Item1 == "draw"
+        check(menu.width == 800 && menu.height == 600 && menu.Vanilla == 0 && messages.Count == 6 && messages[0].Item1 == "draw"
             && ReferenceEquals(messages[0].Item2[0], batch) && (int)messages[1].Item2[0]! == 2
             && (Keys)messages[2].Item2[0]! == Keys.A, "runtime native subclass dispatch");
+        NativeConsoleLifecycleFixtures.Run(check);
         Console.WriteLine("CB_SC10_NATIVE_CONSOLE_FIXTURES_PASS");
     }
 }
 public class FixtureMenu
 {
     public int Vanilla;
-    public FixtureMenu(int x,int y,int w,int h,bool close) { }
+    public int xPositionOnScreen, yPositionOnScreen, width, height;
+    public FixtureMenu(int x,int y,int w,int h,bool close) { xPositionOnScreen=x; yPositionOnScreen=y; width=w; height=h; }
     public virtual void draw(SpriteBatch b) => Vanilla++;
     public virtual void receiveLeftClick(int x,int y,bool sound=true) => Vanilla++;
     public virtual void receiveKeyPress(Keys k) => Vanilla++;
@@ -71,8 +73,8 @@ namespace Microsoft.Xna.Framework
 }
 namespace Microsoft.Xna.Framework.Input
 {
-    public enum Keys { A }
-    public enum Buttons { A }
+    public enum Keys { A, H, E, L, P, Enter, Escape }
+    public enum Buttons { A, B }
 }
 namespace Microsoft.Xna.Framework.Graphics
 {

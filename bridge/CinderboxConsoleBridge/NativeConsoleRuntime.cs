@@ -137,7 +137,8 @@ internal sealed class NativeConsoleRuntime : IDisposable
         if (menu != null || !CanOpen(owner)) return;
         titleSession = owner != null && titleType.IsInstanceOfType(owner);
         parent = owner; scroll = focus = 0; controls.Clear(); lastRead = 0;
-        var created = Activator.CreateInstance(nativeType, new object[] { new Action<string, object?[]>(Dispatch) })!;
+        var v = gfx.View();
+        var created = Activator.CreateInstance(nativeType, new object[] { new Action<string, object?[]>(Dispatch), v.X, v.Y, v.W, v.H })!;
         try
         {
             if (titleSession) NativeConsoleGraphics.Set(subMenu, null, created);
@@ -202,7 +203,13 @@ internal sealed class NativeConsoleRuntime : IDisposable
                 case "receiveScrollWheelAction": Scroll(Math.Sign((int)args[0]!) * 3); break;
                 case "receiveKeyPress": Key(args[0]!.ToString()!); break;
                 case "receiveGamePadButton": Pad(args[0]!.ToString()!); break;
-                case "gameWindowSizeChanged": controls.Clear(); focus = 0; break;
+                case "gameWindowSizeChanged":
+                    var v = gfx.View();
+                    NativeConsoleGraphics.Set(gfx.Member(menu!.GetType(), "xPositionOnScreen"), menu, v.X);
+                    NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "yPositionOnScreen"), menu, v.Y);
+                    NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "width"), menu, v.W);
+                    NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "height"), menu, v.H);
+                    controls.Clear(); focus = 0; break;
             }
         }
         catch { Report("native_console_ui_failed"); Close(); }
@@ -355,7 +362,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
         if (keyHeight > 0)
         {
             int kh = keyHeight;
-            foreach (string alphabet in new[] { "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm" })
+            foreach (string alphabet in new[] { shift ? "!@#$%^&*()" : "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm" })
             {
                 var entries = alphabet.Select(c => (shift ? char.ToUpperInvariant(c).ToString() : c.ToString(),
                     (Action)(() => model.Append(shift ? char.ToUpperInvariant(c).ToString() : c.ToString())))).ToArray();

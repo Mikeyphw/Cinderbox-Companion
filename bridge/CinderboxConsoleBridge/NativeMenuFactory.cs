@@ -17,10 +17,11 @@ internal static class NativeMenuFactory
         var type = assembly.DefineDynamicModule("NativeMenu").DefineType("CinderboxNativeConsoleMenu", TypeAttributes.Public | TypeAttributes.Sealed, menu);
         var callbackType = typeof(Action<string, object[]>);
         var callback = type.DefineField("callback", callbackType, FieldAttributes.Private | FieldAttributes.InitOnly);
-        var constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [callbackType]);
+        var constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [callbackType, typeof(int), typeof(int), typeof(int), typeof(int)]);
         var il = constructor.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
-        for (int i = 0; i < 5; i++) il.Emit(OpCodes.Ldc_I4_0);
+        for (int i = 2; i <= 5; i++) il.Emit(OpCodes.Ldarg, i);
+        il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Call, ctor);
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Stfld, callback); il.Emit(OpCodes.Ret);
 

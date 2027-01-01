@@ -87,12 +87,22 @@ namespace StardewModdingAPI
     public static class Context
     {
         public static bool IsWorldReady { get; set; } = true;
+        public static bool IsPlayerFree { get; set; } = true;
         public static int ScreenId { get; set; }
     }
 }
 namespace StardewValley
 {
-    public static class Game1 { public static Menus.ChatBox? chatBox; }
+    public static class Game1
+    {
+        public static Menus.ChatBox? chatBox;
+        public static Menus.IClickableMenu? activeClickableMenu;
+        public static Microsoft.Xna.Framework.Rectangle uiViewport = new(0,0,800,600);
+        public static Microsoft.Xna.Framework.Graphics.SpriteFont smallFont = new();
+        public static Microsoft.Xna.Framework.Graphics.Texture2D staminaRect = new();
+        public static int getMouseX(bool ui=true) => 20;
+        public static int getMouseY(bool ui=true) => 20;
+    }
 }
 namespace StardewValley.Menus
 {
