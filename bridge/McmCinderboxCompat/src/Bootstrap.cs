@@ -21,7 +21,10 @@ public static class Bootstrap
     static readonly Dictionary<string,(long Count,long Ticks,long Max)> times = new();
     static readonly HashSet<string> warnings = new();
     static readonly List<string> installed = new();
-    static bool active, direct, dispatching, down, ending, beginPending, overlayCapture, keyboardBroken;
+    static bool active, direct, dispatching, down, ending, beginPending, overlayCapture, keyboardBroken, dropdownDragged;
+    static object? capturedDropdown;
+    static int dropdownAnchor;
+    static Task<string>? orphanKeyboard;
     static int x,y, startX,startY, releaseFrame, ticks, lastReport, scaleEpoch, callbackThread;
     static object? captureMenu, observedMenu, keyboardBox, keyboardMenu, pendingKeyboard;
     static Task<string>? keyboardTask;
@@ -70,7 +73,8 @@ public static class Bootstrap
             preRemove=Method(hook,"RemoveSimplePreInputHandler",typeof(Func<bool>));
             harmony=new Harmony(Owner); active=true; releaseFrame=-1;
             // Native input admission is all-or-nothing. Desktop and unsupported ABI retain originals.
-            BindTouch();
+            if(zoneSet!=null&&zoneRemove!=null)BindTouch();
+            else Warn("Native touch disabled: reversible exclusion zone ABI missing.");
             if (direct)
             {
                 try
@@ -87,14 +91,14 @@ public static class Bootstrap
                         (Ns+"Controls.ButtonControl","Draw",1),
                     })
                         Patch(M(type),name,count,trans:"PointerTranspiler", required:false);
-                    // Additional mouse coordinate readers: replace only MCM call sites, never global Game1 input.
-                    foreach(var t in mcm.GetTypes().Where(t=>t.Namespace?.StartsWith(Ns)==true))
-                        foreach(var method in t.GetMethods(All|BindingFlags.DeclaredOnly).Where(v=>v.GetMethodBody()!=null && !v.ContainsGenericParameters))
-                        {
-                            if (method.Name=="Update" && (t.FullName==Ns+"Input.InputRouter"||t.FullName==Ns+"Containers.ScrollView"||t.FullName==Ns+"Controls.SliderControl")) continue;
-                            if (method.Name=="Draw" && t.FullName==Ns+"Controls.ButtonControl") continue;
-                            if (HasPointerCalls(method)) PatchMethod(method,trans:"PointerTranspiler",required:false);
-                        }
+                    // Exact additional call sites from the audited build. Do not scan or JIT unrelated MCM methods.
+                    foreach(var (type,name,count) in new[]{
+                        (Ns+"UI.ModernConfigMenuUI","DrawThemedTooltip",2),
+                        (Ns+"Input.InputRouter","HandleScroll",1),
+                        (Ns+"Controls.KeybindControl","Update",1),
+                        (Ns+"Controls.TextboxControl","get_Tooltip",0),
+                        (Ns+"Controls.TextboxControl","Draw",1)})
+                        Patch(M(type),name,count,trans:"PointerTranspiler",required:false);
                     installed.Add("MCM-CB01/03/04/06/07: native pointer and ownership");
                 }
                 catch(Exception ex)
@@ -116,6 +120,7 @@ public static class Bootstrap
             Patch(M("ModernConfigMenu.ModEntry"),"OnMenuChanged",2,post:"MenuChanged",required:false);
             Performance.Install(mcm,harmony,installed);
             RegisterStatus();
+            installed.Add("MCM-INTEROP01–03: exact input identity, optional runtime ABI, ownership/qualification reporting");
             Log("MCM compatibility candidate initialized: "+string.Join("; ",installed)+
                 $"; direct={direct}; native keyboard={keyboardShow!=null}; zone={zoneSet!=null && zoneRemove!=null}");
         }
@@ -170,20 +175,6 @@ public static class Bootstrap
     static bool IsMenu(object? o)=>o!=null&&ui?.IsInstanceOfType(o)==true;
     static object? Overlay()=>Get(entry,"ButtonOverlay");
     static object? Config()=>Get(entry,"Config");
-    static bool HasPointerCalls(MethodInfo m)
-    {
-        // Token matches are only a prefilter. The Harmony transpiler matches exact operand identities.
-        var il=m.GetMethodBody()?.GetILAsByteArray();if(il==null)return false;
-        for(int i=0;i+4<il.Length;i++)
-        {
-            if(il[i]!=0x28&&il[i]!=0x6f)continue;
-            try
-            {
-                if(m.Module.ResolveMethod(BitConverter.ToInt32(il,i+1)) is MethodInfo k && PointerReplacement(k)!=null)return true;
-            }catch{}
-        }
-        return false;
-    }
     static void Patch(Type? type,string name,int count,string? pre=null,string? post=null,string? trans=null,string? final=null,bool required=true)
     {
         var matches=type?.GetMethods(All|BindingFlags.DeclaredOnly).Where(m=>m.Name==name&&m.GetParameters().Length==count).ToArray();
@@ -234,7 +225,21 @@ public static class Bootstrap
     {
         var scale=Num(Get(Get(game,"options"),"uiScale"),1);
         if(!double.IsFinite(scale)||scale<0.1||scale>10)scale=1;
-        return ((int)Math.Floor(rawX/scale),(int)Math.Floor(rawY/scale));
+        double uiX=rawX/scale,uiY=rawY/scale;
+        if(captureMenu!=null && Get(ui,"ActiveTransform") is object matrix)
+        {
+            var normal=Num(Get(ui,"ActiveScale"),1);
+            var mx=Num(Get(matrix,"M11")),my=Num(Get(matrix,"M22"));
+            var tx=Num(Get(matrix,"M41")),ty=Num(Get(matrix,"M42"));
+            if(Math.Abs(Num(Get(matrix,"M12")))<0.0001 && Math.Abs(Num(Get(matrix,"M21")))<0.0001 &&
+               mx>0.01 && my>0.01 && double.IsFinite(mx+my+tx+ty+normal))
+            {
+                // InputRouter itself divides by ActiveScale. Feed pre-divided coordinates,
+                // so transition scale/translation are inverted exactly once.
+                uiX=(uiX-tx)/mx*normal;uiY=(uiY-ty)/my*normal;
+            }
+        }
+        return ((int)Math.Floor(uiX),(int)Math.Floor(uiY));
     }
     static bool InRect(object? rect,int px,int py)
     {
@@ -257,11 +262,20 @@ public static class Bootstrap
         if(!active||!direct||!OnGameThread||down||ending||keyboardTask!=null)return;
         try
         {
-            (x,y)=Normalize(rx,ry);startX=x;startY=y;
             var m=Menu();
-            captureMenu=IsMenu(m)?m:null;overlayCapture=captureMenu==null&&ButtonBounds(x,y)!=null;
+            captureMenu=IsMenu(m)?m:null;
+            (x,y)=Normalize(rx,ry);startX=x;startY=y;
+            overlayCapture=captureMenu==null&&ButtonBounds(x,y)!=null;
             if(captureMenu==null&&!overlayCapture)return;
-            down=true;beginPending=captureMenu!=null;ending=false;releaseFrame=-1;
+            capturedDropdown=null;dropdownDragged=false;dropdownAnchor=y;
+            if(captureMenu!=null&&Get(captureMenu,"ActiveDropdownOverlay") is object dropdown&&Get(dropdown,"IsScrollable") is true)
+            {
+                var scale=Num(Get(ui,"ActiveScale"),1);
+                int lx=(int)(x/Math.Max(0.1,scale)),ly=(int)(y/Math.Max(0.1,scale));
+                if(InRect(Get(dropdown,"Bounds"),lx,ly)&&!InRect(Invoke(dropdown,"GetScrollbarTrackBounds"),lx,ly))
+                    capturedDropdown=dropdown;
+            }
+            down=true;beginPending=captureMenu!=null&&capturedDropdown==null;ending=false;releaseFrame=-1;
         }catch(Exception ex){ResetPointer();Warn("Touch begin: "+ex.GetBaseException().Message);}
     }
     static void Held(int rx,int ry,int _)
@@ -278,7 +292,7 @@ public static class Bootstrap
     static void ResetPointer()
     {
         down=ending=beginPending=overlayCapture=dispatching=false;
-        captureMenu=null;releaseFrame=-1;
+        captureMenu=null;capturedDropdown=null;dropdownDragged=false;releaseFrame=-1;
     }
     static bool FilterClick()=>!active||!MenuTouch||dispatching;
     static bool FilterOverlay(ref bool __result)
@@ -329,6 +343,23 @@ public static class Bootstrap
                 beginPending=false;dispatching=true;
                 try{Invoke(__instance,"receiveLeftClick",startX,startY,true);}finally{dispatching=false;}
             }
+            if(capturedDropdown!=null)
+            {
+                if(!ReferenceEquals(capturedDropdown,Get(__instance,"ActiveDropdownOverlay")))ResetPointer();
+                else
+                {
+                    var scale=Math.Max(0.1,Num(Get(ui,"ActiveScale"),1));
+                    if(Math.Abs(y-startY)>12*scale)dropdownDragged=true;
+                    var threshold=36*scale;
+                    if(dropdownDragged&&Math.Abs(y-dropdownAnchor)>=threshold)
+                    {
+                        var dir=y<dropdownAnchor?-1:1;
+                        int steps=Math.Min(8,(int)(Math.Abs(y-dropdownAnchor)/threshold));
+                        for(int i=0;i<steps;i++)Invoke(capturedDropdown,"Scroll",dir);
+                        dropdownAnchor+=(int)(dir*steps*threshold);
+                    }
+                }
+            }
             // Release state is exposed only after one held final-position update.
             Performance.BeforeUpdate(__instance);
         }catch(Exception ex){ResetPointer();Warn("MCM input update: "+ex.GetBaseException().Message);}
@@ -341,7 +372,16 @@ public static class Bootstrap
             if(ending&&ReferenceEquals(captureMenu,__instance))
             {
                 down=false;releaseFrame=ticks+1;dispatching=true;
-                try{Invoke(__instance,"releaseLeftClick",x,y);}finally{dispatching=false;ending=false;}
+                try
+                {
+                    if(capturedDropdown!=null)
+                    {
+                        if(!dropdownDragged&&ReferenceEquals(capturedDropdown,Get(__instance,"ActiveDropdownOverlay")))
+                            Invoke(__instance,"receiveLeftClick",x,y,true);
+                    }
+                    else Invoke(__instance,"releaseLeftClick",x,y);
+                }
+                finally{dispatching=false;ending=false;capturedDropdown=null;}
             }
             Performance.AfterUpdate(__instance);
         }catch(Exception ex){ResetPointer();Warn("MCM release: "+ex.GetBaseException().Message);}
@@ -376,8 +416,9 @@ public static class Bootstrap
             if(!down&&!ending&&ticks>releaseFrame)ResetPointer();
             if(!IsMenu(m)&&observedMenu!=null){observedMenu=null;Performance.MenuClosed();}
             if(keyboardTask!=null&&!ReferenceEquals(keyboardMenu,m))CancelKeyboard();
+            if(orphanKeyboard?.IsCompleted==true){if(orphanKeyboard.IsFaulted)_=orphanKeyboard.Exception;orphanKeyboard=null;}
             if(direct)PublishZone(m);
-        }catch(Exception ex){ResetPointer();Warn("MCM tick: "+ex.GetBaseException().Message);}
+        }catch(Exception ex){UnbindTouch();Warn("MCM touch disabled after tick failure: "+ex.GetBaseException().Message);}
     }
     static void MenuChanged(){if(active&&!ReferenceEquals(captureMenu,Menu())&&captureMenu!=null)ResetPointer();}
     static void BeforeExit(){ResetPointer();CancelKeyboard();ClearZone();Performance.MenuClosed();observedMenu=null;}
@@ -439,6 +480,7 @@ public static class Bootstrap
                 return true;
             }
             if(Get(__instance,"ShowVirtualKeyboard") is not true||!IsMenu(Menu()))return true;
+            if(orphanKeyboard!=null&&!orphanKeyboard.IsCompleted)return false;
             keyboardInitial=Get(__instance,"Text") as string??"";
             keyboardTask=keyboardShow.Invoke(null,new object[]{"Modern Config Menu","Enter text",keyboardInitial,false}) as Task<string>;
             if(keyboardTask==null){keyboardBroken=true;return true;}
@@ -450,6 +492,8 @@ public static class Bootstrap
     static void CancelKeyboard()
     {
         if(keyboardBox!=null)try{Set(keyboardBox,"IsEditingInVirtualKeyboard",false);}catch{}
+        if(keyboardTask!=null&&!keyboardTask.IsCompleted)orphanKeyboard=keyboardTask;
+        else if(keyboardTask?.IsFaulted==true)_=keyboardTask.Exception;
         keyboardBox=keyboardMenu=null;keyboardTask=null;pendingKeyboard=null;keyboardFallback=false;
     }
     internal static void Record(string key,long start)
@@ -470,6 +514,19 @@ public static class Bootstrap
     {
         Log($"direct={direct}; keyboard={keyboardShow!=null&&!keyboardBroken}; zone={publishedZone!=null}; MCM menu={IsMenu(Menu())}; warnings={warnings.Count}; scale epoch={scaleEpoch}");
         Log(string.Join("; ",installed));
+        try
+        {
+            var methods=harmony?.GetPatchedMethods().ToArray()??Array.Empty<MethodBase>();
+            int owned=0,shared=0;
+            foreach(var method in methods)
+            {
+                var info=Harmony.GetPatchInfo(method);
+                if(info?.Owners.Contains(Owner)!=true)continue;
+                owned++;
+                if(info.Owners.Any(o=>o!=Owner)){shared++;Log($"Shared Harmony target: {method.DeclaringType?.Name}.{method.Name} [{string.Join(",",info.Owners)}]");}
+            }
+            Log($"Harmony ownership: {owned} MCM/guarded-font targets; {shared} shared. No external owner removed.");
+        }catch(Exception ex){Warn("Ownership diagnostics: "+ex.GetBaseException().Message);}
         lock(times)foreach(var(k,v)in times)Log($"{k}: count={v.Count}, mean={v.Ticks*1000d/Stopwatch.Frequency/v.Count:F2}ms, max={v.Max*1000d/Stopwatch.Frequency:F2}ms");
         Performance.Status();
     }

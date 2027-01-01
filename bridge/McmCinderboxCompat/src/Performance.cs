@@ -75,6 +75,7 @@ internal static class Performance
         // Search scheduling already runs on Task.Run. Coalesce requests while the stock task owns its result slot.
         Patch(h,Method(menuType,"TriggerAsyncSearch",1),pre:nameof(SearchPrefix));
         Patch(h,Method(menuType,"MarkSearchIndexDirty",0),post:nameof(SearchInvalidated));
+        Patch(h,Method(menuType,"update",1),trans:nameof(SearchCompletionTranspiler));
         installed.Add("MCM-PERF08: latest-query search coalescing");
         foreach(var (t,n,argc) in new[]{
             (N+"UI.ModernConfigMenuUI","BuildSidebarModList",0),(N+"UI.ModernConfigMenuUI","BuildSettingsList",0),
@@ -199,27 +200,52 @@ internal static class Performance
         var s=searches.GetValue(__instance,_=>new SearchState());
         if(Get(__instance,"IsSearchTaskRunning") is true){s.Pending=Get(__instance,"SearchQuery") as string;s.Stale=true;}
     }
+    static IEnumerable<CodeInstruction> SearchCompletionTranspiler(IEnumerable<CodeInstruction> codes)
+    {
+        // The audited worker writes PendingSearchResults, then SearchTaskCompleted,
+        // and finally clears IsSearchTaskRunning. Preserve that publication protocol.
+        CodeInstruction? prefix=null;
+        foreach(var c in codes)
+        {
+            if(c.opcode==OpCodes.Volatile){if(prefix!=null)yield return prefix;prefix=c;continue;}
+            if(c.opcode==OpCodes.Ldfld&&c.operand is FieldInfo f&&f.DeclaringType==menuType&&f.Name=="SearchTaskCompleted"&&f.FieldType==typeof(bool))
+            {
+                if(prefix!=null){c.labels.InsertRange(0,prefix.labels);c.blocks.InsertRange(0,prefix.blocks);prefix=null;}
+                c.opcode=OpCodes.Call;c.operand=typeof(Performance).GetMethod(nameof(SearchCompletionAllowed),All);
+            }
+            else if(prefix!=null){yield return prefix;prefix=null;}
+            yield return c;
+        }
+        if(prefix!=null)yield return prefix;
+    }
+    static bool SearchCompletionAllowed(object menu)
+    {
+        System.Threading.Thread.MemoryBarrier();
+        bool ready=Get(menu,"SearchTaskCompleted") is true;
+        return ready&&(!searches.TryGetValue(menu,out var state)||!state.Stale);
+    }
     internal static void BeforeUpdate(object menu)
     {
         // Wait for stock completion before scheduling the latest request. No concurrent
         // writes to MCM's result slot and no live game access on worker threads.
-        if(searches.TryGetValue(menu,out var s)&&s.Stale&&Get(menu,"SearchTaskCompleted") is true)
+        if(searches.TryGetValue(menu,out var s)&&s.Stale&&Get(menu,"SearchTaskCompleted") is true&&Get(menu,"IsSearchTaskRunning") is false)
         {
-            // Original update consumes the completion and clears IsSearchTaskRunning.
-            // Preserve original collection and completion protocol; request latest after it finishes.
-            s.Pending=Get(menu,"SearchQuery") as string??s.Pending;
+            var query=Get(menu,"SearchQuery") as string??s.Pending;
+            Set(menu,"SearchTaskCompleted",false);Set(menu,"PendingSearchResults",null);
+            s.Stale=false;s.Pending=null;
+            if(Get(menu,"IsSearchActive") is true&&query!=null)Bootstrap.Invoke(menu,"TriggerAsyncSearch",query);
         }
         layoutEpoch++; // only coalesce within one UI update, not across mutable frames
     }
     internal static void AfterUpdate(object menu)
     {
-        if(searches.TryGetValue(menu,out var s)&&s.Pending!=null&&Get(menu,"IsSearchTaskRunning") is false)
+        if(searches.TryGetValue(menu,out var s)&&s.Pending!=null&&Get(menu,"IsSearchTaskRunning") is false&&Get(menu,"SearchTaskCompleted") is not true)
         {
             var query=Get(menu,"SearchQuery") as string??s.Pending;
             s.Pending=null;s.Stale=false;
             Bootstrap.Invoke(menu,"TriggerAsyncSearch",query);
         }
-        if(++tick%120==0)TrimTextCaches();
+        if(++tick%120==0&&Get(menu,"ActiveModal")==null)TrimTextCaches();
     }
     internal static void MenuOpened(object menu){currentMenu=menu;layoutEpoch++;firstMenu=false;}
     internal static void MenuClosed(){currentMenu=null;layoutEpoch++;sampler=null;TrimTextCaches();}

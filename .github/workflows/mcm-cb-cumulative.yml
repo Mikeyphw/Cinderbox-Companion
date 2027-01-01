@@ -38,6 +38,8 @@ jobs:
           PY
       - name: Build compatibility assembly
         run: dotnet build bridge/McmCinderboxCompat/src/McmCinderboxCompat.csproj -c Release -p:HarmonyDir="$RUNNER_TEMP/refs"
+      - name: Managed regression fixtures
+        run: dotnet run --project bridge/McmCinderboxCompat/tests/Compat.Tests.csproj -c Release -p:HarmonyDir="$RUNNER_TEMP/refs"
       - name: Verify installer and package
         run: |
           python3 -m compileall -q bridge/McmCinderboxCompat/delivery
