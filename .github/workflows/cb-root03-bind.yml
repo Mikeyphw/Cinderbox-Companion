@@ -1,0 +1,33 @@
+name: CB-ROOT03 bind qualification
+on:
+  pull_request:
+    paths:
+      - 'scripts/cb_root03_bind*'
+      - 'scripts/cb_root02*'
+      - 'scripts/devtool/test_cbroot0*.py'
+      - 'scripts/bridge/package_root03_bind.py'
+      - 'docs/roadmap/CB-ROOT03-BIND01.md'
+      - '.github/workflows/cb-root03-bind.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate receipt parser and shell syntax
+        run: |
+          sh -n scripts/cb_root03_bind_device.sh
+          sh -n scripts/cb_root02_device.sh
+          python3 -m unittest discover -s scripts/devtool -p 'test_cbroot0*.py'
+      - name: Build deterministic zipapp
+        run: |
+          python3 scripts/bridge/package_root03_bind.py --output dist/CB-ROOT03-BIND01.pyz
+          python3 dist/CB-ROOT03-BIND01.pyz --help
+          cd dist
+          sha256sum CB-ROOT03-BIND01.pyz > CB-ROOT03-BIND01.pyz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CB-ROOT03-BIND01
+          path: dist/CB-ROOT03-BIND01.pyz*

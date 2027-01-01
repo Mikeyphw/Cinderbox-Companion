@@ -1,0 +1,158 @@
+#!/system/bin/sh
+# Invoked as verified embedded bytes in a sandboxed namespace, not from shared storage.
+# Only Android user 0, Cinderbox's exact launcher process, and the R3 synthetic probe.
+set -eu
+pkg=com.game.cinderbox
+target=/storage/emulated/0/StardewValley/desktop/Mods
+log=/storage/emulated/0/StardewValley/desktop/ErrorLogs/SMAPI-latest.txt
+emit() { printf 'CB_BIND01\t%s\t%s\n' "$1" "$2"; }
+die() { emit error "$1"; exit 2; }
+num() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
+[ "$(id -u)" = 0 ] || die ROOT_REQUIRED
+[ "$#" = 8 ] || die ARGUMENTS
+phase=$1 pid=$2 start=$3 uid=$4 ns=$5 token=$6 nonce=$7 capture_script=$8
+case "$phase" in inspect|test) ;; *) die PHASE;; esac
+for n in "$pid" "$start" "$uid"; do num "$n" || die IDENTITY; done
+[ "$uid" -ge 10000 ] && [ "$uid" -lt 100000 ] || die USER_0_ONLY
+[ "${#token}" = 32 ] && [ "${#nonce}" = 16 ] || die TOKEN
+case "$token$nonce" in *[!0123456789abcdef]*) die TOKEN;; esac
+printf '%s\n' "$ns" | grep -Eq '^mnt:\[[0-9]+\]$' || die NAMESPACE
+parent=/data/user/0/$pkg/files
+fixture=$parent/cb-root02-$token
+source=$parent/cb-bind01-$nonce
+store=$fixture/store
+link=$source/CinderboxRootProbe02
+proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
+proc_uid() { awk '/^Uid:/ {print $2 ":" $3}' "/proc/$1/status" 2>/dev/null; }
+identity() {
+    [ "$(proc_start "$pid")" = "$start" ] && [ "$(proc_uid "$pid")" = "$uid:$uid" ] &&
+    [ "$(readlink "/proc/$pid/ns/mnt")" = "$ns" ] &&
+    [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -1)" = "$pkg" ]
+}
+launcher_only() {
+    activities=$(dumpsys activity activities) || return 1
+    printf '%s\n' "$activities" | grep -E "com\.game\.cinderbox/(com\.game\.cinderbox)?\.?(launcher\.LauncherActivity)" >/dev/null || return 1
+    # No game activity may already exist, resumed or paused, in this task.
+    ! printf '%s\n' "$activities" | grep -E "com\.game\.cinderbox/[^ ]*MainActivity" >/dev/null
+}
+# Kernel threads have no userspace command line. An unreadable live userspace
+# namespace is ambiguous and blocks mounting; do not assume it is separate.
+exclusive() {
+    self=$$
+    for p in /proc/[0-9]*; do
+        n=${p##*/}; [ "$n" = "$self" ] && continue
+        [ -r "$p/cmdline" ] || { [ ! -d "$p" ] && continue; emit unverifiable_pid "$n"; return 1; }
+        name=$(tr '\000' '\n' < "$p/cmdline" 2>/dev/null | head -1) || :
+        [ -n "$name" ] || continue
+        pn=$(readlink "$p/ns/mnt" 2>/dev/null) || { [ ! -d "$p" ] && continue; emit unverifiable_pid "$n"; return 1; }
+        [ "$pn" = "$ns" ] || continue
+        who=$(proc_uid "$n" || :)
+        [ "$who" = "$uid:$uid" ] || { emit foreign_namespace_pid "$n"; return 1; }
+        case "$name" in "$pkg"|"$pkg":*) ;; *) emit foreign_namespace_pid "$n"; return 1;; esac
+    done
+}
+exact_mount() { awk -v t="$target" '$5==t {print $1}' /proc/self/mountinfo; }
+children_mount() { awk -v t="$target/" 'index($5,t)==1 {print $1}' /proc/self/mountinfo; }
+covering_mount() {
+    awk -v t="$target" '$5=="/" || index(t,$5 "/")==1 {if(length($5)>best){best=length($5);line=$0}} END {if(best)print line;else exit 1}' /proc/self/mountinfo
+}
+node() { stat -Lc '%d:%i' "$1"; }
+context() { ls -ldZ "$1" | awk '{for(i=1;i<=NF;i++)if($i~/^u:object_r:app_data_file:s0(:c[0-9]+(,c[0-9]+)*)?$/){print $i;n++}} END{if(n!=1)exit 1}'; }
+[ "$(getenforce)" = Enforcing ] || die SELINUX_NOT_ENFORCING
+identity || die PROCESS_CHANGED
+[ "$(readlink /proc/self/ns/mnt)" = "$ns" ] || die WRONG_NAMESPACE
+init_ns=$(readlink /proc/1/ns/mnt) || die INIT_NAMESPACE_UNKNOWN
+[ -n "$init_ns" ] && [ "$ns" != "$init_ns" ] || die INIT_NAMESPACE
+launcher_only || die OPEN_LAUNCHER_ONLY
+exclusive || die NAMESPACE_NOT_EXCLUSIVE
+[ -d "$target" ] && [ ! -L "$target" ] || die REAL_MODS_NOT_DIRECTORY
+[ "$(readlink -f "$target")" = "$target" ] || die TARGET_ALIAS_UNPROVEN
+[ -z "$(exact_mount)" ] && [ -z "$(children_mount)" ] || die EXISTING_OR_NESTED_MOUNT
+cover=$(covering_mount) || die COVERING_MOUNT_UNKNOWN
+printf '%s\n' "$cover" | awk '{for(i=7;i<=NF&&$i!="-";i++)if($i~/^shared:/)exit 1}' || die SHARED_PROPAGATION
+[ -d "$fixture/mods" ] && [ -d "$store" ] && [ ! -L "$store" ] || die FIXTURE_MISSING
+[ "$(cat "$store/marker")" = "CB_ROOT02:$token" ] || die FIXTURE_MARKER
+[ "$(readlink "$fixture/mods/CinderboxRootProbe02")" = ../store ] || die FIXTURE_LINK
+label=$(context "$parent") || die PARENT_CONTEXT
+case "$label" in u:object_r:app_data_file:s0:c*) ;; *) die NO_MCS;; esac
+[ "$(context "$fixture/mods/CinderboxRootProbe02")" = "$label" ] || die LINK_CONTEXT
+[ "$(cat "/proc/$pid/attr/current" | tr -d '\000\n' | cut -d: -f4-)" = "$(printf '%s' "$label" | cut -d: -f4-)" ] || die PROCESS_MCS
+original=$(node "$target") || die TARGET_IDENTITY
+storeid=$(node "$store") || die STORE_IDENTITY
+emit namespace "$ns"; emit pid "$pid"; emit start "$start"; emit uid "$uid"; emit target "$target"; emit original "$original"; emit store "$storeid"; emit covering_mount "$cover"
+emit preflight PASS
+[ "$phase" = test ] || exit 0
+# Root shell holds the isolated namespace for the whole test. Cleanup is
+# best-effort on interruption and always verifies our exact mount identity.
+created=0; mount_attempt=0; mount_id=; sourceid=
+cleanup() {
+    rc=$?; trap - EXIT HUP INT TERM
+    if [ "$mount_attempt" = 1 ]; then
+        # Title-only test: stop the package before removing its temporary view.
+        if ! cmd activity force-stop --user 0 "$pkg" >/dev/null 2>&1; then emit cleanup FORCE_STOP_FAILED; exit 3; fi
+        for tries in 1 2 3 4 5; do
+            live=0
+            for proc in /proc/[0-9]*; do
+                who=$(proc_uid "${proc##*/}" || :); [ "$who" != "$uid:$uid" ] || live=1
+            done
+            [ "$live" = 0 ] && break
+            sleep 1
+        done
+        [ "$live" = 0 ] || { emit cleanup APP_STILL_LIVE; exit 3; }
+        observed=$(exact_mount)
+        if [ -n "$observed" ]; then
+            # A failed/interrupted mount command may have succeeded. Identify
+            # only our source root, never unmount an unknown overlay.
+            if [ -z "$sourceid" ] || [ "$(node "$source" 2>/dev/null || :)" != "$sourceid" ] || [ "$(node "$target" 2>/dev/null || :)" != "$sourceid" ] || { [ -n "$mount_id" ] && [ "$observed" != "$mount_id" ]; }; then
+                emit cleanup UNKNOWN_MOUNT_RETAINED; exit 3
+            fi
+            if ! umount "$target"; then emit cleanup UNMOUNT_FAILED; exit 3; fi
+        fi
+        [ -z "$(exact_mount)" ] && [ "$(node "$target")" = "$original" ] || { emit cleanup ORIGINAL_NOT_RESTORED; exit 3; }
+        emit restored "$original"
+    fi
+    if [ "$created" = 1 ]; then
+        [ -n "$sourceid" ] && [ "$(node "$source" 2>/dev/null || :)" = "$sourceid" ] || { emit cleanup SCRATCH_IDENTITY_UNKNOWN; exit 3; }
+        if [ -L "$link" ] && [ "$(readlink "$link")" = "$store" ]; then rm "$link" || { emit cleanup LINK_REMOVE_FAILED; exit 3; }; fi
+        rmdir "$source" || { emit cleanup SCRATCH_RETAINED; exit 3; }
+    fi
+    emit cleanup COMPLETE
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+[ ! -e "$source" ] && [ ! -L "$source" ] || die SCRATCH_EXISTS
+mkdir -m 755 "$source" || die SCRATCH_CREATE
+created=1
+sourceid=$(node "$source") || die SCRATCH_IDENTITY
+chcon "$label" "$source" || die SCRATCH_LABEL
+[ "$(context "$source")" = "$label" ] || die SCRATCH_CONTEXT
+ln -s "$store" "$link" || die SCRATCH_LINK
+chcon -h "$label" "$link" || die SCRATCH_LINK_LABEL
+[ "$(context "$link")" = "$label" ] && [ "$(node "$link")" = "$storeid" ] || die SCRATCH_LINK_IDENTITY
+# Repeat guards immediately before the only mount operation.
+identity && launcher_only && exclusive || die PRE_MOUNT_GUARD
+[ -z "$(exact_mount)" ] && [ -z "$(children_mount)" ] && [ "$(node "$target")" = "$original" ] || die TARGET_CHANGED
+[ "$(covering_mount)" = "$cover" ] || die PROPAGATION_CHANGED
+mount_attempt=1
+mount --bind "$source" "$target" || die BIND_FAILED
+mount_id=$(exact_mount); num "$mount_id" || die MOUNT_ID
+[ "$(node "$source")" = "$sourceid" ] && [ "$(node "$target")" = "$sourceid" ] && [ "$(node "$target/CinderboxRootProbe02")" = "$storeid" ] &&
+[ "$(readlink "$target/CinderboxRootProbe02")" = "$store" ] && [ "$(ls -A "$target" | wc -l)" -eq 1 ] || die MOUNT_VIEW
+emit mount_id "$mount_id"; emit mounted_node "$(node "$target")"; emit source_node "$(node "$source")"; emit linked_node "$(node "$target/CinderboxRootProbe02")"
+emit bind ACTIVE
+printf '\nOpen Cinderbox and start the game to TITLE ONLY. Do not load a save.\nReturn to Termux and press Enter within 5 minutes. Ctrl+C cancels and restores.\n' >&2
+# Android /system/bin/sh is mksh with bounded read. Timeout also restores.
+IFS= read -r -t 300 answer || die WAIT_ABORTED
+identity || die LAUNCH_PROCESS_CHANGED
+[ "$(exact_mount)" = "$mount_id" ] && [ "$(node "$source")" = "$sourceid" ] && [ "$(node "$target")" = "$sourceid" ] && [ "$(node "$target/CinderboxRootProbe02")" = "$storeid" ] || die ACTIVE_VIEW_CHANGED
+[ "$(getenforce)" = Enforcing ] || die SELINUX_CHANGED
+[ -r "$log" ] || die LOG_MISSING
+report=$(grep -F 'CB_ROOT02_REPORT ' "$log" | grep -F "$token" || :)
+[ "${#report}" -gt 0 ] && [ "${#report}" -le 16384 ] && [ "$(printf '%s\n' "$report" | wc -l)" -eq 1 ] || die MANAGED_REPORT_MISSING_OR_AMBIGUOUS
+printf '%s\n' "$report"
+# Re-correlate the full R3 fixture fingerprint, labels, APK and live process
+# before its namespace disappears. Only read operations in this embedded command.
+/system/bin/sh -c "$capture_script" -- capture "$token" 0 label-links || die ROOT02_POST_CAPTURE_FAILED
+emit bind CAPTURED
+# EXIT trap stops Cinderbox and restores the original view, before Python assesses.
