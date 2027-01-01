@@ -32,6 +32,9 @@ static class Program
         menu.IsSearchTaskRunning=false;
         Call(P,"BeforeUpdate",menu);
         Check(menu.PendingSearchResults==null&&!menu.SearchTaskCompleted&&menu.Request=="latest","latest search dispatched after worker completion");
+        var textBox=new TextFixture();
+        Call(B,"CompleteNativeSelection",textBox);
+        Check(textBox.Selected&&!textBox.ShowVirtualKeyboard,"IME completion selects textbox without reopening virtual keyboard");
         Set(P,"deferFonts",true);
         var temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".ttf");File.WriteAllBytes(temp,new byte[]{1,2,3,4});
         try
@@ -58,6 +61,11 @@ static class Program
         public object? PendingSearchResults=new object();
         public string SearchQuery="initial";public string? Request;
         public void TriggerAsyncSearch(string q){Request=q;}
+    }
+    public class TextFixture
+    {
+        public bool Selected,ShowVirtualKeyboard=true;
+        public void SelectMe(bool? forceVirtual){Selected=true;ShowVirtualKeyboard=forceVirtual??true;}
     }
     public class FontFixture
     {public List<byte[]> Data=new();public void AddFont(byte[] b)=>Data.Add(b);}

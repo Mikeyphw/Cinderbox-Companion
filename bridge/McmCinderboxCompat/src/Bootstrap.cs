@@ -250,12 +250,15 @@ public static class Bootstrap
     static object? ButtonBounds(int? px=null,int? py=null)
     {
         var ov=Overlay();if(ov==null)return null;
-        foreach(var n in new[]{"GetTitleButtonBounds","GetGameMenuButtonBounds"})
-        {
-            var r=Invoke(ov,n);
-            if(r!=null&&(!px.HasValue||InRect(r,px.Value,py!.Value)))return r;
-        }
-        return null;
+        var owner=Get(game,"activeClickableMenu");var cfg=Config();
+        // DrawTitleButton/DrawGameMenuButton already calculate and publish these exact
+        // hitboxes. Never repeat their long mod-registry/reflection searches every tick.
+        object? r=null;
+        if(owner?.GetType().Name=="TitleMenu"&&Get(owner,"subMenu")==null&&Get(cfg,"ShowTitleScreenButton") is true)
+            r=Get(ov,"CurrentTitleButtonBounds");
+        else if(owner?.GetType().Name=="GameMenu"&&Get(cfg,"ShowGameMenuButton") is true)
+            r=Get(ov,"CurrentGameMenuButtonBounds");
+        return r!=null&&(!px.HasValue||InRect(r,px.Value,py!.Value))?r:null;
     }
     static void Began(int rx,int ry)
     {
@@ -474,9 +477,11 @@ public static class Bootstrap
                 if(same&&task.Status==TaskStatus.RanToCompletion&&task.Result!=null)
                 {
                     Set(__instance,"Text",task.Result);Set(__instance,"CaretIndex",task.Result.Length);
+                    CompleteNativeSelection(__instance);
                     return true;
                 }
-                if(task.IsFaulted){Warn("Native IME failed; using original keyboard.");Set(__instance,"ShowVirtualKeyboard",true);keyboardFallback=true;pendingKeyboard=__instance;}
+                if(task.IsFaulted){_=task.Exception;Warn("Native IME failed; using original keyboard.");Set(__instance,"ShowVirtualKeyboard",true);keyboardFallback=true;pendingKeyboard=__instance;}
+                else if(same)CompleteNativeSelection(__instance);
                 return true;
             }
             if(Get(__instance,"ShowVirtualKeyboard") is not true||!IsMenu(Menu()))return true;
@@ -488,6 +493,15 @@ public static class Bootstrap
             Set(__instance,"ShowVirtualKeyboard",false);Set(__instance,"IsEditingInVirtualKeyboard",true);
             return false;
         }catch(Exception ex){keyboardBroken=true;CancelKeyboard();Warn("Native IME unavailable: "+ex.GetBaseException().Message);return true;}
+    }
+    static void CompleteNativeSelection(object textbox)
+    {
+        // TextboxControl.Update reselects whenever the dispatcher doesn't own its focused
+        // textbox. Register through MCM's non-virtual overload to prevent an IME reopen loop.
+        var select=Method(textbox.GetType(),"SelectMe",typeof(bool?));
+        if(select==null)throw new MissingMethodException("CustomTextBox.SelectMe(bool?)");
+        select.Invoke(textbox,new object[]{false});
+        Set(textbox,"ShowVirtualKeyboard",false);
     }
     static void CancelKeyboard()
     {
