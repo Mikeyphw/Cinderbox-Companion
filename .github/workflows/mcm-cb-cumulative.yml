@@ -1,0 +1,50 @@
+name: MCM Cinderbox cumulative candidate
+on:
+  push:
+    branches: ['feature/mcm-cb-cumulative']
+    paths:
+      - 'bridge/McmCinderboxCompat/**'
+      - '.github/workflows/mcm-cb-cumulative.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Extract qualified reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/refs"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/refs"
+          python3 - <<'PY'
+          import os,pathlib,zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'refs'
+          found=[]
+          for p in root.glob('*.zip'):
+              with zipfile.ZipFile(p) as z:
+                  for i in z.infolist():
+                      if pathlib.PurePosixPath(i.filename).name=='0Harmony.dll':found.append(z.read(i))
+          assert found and all(b==found[0] for b in found),'missing or inconsistent Harmony reference'
+          (root/'0Harmony.dll').write_bytes(found[0])
+          PY
+      - name: Build compatibility assembly
+        run: dotnet build bridge/McmCinderboxCompat/src/McmCinderboxCompat.csproj -c Release -p:HarmonyDir="$RUNNER_TEMP/refs"
+      - name: Verify installer and package
+        run: |
+          python3 -m compileall -q bridge/McmCinderboxCompat/delivery
+          python3 bridge/McmCinderboxCompat/delivery/package.py bridge/McmCinderboxCompat/src/bin/Release/net10.0/McmCinderboxCompat.dll "$RUNNER_TEMP/MCM-CB-1.0.0-candidate.pyz"
+          python3 "$RUNNER_TEMP/MCM-CB-1.0.0-candidate.pyz" --help
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: mcm-cb-candidate
+          path: ${{ runner.temp }}/MCM-CB-1.0.0-candidate.pyz
+          if-no-files-found: error
