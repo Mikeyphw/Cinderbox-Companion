@@ -30,11 +30,41 @@ identity() {
     [ "$(readlink "/proc/$pid/ns/mnt")" = "$ns" ] &&
     [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -1)" = "$pkg" ]
 }
+# Only authoritative task history records count. Android also includes
+# orientation "source=ActivityRecord" references long after activities die.
+launcher_records() {
+    awk -v package="$pkg" -v expected_pid="$pid" -v expected_uid="u0a$((uid-10000))" '
+        /^[[:space:]]*\* Task\{/ { active=0 }
+        /^[[:space:]]*\* Hist[[:space:]]+#[0-9]+:/ {
+            active=0
+            for (i=1;i<=NF;i++) {
+                if (index($i,package "/")!=1) continue
+                count++
+                component=substr($i,length(package)+2)
+                if (i<2 || $(i-1)!="u0" ||
+                    (component!=".launcher.LauncherActivity" &&
+                     component!="com.game.cinderbox.launcher.LauncherActivity")) {
+                    bad++
+                    continue
+                }
+                active=1
+            }
+        }
+        active && /^[[:space:]]*app=/ {
+            app_count++
+            if ($1 ~ /^app=ProcessRecord\{/ &&
+                $2 == expected_pid ":" package "/" expected_uid "}") matched++
+            active=0
+        }
+        END {
+            printf "CB_BIND01_ACTIVITY records=%d nonlauncher=%d app_records=%d pid_matches=%d\n", count,bad,app_count,matched
+            if (count!=1 || bad!=0 || app_count!=1 || matched!=1) exit 1
+        }
+    '
+}
 launcher_only() {
     activities=$(dumpsys activity activities) || return 1
-    printf '%s\n' "$activities" | grep -E "com\.game\.cinderbox/(com\.game\.cinderbox)?\.?(launcher\.LauncherActivity)" >/dev/null || return 1
-    # No game activity may already exist, resumed or paused, in this task.
-    ! printf '%s\n' "$activities" | grep -E "com\.game\.cinderbox/[^ ]*MainActivity" >/dev/null
+    printf '%s\n' "$activities" | launcher_records
 }
 # Kernel threads have no userspace command line. An unreadable live userspace
 # namespace is ambiguous and blocks mounting; do not assume it is separate.

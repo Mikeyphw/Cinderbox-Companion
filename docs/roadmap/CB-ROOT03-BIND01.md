@@ -3,8 +3,8 @@
 Prerequisite: existing successful labeled user-0 ROOT02 R3 kit, fixture and installed probe. Do not clean up R3 yet. Android root and SELinux Enforcing are required. No modified APK, SMAPI fork, LSPosed hooks, boot scripts, or persistent mounts are installed.
 
 1. Force-stop Cinderbox. Open only its launcher (do not press Play). Return to Termux.
-2. Run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF01.pyz inspect`. This performs a read-only preflight. If refused, send the generated receipts; do not bypass the constraints.
-3. If preflight passes, run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF01.pyz test`. Type TEST. Once the mount is ACTIVE, switch to Cinderbox, press Play, and wait for the game title screen only. Never load a save. Return to Termux and press Enter within five minutes.
+2. Run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF02.pyz inspect`. This performs a read-only preflight. If refused, send the generated receipts; do not bypass the constraints.
+3. If preflight passes, run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF02.pyz test`. Type TEST. Once the mount is ACTIVE, switch to Cinderbox, press Play, and wait for the game title screen only. Never load a save. Return to Termux and press Enter within five minutes.
 4. The root command captures the existing managed probe report and R3 fingerprint, force-stops Cinderbox, unmounts its exact temporary bind, verifies the original directory inode, and removes its own synthetic source only. Send the new evidence zip, even on failure. The real Mods directory is never moved, written, or deleted by the test.
 
 If several qualified kits exist, specify `--kit /sdcard/Download/<kit-dir>` before the action. The kit must contain session.json, prepare.tsv, first.tsv, first.log, second.tsv and second.log. The tool does not rerun R3 or extract another probe.
@@ -24,3 +24,15 @@ start tick and namespace from launcher through managed report. A new boot
 does not waive any mount, label, managed identity or rollback constraint.
 The evidence ZIP includes exact historical and current identity fields and
 failure text; a changed APK or fixture is not automatically accepted.
+
+## HF02 — Android 16 launcher-only activity parsing
+
+Physical diagnostics show identical activity dumps inside and outside the
+Cinderbox namespace: a single launcher history record belongs to the captured
+PID, while older MainActivity records occur only as orientation source
+references. The previous broad grep incorrectly treated those stale references
+as active. The new guard accepts exactly one package Hist record of the
+launcher component for user 0, with its app ProcessRecord bound to the expected
+PID and UID. Any actual additional package activity, absent app record,
+wrong PID/UID, or unrecognized component remains a refusal. The detector
+runs twice before mount and records non-sensitive counts, not full dumps.

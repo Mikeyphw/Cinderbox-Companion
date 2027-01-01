@@ -82,4 +82,47 @@ class BindReceipt(unittest.TestCase):
         for guard in ('NAMESPACE_NOT_EXCLUSIVE','SHARED_PROPAGATION','EXISTING_OR_NESTED_MOUNT','INIT_NAMESPACE','PRE_MOUNT_GUARD','ORIGINAL_NOT_RESTORED'):
             self.assertIn(guard,s)
 
+class LauncherRecords(unittest.TestCase):
+    # Exact Android 16 output shape from the user's launcher-only diagnostics.
+    launcher = """  * Task{aaebaa8 #343 type=standard A=10269:com.game.cinderbox U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+    mLastPausedActivity: ActivityRecord{74246831 u0 com.game.cinderbox/.launcher.LauncherActivity t343}
+    * Hist  #0: ActivityRecord{74246831 u0 com.game.cinderbox/.launcher.LauncherActivity t343}
+      packageName=com.game.cinderbox processName=com.game.cinderbox
+      app=ProcessRecord{482b4bb 23281:com.game.cinderbox/u0a269}
+      Intent { flg=0x10000000 xflg=0x4 cmp=com.game.cinderbox/.launcher.LauncherActivity }
+      mActivityComponent=com.game.cinderbox/.launcher.LauncherActivity
+      windows=[Window{6777afa u0 com.game.cinderbox/com.game.cinderbox.launcher.LauncherActivity}]
+      * Task{aaebaa8 #343 type=standard A=10269:com.game.cinderbox U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+        * ActivityRecord{74246831 u0 com.game.cinderbox/.launcher.LauncherActivity t343}
+        source=ActivityRecord{81856336 u0 com.game.cinderbox/crc6457ada2a4a424b996.MainActivity t339} SCREEN_ORIENTATION_USER_LANDSCAPE
+        source=ActivityRecord{84601724 u0 com.game.cinderbox/crc6457ada2a4a424b996.MainActivity t342} SCREEN_ORIENTATION_USER_LANDSCAPE
+"""
+    game = """
+    * Hist  #1: ActivityRecord{84601724 u0 com.game.cinderbox/crc6457ada2a4a424b996.MainActivity t342}
+      app=ProcessRecord{482b4bb 23281:com.game.cinderbox/u0a269}
+"""
+    def run_detector(self, raw):
+        import subprocess
+        shell=(r.ROOT/'scripts/cb_root03_bind_device.sh').read_text()
+        detector=shell.split('launcher_records() {',1)[1].split('\nlauncher_only() {',1)[0]
+        return subprocess.run(['sh','-c','pkg=com.game.cinderbox; pid=23281; uid=10269; launcher_records() {'+detector+'\nlauncher_records'],input=raw,text=True,capture_output=True)
+
+    def test_real_orientation_history_is_not_a_live_game(self):
+        result=self.run_detector(self.launcher)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('records=1 nonlauncher=0 app_records=1 pid_matches=1',result.stdout)
+
+    def test_actual_game_or_duplicate_live_activity_refused(self):
+        for raw in (self.game,self.launcher+self.game,self.launcher+self.launcher,self.launcher.replace('.launcher.LauncherActivity','.OtherActivity')):
+            with self.subTest(raw=raw): self.assertNotEqual(self.run_detector(raw).returncode,0)
+
+    def test_missing_activity_or_wrong_process_refused(self):
+        for raw in ('',self.launcher.replace('23281:','23282:'),self.launcher.replace('/u0a269','/u0a270'),self.launcher.replace('u0 com.game','u1 com.game'),self.launcher.replace('app=ProcessRecord{482b4bb 23281:com.game.cinderbox/u0a269}','app=null')):
+            with self.subTest(raw=raw): self.assertNotEqual(self.run_detector(raw).returncode,0)
+
+    def test_full_class_name_accepted(self):
+        raw=self.launcher.replace('com.game.cinderbox/.launcher.LauncherActivity','com.game.cinderbox/com.game.cinderbox.launcher.LauncherActivity')
+        self.assertEqual(self.run_detector(raw).returncode,0)
+
+
 if __name__=='__main__': unittest.main()
