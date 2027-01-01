@@ -32,12 +32,15 @@ internal static class ExecutionFixtures
         check(queue.Count == 1 && manager.Invoked == 0, "deferred native dispatch");
         string ticket = queue.Dequeue();
         check(manager.TryParse(ticket, out var name, out var args, out var command, out _), "native parser sees original text");
-        check(args![0] == "two words", "native args");
-        command!.Callback(name!, args);
-        command.Callback(name!, args);
+        check(name == "help" && args is ["two words"] && command != null, "native parser out parameters preserved");
+        command!.Callback(name!, args!);
+        command.Callback(name!, args!);
         check(manager.Invoked == 1 && receipts.Last().Item3 == "callback_returned", "exactly once native callback");
         check(chat.Lines.Any(x => x.Contains("fixture output")), "local captured output");
         check(!manager.TryParse(ticket, out _, out _, out _, out _), "ticket replay cannot execute");
+        check(manager.TryParse("help \"two words\"", out name, out args, out command, out var screen)
+            && name == "help" && args is ["two words"] && command != null && screen == 0,
+            "unrelated native command out parameters remain untouched");
         chat.Run("smapi :history");
         check(chat.Lines.Any(x => x.Contains("Recent: help")), "history");
         chat.Run("smapi missing");

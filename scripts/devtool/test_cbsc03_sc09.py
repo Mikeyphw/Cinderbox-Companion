@@ -19,6 +19,8 @@ class NativeChatContract(unittest.TestCase):
         self.assertIn('StillLocal', execution)
         self.assertIn('GetMethod("TryParse"', execution)
         self.assertIn('enqueue(ticket)', execution)
+        self.assertIn('ParsePostfix(ref object? __3, ref int __4', execution)
+        self.assertNotIn('object?[] __args', execution)
         self.assertIn('!self.waiting.Remove(__0, out var request)', execution)
         self.assertIn('__0 = request.Raw;', execution)
         self.assertIn('Interlocked.CompareExchange', execution)

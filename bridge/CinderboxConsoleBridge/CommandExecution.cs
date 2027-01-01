@@ -121,26 +121,29 @@ internal sealed class CommandExecution : IDisposable
         __0 = request.Raw;
     }
 
-    private static void ParsePostfix(object?[] __args, ref bool __result, Request? __state)
+    // Harmony's __args buffer is populated before the original runs. In
+    // particular it can copy stale default values back into out parameters.
+    // Use the actual managed byrefs instead; leave name/args untouched.
+    private static void ParsePostfix(ref object? __3, ref int __4, ref bool __result, Request? __state)
     {
         if (__state == null || active is not { } self) return;
-        if (!__result || __args[3] == null) { self.Finish(__state, "parse_rejected"); return; }
-        if (__state.Source == "chat" && __args[4] is not 0)
+        if (!__result || __3 == null) { __result = false; self.Finish(__state, "parse_rejected"); return; }
+        if (__state.Source == "chat" && __4 != 0)
         {
-            __result = false; __args[3] = null;
+            __result = false; __3 = null;
             self.Finish(__state, "screen_rejected"); return;
         }
         try
         {
-            var original = __args[3];
+            var original = __3;
             var native = (Action<string, string[]>)self.callback!.GetValue(original)!;
             Action<string, string[]> wrapped = (n, args) => self.Execute(__state, native, n, args);
-            __args[3] = self.constructor!.Invoke([self.mod!.GetValue(original), self.name!.GetValue(original),
+            __3 = self.constructor!.Invoke([self.mod!.GetValue(original), self.name!.GetValue(original),
                 self.documentation!.GetValue(original), wrapped]);
         }
         catch
         {
-            __args[3] = null; __result = false;
+            __3 = null; __result = false;
             self.Finish(__state, "tracking_failed");
         }
     }
