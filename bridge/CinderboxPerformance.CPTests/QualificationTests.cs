@@ -40,6 +40,17 @@ internal static class QualificationTests
         QualificationFiles.Write(reportPath, new { checkpoint = "complete" });
         Check(JObject.Parse(File.ReadAllText(reportPath))["checkpoint"]!.Value<string>() == "complete" && !File.Exists(reportPath + ".tmp"), "atomic checkpoint replace");
 
+        string asyncPath = Path.Combine(root, "qualification", "cp09-test.json");
+        int errors = 0;
+        var writer = new QualificationWriter(asyncPath, _ => Interlocked.Increment(ref errors));
+        for (int i = 0; i < 100; i++) writer.Enqueue(new { checkpoint = i });
+        Check(SpinWait.SpinUntil(() =>
+        {
+            try { return JObject.Parse(File.ReadAllText(asyncPath))["checkpoint"]!.Value<int>() == 99; }
+            catch (IOException) { return false; }
+        }, TimeSpan.FromSeconds(10)), "final cumulative checkpoint survives coalescing");
+        Check(errors == 0 && !File.Exists(asyncPath + ".tmp") && File.Exists(reportPath), "independent reports and atomic writes");
+
         // Original synthetic workload, scaled to the measured combined physical patch count.
         // It is not a copy of either pack and cannot prove real asset equivalence.
         var changes = new JArray();

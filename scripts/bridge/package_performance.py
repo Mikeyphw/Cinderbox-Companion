@@ -14,6 +14,15 @@ PROJECT = ROOT / 'bridge/CinderboxPerformance'
 
 
 ANDROID_REFS = ('StardewModdingAPI.dll', 'SMAPI.Toolkit.CoreInterfaces.dll', 'SMAPI.Toolkit.dll', 'Newtonsoft.Json.dll', '0Harmony.dll')
+# Standalone Harmony execution needs its managed dependencies in addition to the
+# compile references. Extract only recognized names from the same pinned release;
+# these are test inputs and never enter the distributed archive.
+HARMONY_TEST_REFS = (
+    'Mono.Cecil.dll', 'Mono.Cecil.Rocks.dll', 'Mono.Cecil.Mdb.dll', 'Mono.Cecil.Pdb.dll',
+    'MonoMod.Core.dll', 'MonoMod.Utils.dll', 'MonoMod.RuntimeDetour.dll',
+    'MonoMod.Backports.dll', 'MonoMod.ILHelpers.dll', 'MonoMod.Common.dll',
+    'MonoMod.Iced.dll', 'Iced.dll',
+)
 # Compile-only files from Mikeyphw/StardewBuildReferences, commit 36596b49b5b930882cb6c020358a4e151d238ad1.
 GAME_REFS = {
     'Stardew Valley.dll': '7f1e5b8e58d2758b78570ba771bbeb03d33522f62188bf6c32edf0cf626deaee',
@@ -90,6 +99,24 @@ def collect_android_references(archives, refs):
         (refs / name).write_bytes(matches[0])
 
 
+def collect_harmony_test_references(archives, refs):
+    candidates = {name: [] for name in HARMONY_TEST_REFS}
+    for archive in archives:
+        with zipfile.ZipFile(archive) as source:
+            for member in source.infolist():
+                name = pathlib.PurePosixPath(member.filename).name
+                if name in candidates and not member.is_dir():
+                    candidates[name].append(source.read(member))
+    for name, matches in candidates.items():
+        if not matches:
+            continue
+        if len(matches) != 1 or not matches[0].startswith(b'MZ'):
+            raise SystemExit(f'Expected one valid Harmony test dependency {name}; found {len(matches)}')
+        (refs / name).write_bytes(matches[0])
+    if not (refs / 'Mono.Cecil.dll').is_file():
+        raise SystemExit('Pinned Android SMAPI release lacks Mono.Cecil.dll for Harmony execution testing')
+
+
 def collect_game_references(root, destination):
     # No desktop SMAPI or broad directory copy. Validate exact operator-supplied bytes.
     source = root / 'linux-x64' / 'game'
@@ -117,6 +144,7 @@ def main():
         refs.mkdir()
         archives = [args.reference_zip] if args.reference_zip else sorted(args.reference_dir.glob('*.zip'))
         collect_android_references(archives, refs)
+        collect_harmony_test_references(archives, refs)
         build_args = [f'-p:SmapiReferenceDir={refs}', f"-p:CinderboxSmapiMvid={managed_mvid(refs / 'StardewModdingAPI.dll')}"]
         if args.game_reference_root:
             game = work / 'game'

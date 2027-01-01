@@ -27,11 +27,12 @@ internal sealed class CpVisualRuntime
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const BindingFlags Public = BindingFlags.Instance | BindingFlags.Public;
 
-    internal static CpVisualRuntime? Install(IModHelper helper, bool textures, bool maps, bool overlap, out string reason)
+    internal static CpVisualRuntime? Install(IModHelper helper, bool textures, bool maps, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "visual optimizations disabled";
         if (!textures && !maps) return null;
-        if (overlap || active != null) { reason = "visual optimizations refused: overlap or already installed"; return null; }
+        if (active != null) { reason = "visual optimizations already installed"; return null; }
         CpVisualRuntime? r = null;
         try
         {
@@ -57,7 +58,7 @@ internal sealed class CpVisualRuntime
     }
 
     private static bool Conflicts(IEnumerable<MethodBase> methods) =>
-        methods.Any(m => Harmony.GetPatchInfo(m)?.Owners.Any(o => o != Owner) == true);
+        methods.Any(m => CpHookOwnership.HasForeign(m, Owner));
     private static MethodInfo Need(Type type, string name, BindingFlags flags, Type[] args, Type result)
     {
         var m = type.GetMethod(name, flags, null, args, null);
@@ -110,7 +111,7 @@ internal sealed class CpVisualRuntime
             Patch(method, nameof(TexturePrefix));
             texture = true; textureReason = "opaque overlays enabled";
         }
-        catch (Exception ex) { texture = false; Rollback(start); textureReason = "refused: " + ex.GetType().Name; }
+        catch (Exception ex) { texture = false; Rollback(start); textureReason = "refused: " + ex.GetType().Name + " " + CpHookOwnership.Summary(textureGuards, Owner); }
     }
     private void InstallMap(Assembly cp, Assembly smapi)
     {
@@ -135,7 +136,7 @@ internal sealed class CpVisualRuntime
             Patch(warp, nameof(WarpPrefix));
             map = true; mapReason = "tilesheet normalization and warp validation enabled";
         }
-        catch (Exception ex) { map = false; Rollback(start); mapReason = "refused: " + ex.GetType().Name; }
+        catch (Exception ex) { map = false; Rollback(start); mapReason = "refused: " + ex.GetType().Name + " " + CpHookOwnership.Summary(mapGuards, Owner); }
     }
     private static bool CalledBy(Type? type, string name)
     {
@@ -218,13 +219,14 @@ internal sealed class CpVisualRuntime
 
     internal bool TextureActive => texture && !Conflicts(textureGuards);
     internal bool MapActive => map && !Conflicts(mapGuards);
-    internal bool IsActive => texture || map;
+    internal bool IsActive => TextureActive || MapActive;
     internal void Stop()
     {
         texture = map = false;
         if (active == this) active = null;
         Rollback(0); sheets.Clear();
     }
-    internal object Report() => new { texture, map, textureReason, mapReason, opaquePatches, opaquePixels,
+    internal object Report(bool inspectOwnership = true) => new { texture = inspectOwnership ? TextureActive : texture, map = inspectOwnership ? MapActive : map, textureReason, mapReason,
+        textureOwnership = inspectOwnership ? CpHookOwnership.Describe(textureGuards, Owner) : null, mapOwnership = inspectOwnership ? CpHookOwnership.Describe(mapGuards, Owner) : null, opaquePatches, opaquePixels,
         textureFallbacks, mapHits, mapMisses, tilesheetEntries = sheets.Count, validWarps, warpFallbacks, failures };
 }

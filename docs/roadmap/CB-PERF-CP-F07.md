@@ -1,0 +1,10 @@
+# Cinderbox Performance 0.13.0-alpha.14 — CP-F07
+
+Cumulative alpha.13 + CP-F06 native ownership negotiation, with an extracted reconciliation preflight that is directly tested for the exact eight hook methods (seven target registrations), missing image pair, duplicate method, late unexpected hook, wrong MVID and foreign-owner preservation. The native CP-only lane no longer fails when PBS assembly discovery is ambiguous; JIT deduplication remains restricted to the legacy qualified save interop lane. No new unqualified Harmony handlers.
+
+The managed workflow builds against the pinned Android SMAPI release, runs the existing and new contracts, and publishes a two-file artifact (standalone mod ZIP plus exact source/managed-run/SHA-256 receipt). Private game-reference qualification stays master-only; no credentials or game DLLs are added to feature branch runs. The Content Patcher fork publishes hosted-qualified prereleases independently from its main branch only after both public and trusted CP qualification succeed. Native hook protocol v1 must be ready for automatic Ultra Smooth ceding. The CP trusted test links the F06 consumer source; synthetic tests do not execute the actual Ultra Smooth/PBS binaries.
+
+## Device qualification
+1. Install the CP F07 hosted-qualified prerelease and this exact alpha.14 archive, replacing the older copies (not side by side). Keep mod collection, settings and caches intact; enable NativeContentPatcherInterop and EnableNativeHookOwnership. CPU image caching remains separately opt-in.
+2. Launch normally, load the same heavy save, play and transition at least one day. Capture SMAPI logs, cb_cp_status and cb_perf_status before/after load and day transition. Inspect nativeCpState and cpDecisions, SCO refusal, private-reference status, errors, pending assets and map snapshot validation.
+3. Compare with baseline on the same game/SMAPI, device, save, language, mod list and cache state. Measure load and day-transition duration, slow handlers, sustained frame times, memory/GC and visible map/asset parity. No hosted qualification establishes device performance; report zero/unqualified hooks explicitly.

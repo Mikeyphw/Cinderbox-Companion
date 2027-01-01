@@ -14,6 +14,7 @@ internal sealed class CpQualificationRuntime
     private readonly PerformanceConfig requested;
     private readonly Func<object> adapters;
     private readonly string path, runId;
+    private readonly QualificationWriter writer;
     private readonly long started = Stopwatch.GetTimestamp();
     private readonly long initialAllocated = GC.GetTotalAllocatedBytes(false);
     private readonly int[] initialCollections = [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)];
@@ -39,12 +40,12 @@ internal sealed class CpQualificationRuntime
         requested.QualificationRoute = PerformanceConfig.Route(requested.QualificationRoute);
         runId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
         path = Path.Combine(helper.DirectoryPath, "qualification", "cp07-" + runId + ".json");
-        initialHeap = peakHeap = GC.GetTotalMemory(false);
+        writer = new QualificationWriter(path, ex => Failure(ex));
+        initialHeap = peakHeap = GC.GetGCMemoryInfo().HeapSizeBytes;
         var events = helper.Events;
         events.Specialized.LoadStageChanged += OnStage;
         events.GameLoop.SaveLoaded += OnSaveLoaded;
         events.GameLoop.ReturnedToTitle += OnReturned;
-        events.GameLoop.OneSecondUpdateTicked += OnSecond;
         events.Display.Rendered += OnRendered;
         events.Player.Warped += OnWarp;
         events.Content.AssetReady += OnAssetReady;
@@ -74,7 +75,7 @@ internal sealed class CpQualificationRuntime
         lastCheckpoint == null ? "Capture enabled; waiting for first checkpoint." : $"Capture {workload}: {lastCheckpoint}. Reports in qualification/.";
 
     internal void MarkChanged(string reason)
-    { invalidReason ??= reason; }
+    { Interlocked.CompareExchange(ref invalidReason, reason, null); }
 
     private static double Elapsed(long from, long to) => (to-from)*1000d/Stopwatch.Frequency;
     private static double? CpuMs()
@@ -125,8 +126,6 @@ internal sealed class CpQualificationRuntime
     {
         if (!stopped && world && e.IsLocalPlayer) { warps++; pendingWarp = true; }
     }
-    private void OnSecond(object? sender, OneSecondUpdateTickedEventArgs e)
-    { if (!stopped) peakHeap = Math.Max(peakHeap, GC.GetTotalMemory(false)); }
     private void OnAssetReady(object? sender, AssetReadyEventArgs e)
     { if (!stopped) trace.Ready(e.Name.Name); }
     private void OnInvalidated(object? sender, AssetsInvalidatedEventArgs e)
@@ -140,8 +139,8 @@ internal sealed class CpQualificationRuntime
     }
     private void Failure(Exception ex)
     {
-        failures++;
-        invalidReason ??= "capture error: " + ex.GetType().Name;
+        Interlocked.Increment(ref failures);
+        MarkChanged("capture error: " + ex.GetType().Name);
         monitor.Log("CP07 qualification: " + ex.GetType().Name, LogLevel.Warn);
     }
     private void Checkpoint(string checkpoint)
@@ -149,10 +148,10 @@ internal sealed class CpQualificationRuntime
         try
         {
             long now = Stopwatch.GetTimestamp();
-            long heap = GC.GetTotalMemory(false);
+            long heap = GC.GetGCMemoryInfo().HeapSizeBytes;
             peakHeap = Math.Max(peakHeap, heap);
             double? cpu = CpuMs();
-            QualificationFiles.Write(path, new
+            writer.Enqueue(new
             {
                 schema = 1, kind = "cp07-device", runId, checkpoint,
                 complete = checkpoint == "returned-to-title" && saveLoads == 1,
@@ -164,16 +163,16 @@ internal sealed class CpQualificationRuntime
                 scenario = requested.Scenario(), requested, launchAdapters, finalAdapters = adapters(),
                 elapsedMs = Math.Round(Elapsed(started, now), 3),
                 entryToGameLaunchedMs = launchedAt == 0 ? (double?)null : Elapsed(started, launchedAt),
-                parsedToReadyMs, saveLoads, stages, warps,
+                parsedToReadyMs, saveLoads, stages = stages.ToArray(), warps,
                 playWindowMs = loadedAt == 0 ? (double?)null : Elapsed(loadedAt, completeAt == 0 ? now : completeAt),
                 frames = frames.Report(), warpFrames = warpFrames.Report(), assets = trace.Report(),
-                memory = new { initialHeap, heap, peakSampledHeap = peakHeap, rssBytes = RssBytes(),
+                memory = new { measurement = "last-completed-gc-heap-size-at-checkpoints", initialHeap, heap, peakSampledHeap = peakHeap, rssBytes = RssBytes(),
                     allocatedBytes = GC.GetTotalAllocatedBytes(false)-initialAllocated,
                     collections = new[] { GC.CollectionCount(0)-initialCollections[0], GC.CollectionCount(1)-initialCollections[1], GC.CollectionCount(2)-initialCollections[2] },
                     cpuMs = cpu.HasValue && initialCpu.HasValue ? cpu.Value-initialCpu.Value : (double?)null }
             });
             lastCheckpoint = checkpoint;
-            monitor.Log($"CP07 {checkpoint}: qualification/{Path.GetFileName(path)}", LogLevel.Info);
+            monitor.Log($"CP07 {checkpoint} queued: qualification/{Path.GetFileName(path)}", LogLevel.Info);
         }
         catch (Exception ex) { Failure(ex); }
     }
@@ -185,7 +184,6 @@ internal sealed class CpQualificationRuntime
         events.Specialized.LoadStageChanged -= OnStage;
         events.GameLoop.SaveLoaded -= OnSaveLoaded;
         events.GameLoop.ReturnedToTitle -= OnReturned;
-        events.GameLoop.OneSecondUpdateTicked -= OnSecond;
         events.Display.Rendered -= OnRendered;
         events.Player.Warped -= OnWarp;
         events.Content.AssetReady -= OnAssetReady;

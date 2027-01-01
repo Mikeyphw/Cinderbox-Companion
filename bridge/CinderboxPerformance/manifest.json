@@ -1,8 +1,8 @@
 {
   "Name": "Cinderbox Performance",
   "Author": "Mikeyphw",
-  "Version": "0.7.0",
-  "Description": "Content Patcher profiling, opt-in caches and scoped evaluation and visual patch optimizations; framework compatibility diagnostics.",
+  "Version": "0.13.0-alpha.18",
+  "Description": "Content Patcher profiling, opt-in caches and scoped evaluation, visual patch optimizations and SCO01–SCO14 incremental Include preparation and SVO save interoperability; framework compatibility diagnostics. Bounded title serializer preparation, shared JIT admission and safe XML publication; native Content Patcher protocol/ownership and observational interoperability. Active experimental GCO01–GCO05 profiling and source-shape-gated optimizations.",
   "UniqueID": "Mikeyphw.CinderboxPerformance",
   "EntryDll": "CinderboxPerformance.dll",
   "MinimumApiVersion": "4.5.2",
@@ -10,6 +10,10 @@
   "Dependencies": [
     {
       "UniqueID": "spacechase0.GenericModConfigMenu",
+      "IsRequired": false
+    },
+    {
+      "UniqueID": "K4rthus.StardewGCore",
       "IsRequired": false
     }
   ]

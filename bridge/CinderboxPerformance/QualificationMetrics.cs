@@ -56,10 +56,17 @@ internal sealed class QualificationTrace
         }
     }
     internal void Invalidated(int count) { lock (names) { invalidations++; invalidatedAssets += count; } }
-    internal object Report()
+    internal object Report() => Capture()();
+    internal Func<object> Capture()
     {
-        lock (names) return new { ready, invalidations, invalidatedAssets, distinct = names.Count, truncated,
-            nameSetSha256 = Fingerprint(names.Select(n => n.ToUpperInvariant())) };
+        lock (names)
+        {
+            var snapshot = names.ToArray();
+            long r = ready, i = invalidations, a = invalidatedAssets;
+            bool t = truncated;
+            return () => new { ready = r, invalidations = i, invalidatedAssets = a, distinct = snapshot.Length, truncated = t,
+                nameSetSha256 = Fingerprint(snapshot.Select(n => n.ToUpperInvariant())) };
+        }
     }
     internal static string Fingerprint(IEnumerable<string> entries)
     {
@@ -82,9 +89,47 @@ internal static class QualificationFiles
             File.Move(temp, path, overwrite: true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
-        // Limit only CP07-owned reports, never delete data or another mod's files.
-        foreach (var file in new DirectoryInfo(dir).GetFiles("cp07-*.json")
+        // Each recorder owns only its own report prefix.
+        string prefix = Path.GetFileName(path).StartsWith("cp09-", StringComparison.Ordinal) ? "cp09" : "cp07";
+        foreach (var file in new DirectoryInfo(dir).GetFiles(prefix + "-*.json")
             .OrderByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal).Skip(24))
             if (file.FullName != path) file.Delete();
+    }
+}
+
+
+// Single background writer, with at most one pending immutable snapshot.
+// Replacing an unwritten checkpoint is intentional: each checkpoint is cumulative.
+// Stop/unsubscribe must not cancel the final queued report.
+internal sealed class QualificationWriter(string path, Action<Exception> failed)
+{
+    private readonly object gate = new();
+    private Func<object>? pending;
+    private bool running;
+    internal void Enqueue(object snapshot) => Enqueue(() => snapshot);
+    internal void Enqueue(Func<object> snapshot)
+    {
+        lock (gate)
+        {
+            pending = snapshot;
+            if (running) return;
+            running = true;
+            _ = Task.Run(Drain);
+        }
+    }
+    private void Drain()
+    {
+        while (true)
+        {
+            Func<object> snapshot;
+            lock (gate)
+            {
+                if (pending == null) { running = false; return; }
+                snapshot = pending;
+                pending = null;
+            }
+            try { QualificationFiles.Write(path, snapshot()); }
+            catch (Exception ex) { try { failed(ex); } catch { } }
+        }
     }
 }

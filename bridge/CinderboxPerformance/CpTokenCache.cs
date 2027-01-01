@@ -8,12 +8,68 @@ namespace CinderboxPerformance;
 
 // Stores raw JSON tokens, never mutable ContentConfig instances, resolved patches or saves.
 // All reads validate a content-addressed identity and payload checksum before replay.
-internal sealed class CpTokenCache(string directory)
+internal sealed class CpTokenCache(string directory, long diskBudget = CpTokenCache.DiskBudget, int entryBudget = CpTokenCache.EntryBudget)
 {
+    internal const long DiskBudget = 256L * 1024 * 1024;
+    internal const int EntryBudget = 8192;
     internal const int MaxSourceChars = 2 * 1024 * 1024;
     internal const int MaxEntryBytes = 8 * 1024 * 1024;
-    private const long DiskBudget = 64L * 1024 * 1024;
-    private const int EntryBudget = 256;
+    private sealed record Entry(long Bytes, LinkedListNode<string> Node, string? Rejection = null);
+    private readonly object gate = new();
+    private readonly Dictionary<string, Entry> index = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> lru = new();
+    private bool indexed;
+    private long used, scans, evictions;
+    private const string TokenSuffix = ".cpt", RejectionSuffix = ".cpr";
+
+    private void EnsureIndex()
+    {
+        if (indexed) return;
+        Directory.CreateDirectory(directory);
+        var files = new DirectoryInfo(directory).EnumerateFiles()
+            .Where(f => f.Name.Length == 68 && f.Name[..64].All(Uri.IsHexDigit) &&
+                (f.Extension == TokenSuffix || f.Extension == RejectionSuffix))
+            .OrderBy(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal).ToArray();
+        index.Clear(); lru.Clear(); used = 0;
+        foreach (var f in files) Track(f.Name, f.Length);
+        scans++; indexed = true;
+        // Enforce capacity on reopen as well as publication (e.g. budget changed).
+        while ((used > diskBudget || index.Count > entryBudget) && lru.First is { } victim)
+        {
+            try { File.Delete(Path.Combine(directory, victim.Value)); }
+            catch (IOException) { break; }
+            catch (UnauthorizedAccessException) { break; }
+            Forget(victim.Value); evictions++;
+        }
+    }
+
+    private void Forget(string name)
+    {
+        if (!index.Remove(name, out var entry)) return;
+        used -= entry.Bytes; lru.Remove(entry.Node);
+    }
+    private void Track(string name, long bytes, string? rejection = null)
+    {
+        Forget(name);
+        index.Add(name, new Entry(bytes, lru.AddLast(name), rejection)); used += bytes;
+    }
+    private void Touch(string path)
+    {
+        lock (gate)
+        {
+            string name = Path.GetFileName(path);
+            if (!index.TryGetValue(name, out var entry)) return;
+            lru.Remove(entry.Node); lru.AddLast(entry.Node);
+        }
+    }
+    internal (long Scans, long Evictions, int Entries, long Bytes) Snapshot()
+    { lock (gate) return (scans, evictions, index.Count, used); }
+    internal object Report()
+    {
+        var s = Snapshot();
+        return new { directoryScans = s.Scans, evictions = s.Evictions, entries = s.Entries,
+            bytes = s.Bytes, diskBudget, entryBudget };
+    }
     private const int Format = 1;
     private const int DepthBudget = 64;
     private const int NodeBudget = 200_000;
@@ -28,11 +84,11 @@ internal sealed class CpTokenCache(string directory)
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
-    private string PathFor(string key)
+    private string PathFor(string key, string suffix = TokenSuffix)
     {
         if (key.Length != 64 || !key.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid cache identity.");
-        return Path.Combine(directory, key + ".cpt");
+        return Path.Combine(directory, key + suffix);
     }
 
     internal bool TryRead(string key, out JToken? token)
@@ -41,8 +97,10 @@ internal sealed class CpTokenCache(string directory)
         string path = PathFor(key);
         try
         {
+            lock (gate) { EnsureIndex(); if (!index.ContainsKey(Path.GetFileName(path))) return false; }
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length < 72 || info.Length > MaxEntryBytes) return false;
+            if (!info.Exists) { lock (gate) Forget(info.Name); return false; }
+            if (info.Length < 72 || info.Length > MaxEntryBytes) return false;
             using var stream = File.OpenRead(path);
             if (stream.Length != info.Length || stream.Length > MaxEntryBytes) return false;
             using var reader = new BinaryReader(stream, StrictUtf8, leaveOpen: true);
@@ -58,6 +116,7 @@ internal sealed class CpTokenCache(string directory)
             JToken result = ReadNode(bin, 0, ref nodes);
             if (body.Position != body.Length || result is not JObject) return false;
             token = result;
+            Touch(path);
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or JsonException or FormatException or OverflowException)
@@ -88,56 +147,103 @@ internal sealed class CpTokenCache(string directory)
         catch (JsonException) { return false; }
     }
 
-    internal bool TryWrite(string key, JToken token)
+    internal bool TryReadRejection(string key, out string reason)
     {
-        string path = PathFor(key);
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        reason = "";
+        string path = PathFor(key, RejectionSuffix);
         try
         {
-            using var body = new MemoryStream();
-            using (var writer = new BinaryWriter(body, StrictUtf8, leaveOpen: true))
+            // No directory enumeration and no filesystem read for unknown keys.
+            lock (gate)
             {
-                int nodes = 0;
-                WriteNode(writer, token, 0, ref nodes);
+                EnsureIndex();
+                string name = Path.GetFileName(path);
+                if (!index.TryGetValue(name, out var entry)) return false;
+                if (entry.Rejection is string remembered)
+                { reason = remembered; Touch(path); return true; }
+                var info = new FileInfo(path);
+                if (!info.Exists) { Forget(info.Name); return false; }
+                if (info.Length < 66 || info.Length > 128) return false;
+                string value = File.ReadAllText(path, StrictUtf8);
+                if (!value.StartsWith(key + ":", StringComparison.Ordinal)) return false;
+                string candidate = value[65..];
+                if (candidate is not ("model-parity" or "token-parse")) return false;
+                reason = candidate;
+                Track(name, info.Length, candidate);
+                return true;
             }
-            if (body.Length > MaxEntryBytes - 72) return false;
-            byte[] data = body.ToArray();
-            Directory.CreateDirectory(directory);
-            // Cache is optional. Refuse a write if pruning can't make room.
-            if (!MakeRoom(path, data.Length + 72)) return false;
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var writer = new BinaryWriter(file, StrictUtf8))
-            {
-                writer.Write(Format);
-                writer.Write(Convert.FromHexString(key));
-                writer.Write(SHA256.HashData(data));
-                writer.Write(data.Length);
-                writer.Write(data);
-            }
-            File.Move(temp, path, overwrite: true);
-            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { return false; }
+    }
+
+    internal bool RememberRejection(string key, string reason)
+    {
+        if (reason is not ("model-parity" or "token-parse")) return false;
+        return Publish(PathFor(key, RejectionSuffix), StrictUtf8.GetBytes(key + ":" + reason), reason);
+    }
+
+    internal bool TryWrite(string key, JToken token)
+    {
+        try
+        {
+            using var envelope = new MemoryStream();
+            envelope.Position = 72; // reserve the fixed-size envelope header
+            using var writer = new BinaryWriter(envelope, StrictUtf8, leaveOpen: true);
+            int nodes = 0;
+            WriteNode(writer, token, 0, ref nodes);
+            int size = checked((int)envelope.Length);
+            if (size > MaxEntryBytes) return false;
+            byte[] digest = SHA256.HashData(envelope.GetBuffer().AsSpan(72, size - 72));
+            envelope.Position = 0;
+            writer.Write(Format);
+            writer.Write(Convert.FromHexString(key));
+            writer.Write(digest);
+            writer.Write(size - 72);
+            return Publish(PathFor(key), envelope.GetBuffer().AsSpan(0, size));
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or JsonException or OverflowException)
         { return false; }
-        finally { try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+
+    private bool Publish(string path, ReadOnlySpan<byte> bytes, string? rejection = null)
+    {
+        lock (gate)
+        {
+            string name = Path.GetFileName(path);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                EnsureIndex();
+                if (!MakeRoom(name, bytes.Length)) return false;
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    file.Write(bytes);
+                File.Move(temp, path, overwrite: true);
+                Track(name, bytes.Length, rejection);
+                return true;
+            }
+            catch (DirectoryNotFoundException) { indexed = false; return false; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            { return false; }
+            finally { try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        }
     }
 
     private bool MakeRoom(string replaced, long bytes)
     {
-        var files = new DirectoryInfo(directory).EnumerateFiles("*.cpt")
-            .Where(f => f.Name.Length == 68 && f.Name[..64].All(Uri.IsHexDigit) && f.FullName != replaced)
-            .OrderBy(f => f.LastWriteTimeUtc).ToList();
-        long used = files.Sum(f => f.Length);
-        int count = files.Count;
-        foreach (var file in files)
+        if (bytes > diskBudget || entryBudget < 1) return false;
+        bool Fits() => used - (index.TryGetValue(replaced, out var old) ? old.Bytes : 0) + bytes <= diskBudget
+            && index.Count - (index.ContainsKey(replaced) ? 1 : 0) < entryBudget;
+        while (!Fits())
         {
-            if (used + bytes <= DiskBudget && count < EntryBudget) break;
-            long length = file.Length;
-            file.Delete();
-            used -= length;
-            count--;
+            var victim = lru.First;
+            if (victim?.Value == replaced) victim = victim.Next;
+            if (victim == null) return false;
+            File.Delete(Path.Combine(directory, victim.Value));
+            Forget(victim.Value);
+            evictions++;
         }
-        return used + bytes <= DiskBudget && count < EntryBudget;
+        return true;
     }
 
     private static void Check(int depth, ref int nodes)

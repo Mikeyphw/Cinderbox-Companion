@@ -46,17 +46,29 @@ internal static class MenuTests
             current = next;
         }, () => "live status");
         Check(!api.TitleOnly && api.Reset != null && api.Save != null, "in-game config registered");
-        Check(api.Bools.Count == 7 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all seven optimization settings and three qualification settings");
+        Check(api.Bools.Count == 22 && api.Text.Count == 3 && api.Mode.Id == nameof(PerformanceConfig.ContentPatcherMode), "all toggles and three text settings");
         Check(api.Mode.Values.SequenceEqual(new[] { "Off", "Profile", "Replay" }) && api.Mode.Get() == "Profile", "restricted dropdown");
         Check(api.Bools[nameof(PerformanceConfig.ContentPatcherHotCache)].Get(), "existing default hot tier");
+        string[] gco = [nameof(PerformanceConfig.GCoreProfiling), nameof(PerformanceConfig.GCoreDispatchFilter),
+            nameof(PerformanceConfig.GCoreDispatchDelegates), nameof(PerformanceConfig.GCoreLitterCap),
+            nameof(PerformanceConfig.GCoreLitterSpatial), nameof(PerformanceConfig.GCoreRoofCache)];
+        Check(gco.All(id => api.Bools.ContainsKey(id) && !api.Bools[id].Get()), "G-Core switches default off");
+        Check(api.Bools[nameof(PerformanceConfig.GCoreExperimentalAdmission)].Get(), "experimental admission exposed");
         var initial = current.Copy();
+        api.Bools[nameof(PerformanceConfig.SaveOptimizerInterop)].Set(false);
+        Check(current.SaveOptimizerInterop, "interop option remains staged");
+        Check(api.Bools[nameof(PerformanceConfig.SerializerWarmupEnabled)].Get(), "serializer switch default on");
+        var warmupOff = initial.Copy(); warmupOff.SerializerWarmupEnabled = false;
+        Check(warmupOff.SaveOptimizerInterop && !warmupOff.SameRestartOptions(initial), "independent warmup switch requires restart");
+        api.Reset!();
         api.Mode.Set("Replay");
         foreach (var option in api.Bools.Values) option.Set(true);
         Check(writes == 0 && current.ContentPatcherMode == "Profile" && current.SameRestartOptions(initial), "no live mutation before save");
         api.Save!();
         Check(writes == 1 && current.ContentPatcherMode == "Replay" &&
             current.ContentPatcherExpressions && current.ContentPatcherPatchEvaluation &&
-            current.ContentPatcherAssetCache && current.ContentPatcherTexturePatches && current.ContentPatcherMapPatches,
+            current.ContentPatcherAssetCache && current.ContentPatcherTexturePatches && current.ContentPatcherMapPatches && current.ContentPatcherIncludeOptimization && current.ContentPatcherIncludeStructure && current.ContentPatcherAdaptiveReplay && current.DetailedProfilingEnabled &&
+            current.GCoreProfiling && current.GCoreDispatchFilter && current.GCoreDispatchDelegates && current.GCoreLitterCap && current.GCoreLitterSpatial && current.GCoreRoofCache,
             "save maps every option to real config");
         Check(!initial.SameRestartOptions(current), "restart detection");
         Check(api.Paragraphs.Any(p => p() == "live status"), "session status wired");
@@ -64,7 +76,7 @@ internal static class MenuTests
         Check(current.ContentPatcherMode == "Replay" && api.Mode.Get() == "Profile", "reset stages defaults");
         api.Save!();
         Check(writes == 2 && current.SameRestartOptions(initial) && current.ContentPatcherHotCache &&
-            current.ContentPatcherMode == "Profile", "reset restores defaults");
+            current.ContentPatcherMode == "Profile" && gco.All(id => !api.Bools[id].Get()), "reset restores defaults");
         api.Mode.Set("Off");
         fail = true;
         try { api.Save!(); throw new Exception("expected write failure"); } catch (IOException) { }

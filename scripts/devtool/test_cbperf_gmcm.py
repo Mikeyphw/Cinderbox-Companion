@@ -8,7 +8,7 @@ MOD = ROOT / "bridge/CinderboxPerformance"
 class Gmcm(unittest.TestCase):
     def test_optional_in_game_registration(self):
         manifest = json.loads((MOD / "manifest.json").read_text())
-        self.assertEqual(manifest["Dependencies"], [{"UniqueID": "spacechase0.GenericModConfigMenu", "IsRequired": False}])
+        self.assertEqual(manifest["Dependencies"], [{"UniqueID": "spacechase0.GenericModConfigMenu", "IsRequired": False}, {"UniqueID": "K4rthus.StardewGCore", "IsRequired": False}])
         menu = (MOD / "PerformanceMenu.cs").read_text()
         self.assertIn("titleScreenOnly: false", menu)
         self.assertIn('allowedValues: ["Off", "Profile", "Replay"]', menu)
@@ -30,3 +30,4 @@ class Gmcm(unittest.TestCase):
         self.assertNotIn(".Install(", save)
         self.assertNotIn(".Stop(", save)
         self.assertIn("launchConfig.SameRestartOptions(config)", source)
+
