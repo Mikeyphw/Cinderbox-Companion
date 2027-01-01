@@ -56,3 +56,33 @@ class Root02(unittest.TestCase):
             self.assertNotIn(forbidden,s)
         for required in ('stopped; verify_payload','[ "$fp" = "$4" ]','chown -h','same_link','mkdir "$base"'):
             self.assertIn(required,s)
+
+class Hf01Recovery(unittest.TestCase):
+    def test_android_context_shell_allowlist(self):
+        import subprocess
+        source=(ROOT/"scripts/cb_root02_device.sh").read_text()
+        function=source.split("valid_context() {",1)[1].split("\n}",1)[0]
+        for value, expected in [("u:r:untrusted_app:s0:c1,c2",True),("a"*256,True),("a"*257,False),("",False),("a/b",False),("a\nb",False)]:
+            r=subprocess.run(["sh","-c","valid_context() {"+function+"\n}\nvalid_context \"$1\"","test",value])
+            self.assertEqual(r.returncode==0,expected,value)
+    def test_preserves_known_failure_and_refuses_other_failures(self):
+        import tempfile,sys
+        sys.path.insert(0,str(ROOT/"scripts"))
+        try:
+            import cb_root02_runner as runner
+            err="grep: bad regex '^[A-Za-z0-9_:,.-]{1,256}$': invalid repetition count(s)\n"
+            bad=phase("capture").splitlines()
+            bad="\n".join(line for line in bad if not line.startswith("CB_ROOT02\tprocess\t")).replace("CB_ROOT02\tresult\tCAPTURED","CB_ROOT02\terror\tNO_APP_PROCESS")
+            with tempfile.TemporaryDirectory() as d:
+                kit=pathlib.Path(d);(kit/"first.tsv").write_text(bad);(kit/"first.stderr.txt").write_text(err)
+                with self.assertRaises(ValueError):runner.preserve_regex_failure(kit,"first",a.phase(phase("prepare",digest="d"*64),"prepare"))
+                self.assertTrue((kit/"first.tsv").exists())
+                runner.preserve_regex_failure(kit,"first",a.phase(phase("prepare"),"prepare"))
+                archives=list(kit.glob("first.failed-hf01-*"));self.assertEqual(len(archives),1)
+                self.assertEqual((archives[0]/"first.tsv").read_text(),bad)
+                self.assertEqual((archives[0]/"first.stderr.txt").read_text(),err)
+                self.assertFalse((kit/"first.tsv").exists())
+                (kit/"first.tsv").write_text(bad);(kit/"first.stderr.txt").write_text("unrelated")
+                with self.assertRaises(ValueError):runner.preserve_regex_failure(kit,"first",a.phase(phase("prepare"),"prepare"))
+                self.assertTrue((kit/"first.tsv").exists())
+        finally:sys.path.pop(0)

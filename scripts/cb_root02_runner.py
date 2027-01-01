@@ -1,5 +1,5 @@
 """Self-contained opt-in Termux kit, delivered as a verified Python zipapp."""
-import argparse,base64,hashlib,json,os,pathlib,secrets,shlex,subprocess,sys,zipfile,io
+import argparse,base64,hashlib,json,os,pathlib,secrets,shlex,subprocess,sys,zipfile,io,tempfile
 import cb_root02_assess as assessor
 
 DEFAULT="/sdcard/Download/CB-ROOT02-03"
@@ -44,6 +44,33 @@ def readlog(path,token):
         if isinstance(v,dict) and v.get("token")==token:found.append(line)
     if len(found)!=1:raise ValueError("expected exactly one report for current token; ensure game reached title and log is current")
     return ("\n".join(found)+"\n").encode()
+def preserve_regex_failure(kit,stage,pre):
+    # Only recover the known HF01 read-only capture failure, never a prepare
+    # or cleanup failure and never a successful or ambiguous receipt.
+    receipt=kit/(stage+".tsv")
+    stderr=kit/(stage+".stderr.txt")
+    if (kit/(stage+".log")).exists() or (kit/"cleanup.tsv").exists():
+        raise ValueError("capture already recorded or fixture cleaned")
+    if not receipt.is_file() or not stderr.is_file() or receipt.is_symlink() or stderr.is_symlink():
+        raise ValueError("matching failed receipt/stderr required")
+    data=assessor.read(receipt,128*1024)
+    err=assessor.read(stderr,65536)
+    lines=data.splitlines()
+    if lines.count("CB_ROOT02\tphase\tcapture")!=1 or lines.count("CB_ROOT02\terror\tNO_APP_PROCESS")!=1 or any(
+        line.startswith(("CB_ROOT02\tprocess\t","CB_ROOT02\tresult\t")) for line in lines):
+        raise ValueError("not the known pre-process capture failure")
+    if "invalid repetition count" not in err or "{1,256}" not in err or "grep" not in err:
+        raise ValueError("stderr does not identify the Android grep failure")
+    # Validate every identity field of the incomplete snapshot against prepare.
+    # Parse as a process-free snapshot only; it is never a successful capture.
+    snapshot="\n".join("CB_ROOT02\tphase\tprepare" if line=="CB_ROOT02\tphase\tcapture" else
+        "CB_ROOT02\tresult\tPREPARED" if line=="CB_ROOT02\terror\tNO_APP_PROCESS" else line for line in lines)
+    assessor.same_identity(pre,assessor.phase(snapshot,"prepare"))
+    archive=pathlib.Path(tempfile.mkdtemp(prefix=stage+".failed-hf01-",dir=kit))
+    receipt.rename(archive/receipt.name)
+    stderr.rename(archive/stderr.name)
+    print("Preserved failed capture files in",archive)
+
 def assess_kit(kit):
     def get(name,optional=False):
         p=kit/name
@@ -55,7 +82,7 @@ def main():
     sub=p.add_subparsers(dest="action",required=True)
     i=sub.add_parser("init");i.add_argument("--user",type=int,default=0)
     sub.add_parser("prepare")
-    c=sub.add_parser("capture");c.add_argument("stage",choices=["first","second","redirect"]);c.add_argument("--log",default=LOG)
+    c=sub.add_parser("capture");c.add_argument("stage",choices=["first","second","redirect"]);c.add_argument("--log",default=LOG);c.add_argument("--retry-failed",action="store_true",help="preserve and retry only the known Android grep error")
     sub.add_parser("assess");sub.add_parser("cleanup")
     a=p.parse_args()
     try:
@@ -85,8 +112,10 @@ def main():
                 prior="first" if a.stage=="second" else "second"
                 if not (kit/(prior+".tsv")).is_file() or not (kit/(prior+".log")).is_file():raise ValueError("prior capture missing")
             dest=kit/(a.stage+".log")
-            if dest.exists() or (kit/(a.stage+".tsv")).exists():raise ValueError("capture already recorded")
             data=readlog(a.log,s["token"])
+            if a.retry_failed:
+                preserve_regex_failure(kit,a.stage,pre)
+            if dest.exists() or (kit/(a.stage+".tsv")).exists():raise ValueError("capture already recorded")
             launch_root(kit,a.stage,"capture",s,items)
             cap=assessor.phase(assessor.read(kit/(a.stage+".tsv")),"capture")
             assessor.same_identity(pre,cap);assessor.report(data.decode(),cap)

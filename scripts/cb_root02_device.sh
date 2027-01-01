@@ -17,7 +17,13 @@ store=$base/store
 marker=CB_ROOT02:$token
 valid_digest() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
 valid_ns() { printf '%s\n' "$1" | grep -Eq '^mnt:\[[0-9]+\]$'; }
-valid_context() { printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9_:,.-]{1,256}$'; }
+# Android toybox grep rejects repetition bounds above its supported limit.
+# A shell length check and ASCII allowlist avoid regex implementation limits.
+valid_context() {
+    [ "${#1}" -le 256 ] || return 1
+    case "$1" in ''|*[!A-Za-z0-9_:,.-]*) return 1;; esac
+    return 0
+}
 uid=$(pm list packages -U --user "$user" "$package" | awk -v p="package:$package" '$1==p && $2~/^uid:[0-9]+$/ {sub(/^uid:/,"",$2);print $2}')
 case "$uid" in ''|*[!0-9]*) die PACKAGE_UID;; esac
 [ "$uid" -ge 10000 ] && [ "$((uid/100000))" = "$user" ] || die PACKAGE_UID

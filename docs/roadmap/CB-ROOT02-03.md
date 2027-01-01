@@ -73,3 +73,17 @@ the fixture. Root03 requires actual Mods root and loaded directory to match,
 plus read/identity proof. Root02 can independently pass UID-owned links even when
 root-owned links fail; permissive SELinux does not qualify. Production storage
 and bind-mount admission are always false in this batch.
+
+## HF01 recovery (Android grep compatibility)
+
+A physical Android 16 receipt reported NO_APP_PROCESS and stderr
+`grep: bad regex ... {1,256} ... invalid repetition count(s)`.
+The fixture fingerprint was already emitted. HF01 replaces the regex with
+an ASCII shell allowlist and explicit length check. Use the verified HF01
+zipapp against the **same** existing kit, then `capture first --retry-failed`.
+Only the precise failed receipt paired with this diagnostic is recoverable,
+and its identity/fingerprint must match prepare. Both original receipts
+are moved to a uniquely named subdirectory, not deleted. Capture is read-only;
+do not rerun init/prepare, reinstall the probe, or clean up the fixture.
+Continue subsequent captures with HF01. No physical access is asserted
+until a correlated managed and root capture succeeds.
