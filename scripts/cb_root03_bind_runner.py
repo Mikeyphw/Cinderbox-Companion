@@ -51,6 +51,32 @@ def discover(kit):
     return matches[0]
 
 
+def compare_identity(reference, current, *, allow_reboot=False):
+    """Compare all immutable fields; only the historical boot may differ."""
+    old, old_apks, _ = reference
+    new, new_apks, _ = current
+    fields = (r2.FIELDS | r2.LABEL_FIELDS) - {'phase', 'result'}
+    if allow_reboot:
+        fields -= {'boot'}
+    mismatches = sorted(k for k in fields if old.get(k) != new.get(k))
+    if old_apks != new_apks:
+        mismatches.append('apk_sha256')
+    r2.need(not mismatches, 'identity changed: ' + ', '.join(mismatches))
+    return old['boot'] != new['boot']
+
+
+def fresh_launcher(pre, before, prior):
+    rebooted = compare_identity(pre, before, allow_reboot=True)
+    r2.need(len(before[2]) == 1, 'exactly one live Cinderbox launcher process required')
+    pid, (start, ns, ctx) = next(iter(before[2].items()))
+    last = prior['second']
+    r2.need(ctx == last['selinux_context'], 'launcher SELinux context changed')
+    # Start ticks are comparable only within a boot. The root shell separately
+    # confirms the current boot and launcher-only activity before mounting.
+    r2.need(rebooted or int(start) > int(last['start']), 'start a fresh launcher process, not an existing game session')
+    return rebooted, pid, start, ns, ctx
+
+
 def capture_before(items, token):
     cmd = shlex.join(['/system/bin/sh','-s','--','capture',token,'0','label-links'])
     p = subprocess.run(['su','-c',cmd],input=items['root02.sh'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
@@ -79,17 +105,20 @@ def assess_bind(receipt, pre, prior, before):
     for k in ('source_node','mounted_node','store','linked_node','original','restored'):
         r2.need(re.fullmatch(r'[0-9]+:[0-9]+',f.get(k,'')), 'invalid inode receipt')
     r2.need(re.fullmatch(r'[0-9]+',f.get('mount_id','')) and r2.NS.fullmatch(f.get('namespace','')), 'mount ID or namespace absent')
-    cap=r2.phase(receipt,'capture');r2.same_identity(pre,cap);r2.same_identity(pre,before)
+    cap=r2.phase(receipt,'capture')
+    rebooted, *_ = fresh_launcher(pre, before, prior)
+    compare_identity(before, cap)
+    r2.need(f.get('boot') == before[0]['boot'], 'bind shell boot does not match launcher')
     report=r2.report(receipt,cap)
     ident=(report['start'], report['mount_namespace'], report['selinux_context'])
     r2.need(before[2].get(report['pid']) == ident and cap[2].get(report['pid']) == ident and str(report['pid']) == f.get('pid') and report['start'] == f.get('start') and report['mount_namespace'] == f.get('namespace') and str(report['uid']) == f.get('uid'), 'launcher, SMAPI and mount process do not correlate')
     last=prior['second']; paths=report['paths']; old=last['paths']
-    r2.need(int(report['start']) > int(last['start']) and paths['smapi_mvid'].lower() == r2.PIN and paths['smapi_identity'] == old['smapi_identity'] and report['selinux_context'] == last['selinux_context'], 'not a new matching runtime')
+    r2.need((rebooted or int(report['start']) > int(last['start'])) and paths['smapi_mvid'].lower() == r2.PIN and paths['smapi_identity'] == old['smapi_identity'] and report['selinux_context'] == last['selinux_context'], 'not a new matching runtime')
     r2.need(all(v=='PASS' for v in report['findings'].values()), 'R3 private link access regressed')
     r2.need(r2.norm(paths['actual_mods_path']) == TARGET and r2.norm(paths['android_default_mods_path']) == TARGET, 'stock Mods path not retained')
     root=f"/data/user/0/com.game.cinderbox/files/cb-root02-{pre[0]['token']}"
     r2.need(r2.norm(paths['probe_directory']) in {TARGET+'/CinderboxRootProbe02',root+'/store'}, 'linked probe did not load through bound root')
-    return {'root03_bind':'ISOLATED_BIND_LINKED_MOD_LOADING_PROVEN','mount_namespace':f['namespace'],'mount_id':f['mount_id'],'source_inode':f['source_node'],'original_inode_restored':f['restored'],'report':report,'fixture_fingerprint':pre[0]['fixture_sha256'],'native_redirect_proven':False,'production_storage_admitted':False,'persistent_bind_backend_admitted':False}
+    return {'root03_bind':'ISOLATED_BIND_LINKED_MOD_LOADING_PROVEN','mount_namespace':f['namespace'],'mount_id':f['mount_id'],'source_inode':f['source_node'],'original_inode_restored':f['restored'],'report':report,'fixture_fingerprint':pre[0]['fixture_sha256'],'historical_boot':pre[0]['boot'],'test_boot':before[0]['boot'],'reboot_since_r3':rebooted,'native_redirect_proven':False,'production_storage_admitted':False,'persistent_bind_backend_admitted':False}
 
 
 def main():
@@ -104,10 +133,10 @@ def main():
         out=DOWNLOAD/('CB-ROOT03-BIND01-'+secrets.token_hex(8));out.mkdir(mode=0o700)
         code,raw=capture_before(items,s['token']);(out/'before.tsv').write_bytes(raw)
         r2.need(code == 0,'R3 fixture or launcher capture failed; see before.tsv')
-        before=r2.phase(raw.decode(),'capture');r2.same_identity(pre,before)
-        r2.need(len(before[2]) == 1, 'exactly one live Cinderbox launcher process required')
-        pid,(start,ns,ctx)=next(iter(before[2].items()))
-        r2.need(int(start)>int(prior['second']['start']), 'start a fresh launcher process, not an existing game session')
+        before=r2.phase(raw.decode(),'capture')
+        (out/'identity.json').write_text(json.dumps({'historical':pre[0], 'current':before[0], 'historical_apks':pre[1], 'current_apks':before[1]},indent=2)+'\n')
+        rebooted,pid,start,ns,ctx=fresh_launcher(pre,before,prior)
+        if rebooted: print('Device reboot detected; unchanged R3 fixture accepted, current boot pinned.',flush=True)
         print('Evidence directory:',out,flush=True)
         if a.action=='test':
             r2.need(sys.stdin.isatty(),'interactive Termux terminal required')
@@ -115,11 +144,11 @@ def main():
             r2.need(input('Type TEST to continue: ').strip()=='TEST','cancelled')
         nonce=out.name.rsplit('-',1)[1]
         script=items['bind.sh'].decode(); root02=items['root02.sh'].decode()
-        cmd=shlex.join(['/system/bin/nsenter','-t',str(pid),'-m','--','/system/bin/sh','-c',script,'--',a.action,str(pid),start,pre[0]['uid'],ns,s['token'],nonce,root02])
+        cmd=shlex.join(['/system/bin/nsenter','-t',str(pid),'-m','--','/system/bin/sh','-c',script,'--',a.action,str(pid),start,pre[0]['uid'],ns,s['token'],nonce,before[0]['boot'],root02])
         # No shared-storage script is executed as root. The child inherits the
         # interactive terminal stdin; stdout is streamed into a new receipt.
         with (out/'bind.tsv').open('xb') as f:
-            p=subprocess.Popen(['su','-c',cmd],stdout=subprocess.PIPE)
+            p=subprocess.Popen(['su','-c',cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
             try:
                 for line in iter(p.stdout.readline,b''):
                     f.write(line);f.flush();sys.stdout.write(line.decode(errors='replace'));sys.stdout.flush()
@@ -141,6 +170,7 @@ def main():
         return 0
     except (ValueError,OSError,TypeError,KeyError,subprocess.TimeoutExpired) as e:
         print('Stopped or unqualified:',e, 'Evidence:',out,file=sys.stderr)
+        if out is not None and out.is_dir(): (out/'error.txt').write_text(str(e)+'\n')
         return 2
 
 
@@ -148,7 +178,7 @@ def main():
         if out is not None and out.is_dir():
             try:
                 with zipfile.ZipFile(out.with_suffix('.zip'),'x',compression=zipfile.ZIP_DEFLATED) as z:
-                    for name in ('before.tsv','bind.tsv','assessment.json'):
+                    for name in ('before.tsv','identity.json','bind.tsv','assessment.json','error.txt'):
                         if (out/name).is_file(): z.write(out/name,name)
                 print('Share evidence ZIP:',out.with_suffix('.zip'),flush=True)
             except OSError as e:

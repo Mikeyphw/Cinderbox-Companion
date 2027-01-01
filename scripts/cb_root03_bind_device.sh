@@ -9,8 +9,8 @@ emit() { printf 'CB_BIND01\t%s\t%s\n' "$1" "$2"; }
 die() { emit error "$1"; exit 2; }
 num() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
 [ "$(id -u)" = 0 ] || die ROOT_REQUIRED
-[ "$#" = 8 ] || die ARGUMENTS
-phase=$1 pid=$2 start=$3 uid=$4 ns=$5 token=$6 nonce=$7 capture_script=$8
+[ "$#" = 9 ] || die ARGUMENTS
+phase=$1 pid=$2 start=$3 uid=$4 ns=$5 token=$6 nonce=$7 boot=$8 capture_script=$9
 case "$phase" in inspect|test) ;; *) die PHASE;; esac
 for n in "$pid" "$start" "$uid"; do num "$n" || die IDENTITY; done
 [ "$uid" -ge 10000 ] && [ "$uid" -lt 100000 ] || die USER_0_ONLY
@@ -25,6 +25,7 @@ link=$source/CinderboxRootProbe02
 proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
 proc_uid() { awk '/^Uid:/ {print $2 ":" $3}' "/proc/$1/status" 2>/dev/null; }
 identity() {
+    [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] &&
     [ "$(proc_start "$pid")" = "$start" ] && [ "$(proc_uid "$pid")" = "$uid:$uid" ] &&
     [ "$(readlink "/proc/$pid/ns/mnt")" = "$ns" ] &&
     [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -1)" = "$pkg" ]
@@ -79,7 +80,7 @@ case "$label" in u:object_r:app_data_file:s0:c*) ;; *) die NO_MCS;; esac
 [ "$(cat "/proc/$pid/attr/current" | tr -d '\000\n' | cut -d: -f4-)" = "$(printf '%s' "$label" | cut -d: -f4-)" ] || die PROCESS_MCS
 original=$(node "$target") || die TARGET_IDENTITY
 storeid=$(node "$store") || die STORE_IDENTITY
-emit namespace "$ns"; emit pid "$pid"; emit start "$start"; emit uid "$uid"; emit target "$target"; emit original "$original"; emit store "$storeid"; emit covering_mount "$cover"
+emit boot "$boot"; emit namespace "$ns"; emit pid "$pid"; emit start "$start"; emit uid "$uid"; emit target "$target"; emit original "$original"; emit store "$storeid"; emit covering_mount "$cover"
 emit preflight PASS
 [ "$phase" = test ] || exit 0
 # Root shell holds the isolated namespace for the whole test. Cleanup is
