@@ -89,6 +89,7 @@ internal sealed class CpRuntime
 
     internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool hotEnabled, bool adaptiveEnabled, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "disabled";
         if (mode == CpMode.Off) return null;
         if (active != null) { reason = "already installed"; return null; }

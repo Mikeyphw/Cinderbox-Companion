@@ -39,7 +39,7 @@ internal sealed class CpDetailedProfiler
         Bound((packProperty!.GetValue(patch) as IContentPack)?.Manifest.UniqueID),
         indexProperty!.GetValue(patch) is int[] index ? Bound(string.Join(".", index.Take(16))) : "");
     private bool pending, pendingLoaded, stopped;
-    private bool initialHandlers;
+    private bool initialHandlers, deferredNativeCp;
     private readonly List<object> stages = [];
     private readonly long started = Stopwatch.GetTimestamp();
     private long failures;
@@ -66,7 +66,8 @@ internal sealed class CpDetailedProfiler
         try
         {
             active = r;
-            r.InstallCp();
+            if (CpNativeOwnership.HasNativeFork()) r.deferredNativeCp = true;
+            else r.InstallCp();
             r.InstallWorld();
             helper.Events.GameLoop.UpdateTicked += r.OnInitialTick;
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
@@ -82,14 +83,25 @@ internal sealed class CpDetailedProfiler
         catch { r.Stop(); reason = "installation refused"; return null; }
     }
 
+    internal void InstallDeferredNativeCp()
+    {
+        if (!deferredNativeCp || stopped) return;
+        deferredNativeCp = false;
+        InstallCp();
+    }
+
     private void InstallCp()
     {
         try
         {
             var cp = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(a => a.GetName().Name == "ContentPatcher");
-            if (cp?.ManifestModule.ModuleVersionId != CpMvid ||
-                cp.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion != CpBuild)
-            { coverage.Add("CP methods: unqualified build"); return; }
+            bool upstream = cp?.ManifestModule.ModuleVersionId == CpMvid &&
+                cp.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion == CpBuild;
+            bool native = CpNativeContract.TryBind(AppDomain.CurrentDomain.GetAssemblies(), out var contract, out _) &&
+                contract!.Assembly == cp && contract.SourceQualified && contract.TryTargets(out _, out _);
+            if (!upstream && !native)
+            { coverage.Add("CP methods: unqualified build/contract"); return; }
+            if (native) coverage.Add("CP methods: native source-qualified read-only observation");
             const string prefix = "ContentPatcher.Framework.";
             var patch = cp.GetType(prefix + "Patches.Patch", true)!;
             packProperty = patch.GetProperty("ContentPack", Instance);
@@ -119,6 +131,9 @@ internal sealed class CpDetailedProfiler
             var methods = cp.GetType(type, true)!.GetMethods(Instance | BindingFlags.DeclaredOnly)
                 .Where(m => m.Name == name && !m.IsStatic && !m.ContainsGenericParameters && !m.IsGenericMethod).ToArray();
             if (methods.Length != 1) { coverage.Add(phase + ": signature unavailable"); return; }
+            if (CpNativeOwnership.HasNativeFork() &&
+                (!CpNativeObserverShape.Matches(methods[0], phase) || Harmony.GetPatchInfo(methods[0])?.Owners.Any() == true))
+            { Note(phase + ": native signature or existing owner refused"); return; }
             Add(methods[0], new Target(phase, patch), !patch && phase != "asset-dispatch");
         }
         catch (Exception ex) { coverage.Add(phase + ": " + ex.GetType().Name); }

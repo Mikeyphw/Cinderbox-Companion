@@ -17,6 +17,7 @@ internal sealed class SvoSerializerRegistration
     private readonly object gate = new();
     private readonly System.Collections.Concurrent.ConcurrentQueue<Assembly> generated = new();
     private readonly HashSet<Assembly> generatedSeen = [];
+    private readonly HashSet<Assembly> generatedPending = [];
     private readonly FieldInfo? tempAssembly = typeof(XmlSerializer).GetField("_tempAssembly", BindingFlags.NonPublic | BindingFlags.Instance);
     private long queuedAssemblies;
     private static SvoSerializerRegistration? active;
@@ -72,13 +73,24 @@ internal sealed class SvoSerializerRegistration
                 var assembly = temp?.GetType().GetField("_assembly", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(temp) as Assembly;
                 if (assembly == null && __result.GetType().Namespace == "Microsoft.Xml.Serialization.GeneratedAssembly")
                     assembly = __result.GetType().Assembly;
-                if (assembly != null && !assembly.IsCollectible && r.generatedSeen.Count < 64 && r.generatedSeen.Add(assembly))
-                { r.generated.Enqueue(assembly); Interlocked.Increment(ref r.queuedAssemblies); }
+                if (assembly != null && !assembly.IsCollectible && (r.generatedSeen.Contains(assembly) || r.generatedSeen.Count < 64)
+                    && r.generatedPending.Add(assembly))
+                {
+                    r.generatedSeen.Add(assembly); r.generated.Enqueue(assembly); Interlocked.Increment(ref r.queuedAssemblies);
+                }
             }
         }
         catch { } // Never affect native registration or return value.
     }
-    internal bool TryTakeAssembly(out Assembly? assembly) => generated.TryDequeue(out assembly);
+    internal bool HasPending => !generated.IsEmpty;
+    internal bool TryTakeAssembly(out Assembly? assembly)
+    {
+        lock (gate)
+        {
+            if (!generated.TryDequeue(out assembly)) return false;
+            generatedPending.Remove(assembly); return true;
+        }
+    }
     internal long Generation => Interlocked.Read(ref generation);
     internal object Report() => new { mvid = SpaceCoreMvid.ToString(), generation = Generation, registrations, serializers, queuedAssemblies, pendingAssemblies = generated.Count };
     internal void Stop()

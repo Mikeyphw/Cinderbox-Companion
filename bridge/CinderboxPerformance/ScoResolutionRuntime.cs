@@ -24,6 +24,7 @@ internal sealed class ScoResolutionRuntime
 
     internal static ScoResolutionRuntime? Install(IModHelper helper, bool enabled)
     {
+        if (CpNativeOwnership.HasNativeFork()) { return null; }
         if (!enabled || active != null || !RuntimeFeature.IsDynamicCodeCompiled) return null;
         var r = new ScoResolutionRuntime();
         try

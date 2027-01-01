@@ -45,16 +45,19 @@ internal sealed class SvoGeneratedReaderRuntime
                 Equals(i.operand, typeof(Array).GetProperty(nameof(Array.Length))!.GetMethod)) &&
             il.All(i => i.blocks.Count == 0 && i.opcode != OpCodes.Stfld && i.opcode != OpCodes.Stsfld);
     }
-    internal void Inspect(MethodInfo method)
+    // Background metadata-only pre-screen; never inspect Harmony or patch here.
+    internal bool Candidate(MethodInfo method) => SvoXmlLiterals.Calls(method, grow, shrink);
+
+    // Dedicated title publication callback only. The transpiler verifies the
+    // actual IL shape and current ownership again at installation.
+    internal void InstallCandidate(MethodInfo method)
     {
         if (inspected >= 256 || targets.Count >= 64 || method.DeclaringType?.Namespace != "Microsoft.Xml.Serialization.GeneratedAssembly" ||
             !typeof(XmlSerializationReader).IsAssignableFrom(method.DeclaringType) || CpHookOwnership.HasForeign(method, Owner)) return;
         inspected++;
         try
         {
-            var il = PatchProcessor.GetOriginalInstructions(method);
-            if (!il.Any(i => Equals(i.operand, grow) || Equals(i.operand, shrink))) return;
-            targets.Add(method);
+            if (!targets.Add(method)) return;
             int before = sites;
             harmony.Patch(method, transpiler: new HarmonyMethod(typeof(SvoGeneratedReaderRuntime), nameof(Rewrite)));
             if (sites == before) { harmony.Unpatch(method, HarmonyPatchType.All, Owner); targets.Remove(method); }

@@ -7,6 +7,16 @@ internal static class NativeOwnershipTests
     internal static void Run()
     {
         static void Check(bool ok, string reason) { if (!ok) throw new Exception(reason); }
+        Check(CpNativeContract.ValidBuild("2.9.1+" + CpNativeContract.QualifiedSource, new Version(2,9,1,0)), "source informational identity bound");
+        Check(!CpNativeContract.ValidBuild("2.9.1", new Version(2,9,1,0)), "unversioned source refused");
+        Check(!CpNativeContract.ValidBuild("2.9.2+" + CpNativeContract.QualifiedSource, new Version(2,9,1,0)), "assembly version mismatch refused");
+        Check(CpNativeContract.ValidCapabilities(CpNativeContract.RequiredCapabilities), "native capabilities complete");
+        Check(!CpNativeContract.ValidCapabilities(CpNativeContract.RequiredCapabilities[..^1]), "partial capability contract refused");
+        Check(!CpNativeContract.ValidCapabilities(CpNativeContract.RequiredCapabilities.Append(CpNativeContract.RequiredCapabilities[0]).ToArray()), "duplicate capability refused");
+        var counters = CpNativeContract.ParseCounters("lexical=hits=42, misses=3; include=hits=7; construction=hits=2; compiled=13; body=4; bodies=models=hits=9; mapLookups=5");
+        Check(counters["lexical.hits"] == 42 && counters["include.hits"] == 7 && counters["construction.compiled"] == 13 &&
+            counters["bodies.mapLookups"] == 5, "native cache diagnostics section counters");
+        Check(!CpNativeContract.TryBind([typeof(string).Assembly], out _, out _), "missing native contract");
         var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("NativeOwnershipFixture"), AssemblyBuilderAccess.Run);
         var module = assembly.DefineDynamicModule("Fixture");
         var slots = CpNativeOwnership.Slots;
@@ -35,6 +45,8 @@ internal static class NativeOwnershipTests
         var actualAssembly = methods[0].Module.Assembly;
         Check(CpNativeOwnership.ValidateTargets(actualAssembly, methods.AsEnumerable().Reverse().ToArray(), out var targets), "exact complete target set accepted");
         Check(targets.Length == 7 && targets[0].Name == ".ctor", "canonical slot ordering");
+        Check(!CpNativeContract.ExactOwnershipShapes(targets), "wrong claimed argument types refused");
+        Check(!CpNativeObserverShape.Matches(typeof(NativeOwnershipTests).GetMethod(nameof(Run), BindingFlags.Static | BindingFlags.NonPublic)!, "include"), "static observer target refused");
         var duplicate = targets.ToArray(); duplicate[0] = duplicate[1];
         Check(!CpNativeOwnership.ValidateTargets(actualAssembly, duplicate, out _), "duplicate target refused");
         Check(!CpNativeOwnership.ValidateTargets(actualAssembly, targets[..6], out _), "partial target set refused");
@@ -76,5 +88,6 @@ internal static class NativeOwnershipTests
         var copy = config.Copy(); copy.NativeContentPatcherInterop = false;
         Check(config.NativeContentPatcherInterop && !config.SameRestartOptions(copy), "independent restart-only preference");
         Console.WriteLine("CP-F06 native ownership contracts passed.");
+        Console.WriteLine("CP-INTEROP01–06 native protocol identity, capabilities, counter import and signature refusal fixtures passed.");
     }
 }

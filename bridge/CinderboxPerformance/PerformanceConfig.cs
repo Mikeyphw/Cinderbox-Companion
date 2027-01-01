@@ -20,6 +20,7 @@ public sealed class PerformanceConfig
     public bool SmartContentOptimizerReplay { get; set; }
 
     public bool SaveOptimizerInterop { get; set; } = true;
+    public bool SerializerWarmupEnabled { get; set; } = true;
     public bool NativeContentPatcherInterop { get; set; } = true;
 
     // Alpha.17 activates these switches once on detected supported G-Core.
@@ -95,7 +96,7 @@ public sealed class PerformanceConfig
         GCoreLitterSpatial == other.GCoreLitterSpatial && GCoreRoofCache == other.GCoreRoofCache &&
         string.Equals(GCoreApprovedFingerprint, other.GCoreApprovedFingerprint, StringComparison.OrdinalIgnoreCase) &&
         SmartContentOptimizer == other.SmartContentOptimizer && SmartContentOptimizerReplay == other.SmartContentOptimizerReplay &&
-        SaveOptimizerInterop == other.SaveOptimizerInterop && NativeContentPatcherInterop == other.NativeContentPatcherInterop &&
+        SaveOptimizerInterop == other.SaveOptimizerInterop && SerializerWarmupEnabled == other.SerializerWarmupEnabled && NativeContentPatcherInterop == other.NativeContentPatcherInterop &&
         DetailedProfilingEnabled == other.DetailedProfilingEnabled &&
         ContentPatcherAdaptiveReplay == other.ContentPatcherAdaptiveReplay &&
         ContentPatcherIncludeOptimization == other.ContentPatcherIncludeOptimization &&

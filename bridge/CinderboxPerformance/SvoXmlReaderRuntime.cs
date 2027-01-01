@@ -70,7 +70,8 @@ internal sealed class SvoXmlReaderRuntime
         }
         catch { }
     }
-    internal void Tick() => pool.BuildStep(Epoch);
+    internal bool NeedsBuild => pool.NeedsBuild(Epoch);
+    internal void BuildWorker(CancellationToken token) => pool.BuildStep(Epoch,256,token);
     internal object Report() => pool.Report();
     internal void Stop()
     {

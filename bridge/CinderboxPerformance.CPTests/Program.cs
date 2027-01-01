@@ -105,6 +105,7 @@ try
     EvaluationTests.Run();
     Alpha11Tests.Run();
     Alpha12Tests.Run();
+    Alpha18Tests.Run();
     NativeOwnershipTests.Run();
     AssetCacheTests.Run(dir);
     VisualTests.Run();

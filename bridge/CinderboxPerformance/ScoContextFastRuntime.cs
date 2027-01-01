@@ -25,6 +25,7 @@ internal sealed class ScoContextFastRuntime
 
     internal static ScoContextFastRuntime? Install(bool enabled)
     {
+        if (CpNativeOwnership.HasNativeFork()) { return null; }
         if (!enabled || active != null) return null;
         var r = new ScoContextFastRuntime();
         try

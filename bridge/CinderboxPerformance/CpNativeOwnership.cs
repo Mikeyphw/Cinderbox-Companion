@@ -6,7 +6,6 @@ namespace CinderboxPerformance;
 // native contract, from the actual declaring module, can cede a hook.
 internal static class CpNativeOwnership
 {
-    private const string Marker = "ContentPatcher.NativePerformanceCapabilities";
     internal const string UltraType = "UltraSmooth.Optimizers.ContentPatcherOptimizer";
     private const string Framework = "ContentPatcher.Framework.";
     internal sealed record Slot(string Type, string Method, int Parameters, string? Prefix, string? Postfix);
@@ -22,45 +21,19 @@ internal static class CpNativeOwnership
         new(Framework + "PatchManager", "OnAssetRequested", 2, "OnAssetRequested_Prefix", null),
         new(Framework + "Patches.EditImagePatch", "LoadSourceImage", 5, "LoadSourceImage_Prefix", "LoadSourceImage_Postfix")
     ];
-    private const BindingFlags PublicStatic = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
     // Even older native forks must not be wrapped by the legacy unpinned
     // SCO serializer adapter. Do not invoke capability code for this fence.
     internal static bool HasNativeFork()
     {
-        try
-        {
-            return AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "ContentPatcher" &&
-                a.GetType(Marker, false)?.Assembly == a);
-        }
-        catch { return false; }
+        return CpNativeContract.MarkerPresent(AppDomain.CurrentDomain.GetAssemblies());
     }
 
     internal static bool TryCapture(out MethodBase[] targets, out string reason)
     {
         targets = [];
-        reason = "native contract unavailable";
-        try
-        {
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetName().Name == "ContentPatcher").ToArray();
-            if (assemblies.Length != 1) { reason = "missing/ambiguous CP assembly"; return false; }
-            var assembly = assemblies[0];
-            var marker = assembly.GetType(Marker, false);
-            if (marker == null || marker.Assembly != assembly || !marker.IsPublic || !marker.IsAbstract || !marker.IsSealed) return false;
-            var version = marker.GetField("HookOwnershipProtocolVersion", PublicStatic);
-            if (version?.IsLiteral != true || version.FieldType != typeof(int) || version.GetRawConstantValue() is not 1)
-            { reason = "unsupported native contract version"; return false; }
-            bool Flag(string name) => marker.GetProperty(name, PublicStatic)?.GetValue(null) is true;
-            if (!Flag("HookOwnershipEnabled") || !Flag("HookOwnershipReady"))
-            { reason = "native contract disabled/not ready"; return false; }
-            var method = marker.GetMethod("GetOwnedHookTargets", PublicStatic, null, Type.EmptyTypes, null);
-            if (method?.ReturnType != typeof(MethodBase[]) || method.Invoke(null, null) is not MethodBase[] claims ||
-                !ValidateTargets(assembly, claims, out targets))
-            { reason = "invalid native target snapshot"; return false; }
-            reason = "native protocol v1 ready";
-            return true;
-        }
-        catch { targets = []; reason = "native contract reflection refused"; return false; }
+        return CpNativeContract.TryBind(AppDomain.CurrentDomain.GetAssemblies(), out var contract, out reason) &&
+            contract!.TryTargets(out targets, out reason);
     }
 
     internal static bool ValidateTargets(Assembly assembly, MethodBase[] claims, out MethodBase[] targets)

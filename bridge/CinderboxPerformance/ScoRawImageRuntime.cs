@@ -26,6 +26,7 @@ internal sealed class ScoRawImageRuntime
 
     internal static ScoRawImageRuntime? Install(IModHelper helper, bool enabled)
     {
+        if (CpNativeOwnership.HasNativeFork()) { return null; }
         if (!enabled || active != null) return null;
         ScoRawImageRuntime? r = null;
         try

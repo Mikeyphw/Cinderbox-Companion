@@ -18,8 +18,10 @@ class Alpha10Contracts(unittest.TestCase):
         self.assertIn("5ade411f-da4e-4156-a64f-688dab7f192f", source)
         self.assertIn("SvoRuntime.PbsMvid", source)
         self.assertIn("RuntimeHelpers.PrepareMethod(handle)", source)
-        self.assertIn("r.prepared.Count >= 4096", source)
-        self.assertIn("!method.Module.Assembly.IsCollectible", source)
+        ledger = (MOD / "SvoJitLedger.cs").read_text()
+        self.assertIn("capacity = 4096", ledger)
+        self.assertIn("entries.Count >= capacity", ledger)
+        self.assertIn("!method.Module.Assembly.IsCollectible", ledger)
         self.assertIn("HarmonyPatchType.All, Owner", source)
         self.assertNotIn("ScheduleBackgroundDeserialize", source)
         self.assertNotIn("IsMobileOrEmulated", source)
@@ -27,9 +29,9 @@ class Alpha10Contracts(unittest.TestCase):
 
     def test_title_serializer_warmup(self):
         source = (MOD / "SvoSerializerWarmup.cs").read_text()
-        for required in ("titleScreenGameMode", "gameMode() != titleMode",
-                         "typeof(XmlSerializationReader)", "RuntimeHelpers.PrepareMethod",
-                         "pending.RemoveFirst", "Limit = 768", "cooldown = 10"):
+        for required in ("titleScreenGameMode", "gameMode() == titleMode",
+                         "typeof(XmlSerializationReader)", "PrepareSpeculative",
+                         "pending.RemoveFirst", "Limit = 768", "budget.Observe"):
             self.assertIn(required, source)
         for unsafe in ("Task.Run", ".Deserialize(", "new XmlSerializer(", "IsMobileOrEmulated"):
             self.assertNotIn(unsafe, source)

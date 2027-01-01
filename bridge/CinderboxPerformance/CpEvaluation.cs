@@ -23,6 +23,7 @@ internal sealed class CpEvaluation
 
     internal static CpEvaluation? Install(IModHelper helper, IMonitor monitor, bool cp03, bool cp04, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "evaluation disabled";
         if (!cp03 && !cp04) return null;
         if (active != null) { reason = "evaluation already installed"; return null; }

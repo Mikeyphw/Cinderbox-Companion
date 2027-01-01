@@ -84,6 +84,7 @@ internal sealed class CpIncludeRuntime
     }
     internal static CpIncludeRuntime? Install(IModHelper helper, IMonitor monitor, bool enabled, bool structural, bool optimizeConstruction, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "disabled";
         if (!enabled) return null;
         if (active != null) { reason = "already installed"; return null; }

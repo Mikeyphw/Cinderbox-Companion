@@ -2,29 +2,34 @@ using System.Xml;
 
 namespace CinderboxPerformance;
 
-// One-use native NameTables prepared under a bounded title-screen budget.
-// A consumed table is never returned: readers may retain it and NameTable
-// is not thread-safe. Adding names before parsing does not change XML values.
+// One-use native NameTables. The worker owns the temporary table while adding
+// names, then publishes only a matching epoch/revision. Native Take never waits
+// for XML atomization, and a consumed table is never returned.
 internal sealed class SvoXmlNamePool(int capacity = 8192)
 {
     private readonly object gate = new();
     private readonly HashSet<string> set = new(StringComparer.Ordinal);
     private readonly List<string> names = [];
     private NameTable? building, ready;
-    private int offset;
-    private long epoch = -1, hits, misses, builds, discarded;
+    private int offset, activeBuilder;
+    private long epoch = -1, revision, hits, misses, builds, discarded;
     internal void Observe(IEnumerable<string> literals, long generation)
     {
-        lock (gate)
+        // Metadata extraction and enumeration occur outside the publication lock.
+        foreach (string name in literals)
         {
-            if (generation < epoch) return;
-            Advance(generation);
-            foreach (string name in literals)
+            if (name == null || name.Length > 256) continue;
+            lock (gate)
             {
-                if (names.Count >= capacity) break;
-                if (name == null || name.Length > 256 || !set.Add(name)) continue;
-                names.Add(name);
-                if (ready != null) { building = ready; ready = null; }
+                if (generation < epoch) return;
+                Advance(generation);
+                if (names.Count >= capacity) return;
+                if (!set.Add(name)) continue;
+                names.Add(name); revision++;
+                // A new literal invalidates any in-flight result. The worker
+                // discards its local table after seeing the changed revision.
+                if (ready != null || building != null) discarded++;
+                ready = building = null; offset = 0;
             }
         }
     }
@@ -32,20 +37,55 @@ internal sealed class SvoXmlNamePool(int capacity = 8192)
     {
         if (generation == epoch) return;
         if (ready != null || building != null) discarded++;
-        epoch = generation; ready = building = null; offset = 0;
+        epoch = generation; revision++; ready = building = null; offset = 0;
     }
-    internal void BuildStep(long generation, int budget = 64)
+
+    internal bool NeedsBuild(long generation)
+    { lock (gate) return generation >= epoch && names.Count > 0 && (generation != epoch || ready == null); }
+
+    internal void BuildStep(long generation, int budget = 64, CancellationToken token = default)
     {
-        lock (gate)
+        if (budget <= 0 || token.IsCancellationRequested || Interlocked.Exchange(ref activeBuilder,1) != 0) return;
+        try
         {
-            if (generation < epoch) return;
-            Advance(generation);
-            if (ready != null || names.Count == 0 || budget <= 0) return;
-            building ??= new NameTable();
-            int end = Math.Min(names.Count, offset + budget);
-            for (; offset < end; offset++) building.Add(names[offset]);
-            if (offset == names.Count) { ready = building; building = null; builds++; }
+            string[] chunk; int start; long version;
+            NameTable? table;
+            lock (gate)
+            {
+                if (generation < epoch) return;
+                Advance(generation);
+                if (ready != null || names.Count == 0) return;
+                start = offset; version = revision; table = building;
+                chunk = names.GetRange(start,Math.Min(Math.Min(budget,256),names.Count-start)).ToArray();
+                building = null; // exclusively owned by this worker until publication
+            }
+            table ??= new NameTable();
+            int added = 0;
+            foreach (var name in chunk)
+            {
+                if (token.IsCancellationRequested) break;
+                table.Add(name); added++;
+            }
+            lock (gate)
+            {
+                if (generation != epoch || version != revision || token.IsCancellationRequested)
+                {
+                    // If the revision is unchanged, the partial prefix is safe
+                    // to discard and rebuild, but never retain an invalid offset.
+                    if (generation == epoch && version == revision) offset = 0;
+                    discarded++; return;
+                }
+                offset = start+added;
+                if (offset == names.Count) { ready = table; builds++; }
+                else building = table;
+            }
         }
+        catch
+        {
+            lock (gate) { building = null; offset = 0; discarded++; }
+            throw;
+        }
+        finally { Volatile.Write(ref activeBuilder,0); }
     }
     internal NameTable Take(long generation)
     {
@@ -59,5 +99,5 @@ internal sealed class SvoXmlNamePool(int capacity = 8192)
         }
     }
     internal object Report()
-    { lock (gate) return new { names = names.Count, hits, misses, builds, discarded, ready = ready != null, epoch }; }
+    { lock (gate) return new { names = names.Count, hits, misses, builds, discarded, ready = ready != null, epoch, revision }; }
 }

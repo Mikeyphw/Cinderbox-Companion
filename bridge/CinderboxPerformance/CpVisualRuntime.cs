@@ -29,6 +29,7 @@ internal sealed class CpVisualRuntime
 
     internal static CpVisualRuntime? Install(IModHelper helper, bool textures, bool maps, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "visual optimizations disabled";
         if (!textures && !maps) return null;
         if (active != null) { reason = "visual optimizations already installed"; return null; }

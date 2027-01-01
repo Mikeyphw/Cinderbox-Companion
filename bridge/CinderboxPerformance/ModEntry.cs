@@ -30,6 +30,7 @@ public sealed class ModEntry : Mod
     private string detailedReason = "disabled";
     private string[] optimizerHints = [];
     private object? nativePerformance;
+    private object? nativeCpStartup;
     private SvoRuntime? svo;
     private SvoInteropRuntime? svoInterop;
     private ScoResolutionRuntime? resolution;
@@ -98,6 +99,8 @@ public sealed class ModEntry : Mod
     {
         Helper.Events.GameLoop.UpdateTicking -= OnFirstNativeCpTick;
         svoInterop?.ReconcileNativeCp();
+        nativeCpStartup = CpNativeContract.Capture(true);
+        detailed?.InstallDeferredNativeCp();
     }
 
     private int scoTicks;
@@ -150,9 +153,13 @@ public sealed class ModEntry : Mod
             // CP05 until its snapshot cache can be positively coordinated.
             bool finalAssetOverlap = hints.Contains("purebinarysave") || SvoRuntime.ReserveAssetCache(Helper);
             // Hand off the one serializer hook to CP if admitted; otherwise SCO owns it.
-            if (CpNativeOwnership.HasNativeFork() && sco != null)
+            if (CpNativeOwnership.HasNativeFork())
             {
-                sco.Stop(); sco = null; scoReason = "native Content Patcher owns pack preparation";
+                sco?.Stop(); sco = null; scoReason = "native Content Patcher owns pack preparation";
+                evaluation?.Stop(); evaluation = null;
+                resolution?.Stop(); resolution = null;
+                contextFast?.Stop(); contextFast = null;
+                rawImages?.Stop(); rawImages = null;
             }
             sco?.ReleaseStandaloneSource();
             cp = CpRuntime.Install(Helper, Monitor, selected, config.ContentPatcherHotCache, config.ContentPatcherAdaptiveReplay, out cpReason);
@@ -166,7 +173,7 @@ public sealed class ModEntry : Mod
             includes = CpIncludeRuntime.Install(Helper, Monitor, config.ContentPatcherIncludeOptimization, config.ContentPatcherIncludeStructure, config.SmartContentOptimizer && config.SmartContentOptimizerReplay, out includeReason);
             svoInterop ??= SvoInteropRuntime.Install(config.SaveOptimizerInterop, config.NativeContentPatcherInterop);
             serializerRegistration ??= SvoSerializerRegistration.Install(config.SaveOptimizerInterop);
-            svo = SvoRuntime.Install(Helper, svoInterop, serializerRegistration, config.SaveOptimizerInterop, out svoReason);
+            svo = SvoRuntime.Install(Helper, svoInterop, serializerRegistration, config.SaveOptimizerInterop, config.SerializerWarmupEnabled, out svoReason);
             Monitor.Log($"Compatibility inventory ready ({status.Length} adapters). CP: {cpReason}. Run cb_cp_status.", LogLevel.Info);
         }
         catch (Exception ex)
@@ -230,7 +237,7 @@ public sealed class ModEntry : Mod
             contentPatcherReason = cpReason, scoReason, sco = sco?.Report(),
             evaluation = evaluation?.Report(), evaluationReason,
             assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason,
-            optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
+            optimizerHints, nativePerformance, nativeCpStartup, nativeCp = CpNativeContract.Capture(true), nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(),
             adapters = status.Select(x => new { id = x.Id, state = x.State.ToString(), modId = x.ModId, version = x.Version, potentialConflicts = x.PotentialConflicts })
         };
         Monitor.Log("CBPERF_STATUS " + JsonSerializer.Serialize(report), LogLevel.Info);
@@ -310,7 +317,7 @@ public sealed class ModEntry : Mod
         gcoReason,
         ownershipEvidence = "not-resampled; installed states and live counters only",
         cpReason, evaluationReason, assetCacheReason, visualReason, includeReason,
-        optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason,
+        optimizerHints, nativePerformance, nativeCpStartup, nativeCp = CpNativeContract.Capture(false), nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason,
         cpMetrics = cp?.Report(false), evaluationMetrics = evaluation?.Report(false),
         assetMetrics = assetCache?.Report(false), visualMetrics = visual?.Report(false), includeMetrics = includes?.Report(false)
     };
@@ -326,7 +333,7 @@ public sealed class ModEntry : Mod
         adaptiveReplay = cp?.AdaptiveActive == true,
         assetCache = assetCache?.IsActive == true, texture = visual?.TextureActive == true, map = visual?.MapActive == true,
         cpReason, evaluationReason, assetCacheReason, visualReason,
-        optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
+        optimizerHints, nativePerformance, nativeCpStartup, nativeCp = CpNativeContract.Capture(true), nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, includeReason, includeMetrics = includes?.Report(),
         cpMetrics = cp?.Report(), evaluationMetrics = evaluation?.Report(), assetMetrics = assetCache?.Report(), visualMetrics = visual?.Report()
     };
 
@@ -451,7 +458,7 @@ public sealed class ModEntry : Mod
     private void OnCpStatus(string command, string[] args)
     {
         if (args.Length != 0) { Monitor.Log("Usage: cb_cp_status", LogLevel.Info); return; }
-        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
+        Monitor.Log("CBPERF_CP_STATUS " + JsonSerializer.Serialize(new { schema = 1, reason = cpReason, optimizerHints, nativePerformance, nativeCpStartup, nativeCp = CpNativeContract.Capture(true), nativeCpInterop = svoInterop?.Report(), svoReason, svo = svo?.Report(), contextFast = contextFast?.Report(), rawImages = rawImages?.Report(), tokenResolution = resolution?.Report(), detailedReason, detailed = detailed?.Status(), includeReason, includes = includes?.Report(), metrics = cp?.Report(), evaluation = evaluation?.Report(), evaluationReason, assetCache = assetCache?.Report(), assetCacheReason, visual = visual?.Report(), visualReason }), LogLevel.Info);
     }
 
     private void OnCpStructure(string command, string[] args)

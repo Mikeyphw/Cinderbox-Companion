@@ -6,8 +6,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CinderboxPerformance/SvoJitLedger.cs" Link="SvoJitLedger.cs" />
+    <Compile Include="../CinderboxPerformance/SvoBackgroundLane.cs" Link="SvoBackgroundLane.cs" />
+    <Compile Include="../CinderboxPerformance/SvoWarmupBudget.cs" Link="SvoWarmupBudget.cs" />
     <Compile Include="../CinderboxPerformance/GcoReportWriter.cs" Link="GcoReportWriter.cs" />
     <Compile Include="../CinderboxPerformance/GcoKernels.cs" Link="GcoKernels.cs" />
+    <Compile Include="../CinderboxPerformance/CpNativeContract.cs" Link="CpNativeContract.cs" />
+    <Compile Include="../CinderboxPerformance/CpNativeObserverShape.cs" Link="CpNativeObserverShape.cs" />
     <Compile Include="../CinderboxPerformance/CpNativeOwnership.cs" Link="CpNativeOwnership.cs" />
     <Compile Include="../CinderboxPerformance/CpNativeReconciliation.cs" Link="CpNativeReconciliation.cs" />
     <Compile Include="../CinderboxPerformance/ScoValueMemo.cs" Link="ScoValueMemo.cs" />

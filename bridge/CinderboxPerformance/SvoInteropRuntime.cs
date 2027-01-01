@@ -17,8 +17,8 @@ internal sealed class SvoInteropRuntime
     private readonly Dictionary<MethodBase, Lane> lanes = new();
     private readonly List<string> refused = [];
     private readonly List<MethodBase> jitTargets = [];
-    private readonly ConcurrentDictionary<RuntimeMethodHandle, byte> prepared = new();
-    private long jitHits, jitNative, cpConflictsAvoided;
+    private readonly SvoJitLedger jit = new();
+    private long cpConflictsAvoided;
     private readonly List<string> cpDecisions = [];
     private MethodInfo? cpApply;
     private bool nativeCpOwnership, legacyArbitration;
@@ -224,24 +224,14 @@ internal sealed class SvoInteropRuntime
         else RuntimeHelpers.PrepareMethod(handle);
     }
 
+    internal SvoJitLedger.Result PrepareSpeculative(MethodInfo method, CancellationToken token) =>
+        jit.PrepareSpeculative(method, token);
+
     private static void PrepareOnce(RuntimeMethodHandle handle)
     {
         var r = active;
-        if (r != null && r.prepared.ContainsKey(handle))
-        { Interlocked.Increment(ref r.jitHits); return; }
-        // Native exceptions and generic overload semantics are unchanged.
-        RuntimeHelpers.PrepareMethod(handle);
-        if (r == null) return;
-        Interlocked.Increment(ref r.jitNative);
-        if (r.prepared.Count >= 4096) return;
-        try
-        {
-            var method = MethodBase.GetMethodFromHandle(handle);
-            if (method != null && !method.IsGenericMethod && !method.Module.Assembly.IsCollectible &&
-                method.DeclaringType?.IsGenericType == false)
-                r.prepared.TryAdd(handle, 0);
-        }
-        catch { }
+        if (r == null) { RuntimeHelpers.PrepareMethod(handle); return; }
+        r.jit.PrepareNative(handle);
     }
 
     private void Add(Assembly assembly, string type, string name, int count)
@@ -281,8 +271,7 @@ internal sealed class SvoInteropRuntime
     internal object Report() => new
     {
         ultraSmoothMvid = UltraSmoothMvid.ToString(), nativeCpOwnership, nativeCpState, legacyArbitration, cpConflictsAvoided = Interlocked.Read(ref cpConflictsAvoided), cpDecisions = cpDecisions.ToArray(), refused = refused.ToArray(),
-        jit = new { hits = Interlocked.Read(ref jitHits), native = Interlocked.Read(ref jitNative), entries = prepared.Count,
-            targets = jitTargets.Select(m => m.Name).ToArray() },
+        jit = jit.Report(), jitTargets = jitTargets.Select(m => m.Name).ToArray(),
         warmups = lanes.Values.Select(l => new { name = l.Name, skipped = Interlocked.Read(ref l.Skipped),
             native = Interlocked.Read(ref l.Passed) }).ToArray()
     };

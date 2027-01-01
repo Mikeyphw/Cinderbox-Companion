@@ -101,6 +101,10 @@ internal static class PerformanceMenu
             "For exact qualified UltraSmooth and PureBinarySave assemblies only, avoid duplicate optional warmups. Does not edit other mod settings or change saves.",
             c => c.SaveOptimizerInterop, (c, v) => c.SaveOptimizerInterop = v);
 
+        Toggle(nameof(PerformanceConfig.SerializerWarmupEnabled), "Background serializer preparation",
+            "Title-only bounded metadata, XML name-table and JIT preparation; independently disable without disabling save interoperability. Restart required.",
+            c => c.SerializerWarmupEnabled, (c, v) => c.SerializerWarmupEnabled = v);
+
         Section("Stardew G-Core (experimental, restart required)");
         Toggle(nameof(PerformanceConfig.GCoreExperimentalAdmission), "Allow experimental G-Core patches",
             "Allow source-shaped candidates on 1.13.0 and 1.14.0 without a reviewed binary pin. A configured fingerprint mismatch always refuses mutation. Restart required.",

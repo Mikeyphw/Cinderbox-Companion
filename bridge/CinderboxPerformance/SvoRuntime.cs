@@ -28,7 +28,7 @@ internal sealed class SvoRuntime
     private readonly List<object> stages = [];
     private long start, readyAt;
     private int epoch, refusals, failures, attempts;
-    private bool loading;
+    private bool loading, secondSubscribed;
     private long invalidationEvents, invalidatedAssets, invalidationGeneration;
     private long loadInvalidationStart;
     private readonly SvoInteropRuntime? interop;
@@ -132,7 +132,7 @@ internal sealed class SvoRuntime
         return helper.ModRegistry.IsLoaded("palmhacker13.PureBinarySave");
     }
 
-    internal static SvoRuntime? Install(IModHelper helper, SvoInteropRuntime? interop, SvoSerializerRegistration? registration, bool optimize, out string reason)
+    internal static SvoRuntime? Install(IModHelper helper, SvoInteropRuntime? interop, SvoSerializerRegistration? registration, bool optimize, bool warmupEnabled, out string reason)
     {
         reason = "PBS absent; native save path retained";
         if (!ReserveAssetCache(helper)) return null;
@@ -146,13 +146,12 @@ internal sealed class SvoRuntime
             if (optimize && pbs?.ManifestModule.ModuleVersionId == PbsMvid)
             {
                 r.xmlReader = SvoXmlReaderRuntime.Install(pbs, registration);
-                r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop, registration, r.xmlReader);
+                if (warmupEnabled) r.serializerWarmup = SvoSerializerWarmup.Install(helper, pbs, interop, registration, r.xmlReader);
                 r.snapshotFence = SvoSnapshotFence.Install(pbs);
                 r.worldRuntime = SvoWorldRuntime.Install();
             }
             helper.Events.Specialized.LoadStageChanged += r.OnStage;
             helper.Events.Content.AssetsInvalidated += r.OnInvalidated;
-            helper.Events.GameLoop.OneSecondUpdateTicked += r.OnSecond;
             helper.Events.GameLoop.ReturnedToTitle += r.OnTitle;
             return r;
         }
@@ -219,13 +218,19 @@ internal sealed class SvoRuntime
         string stage = e.NewStage.ToString();
         if (stage == "SaveParsed")
         {
+            serializerWarmup?.SuspendForLoad();
+            StopReportTick();
             epoch++; start = Stopwatch.GetTimestamp(); readyAt = 0; attempts = 0;
             loadInvalidationStart = Interlocked.Read(ref invalidationGeneration);
             priorTotal = metrics.FirstOrDefault(m => m.Name == "LastLoadTotalDurationMs").Read?.Invoke() is double d ? d : 0; loading = true; stages.Clear();
         }
         if (!loading) return;
         if (stages.Count < 32) stages.Add(new { stage, elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds });
-        if (stage == "Ready") readyAt = Stopwatch.GetTimestamp();
+        if (stage == "Ready")
+        {
+            readyAt = Stopwatch.GetTimestamp();
+            if (!secondSubscribed) { helper.Events.GameLoop.OneSecondUpdateTicked += OnSecond; secondSubscribed = true; }
+        }
     }
     private void OnSecond(object? sender, OneSecondUpdateTickedEventArgs e)
     {
@@ -236,6 +241,7 @@ internal sealed class SvoRuntime
             bool complete = finished?.Invoke() == true && Total(values) > 0 && Total(values) != priorTotal;
             if (!complete && ++attempts < 15) return;
             loading = false;
+            StopReportTick();
             if (loads.Count >= 16) loads.RemoveAt(0);
             // Do not attribute the previous load's benchmark to this load.
             loads.Add(new { epoch, complete, stageOrigin = "SaveParsed", stages = stages.ToArray(),
@@ -243,7 +249,7 @@ internal sealed class SvoRuntime
                 invalidationEnd = Interlocked.Read(ref invalidationGeneration), snapshot = SnapshotStatus() });
             writer.Enqueue(Report());
         }
-        catch { loading = false; failures++; }
+        catch { loading = false; StopReportTick(); failures++; }
     }
     private void OnInvalidated(object? sender, AssetsInvalidatedEventArgs e)
     {
@@ -252,7 +258,11 @@ internal sealed class SvoRuntime
         Interlocked.Increment(ref invalidationGeneration);
         if (e.Names.Count > 0) snapshotFence?.Invalidate();
     }
-    private void OnTitle(object? sender, ReturnedToTitleEventArgs e) { loading = false; }
+    private void StopReportTick()
+    {
+        if (secondSubscribed) { helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond; secondSubscribed = false; }
+    }
+    private void OnTitle(object? sender, ReturnedToTitleEventArgs e) { loading = false; StopReportTick(); }
 
     private object SnapshotStatus()
     {
@@ -278,7 +288,7 @@ internal sealed class SvoRuntime
         worldRuntime?.Stop();
         helper.Events.Specialized.LoadStageChanged -= OnStage;
         helper.Events.Content.AssetsInvalidated -= OnInvalidated;
-        helper.Events.GameLoop.OneSecondUpdateTicked -= OnSecond;
+        StopReportTick();
         helper.Events.GameLoop.ReturnedToTitle -= OnTitle;
     }
 }
