@@ -37,7 +37,7 @@ internal data class BridgeDiagnostics(
     val queueMessage: String get() = if (version == null) BridgeQueueStatus.UNKNOWN.explanation else queue.explanation
 
     companion object {
-        const val BUNDLED_VERSION = "1.3.0"
+        const val BUNDLED_VERSION = "1.4.0"
         private val numericVersion = Regex("[0-9]{1,6}(\\.[0-9]{1,6}){1,3}")
         private fun capability(value: String?) = value?.takeIf { it == "ready" || it == "unavailable" }
         fun fromWire(version: String?, assembly: String?, queue: String?, catalog: String?,

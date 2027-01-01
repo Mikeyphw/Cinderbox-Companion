@@ -37,7 +37,7 @@ class NativeConsoleContracts(unittest.TestCase):
 
     def test_bundle_does_not_ship_game_assemblies(self):
         manifest = json.loads((BRIDGE / "manifest.json").read_text())
-        self.assertEqual(manifest["Version"], "1.3.0")
+        self.assertEqual(manifest["Version"], "1.4.0")
         self.assertEqual(manifest["UniqueID"], "Mikeyphw.CinderboxConsoleBridge")
         packager = (ROOT / "scripts/bridge/package_console_bridge.py").read_text()
         self.assertIn("for path in (PROJECT / 'manifest.json', dll)", packager)
