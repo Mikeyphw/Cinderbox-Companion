@@ -1,0 +1,46 @@
+name: CB-ROOT02–03 private storage qualification kit
+on:
+  pull_request:
+    paths:
+      - 'bridge/CinderboxRootProbe02*/**'
+      - 'bridge/CinderboxRootProbe/ProbeCore.cs'
+      - 'scripts/cb_root02_*'
+      - 'scripts/bridge/package_root02_probe.py'
+      - 'scripts/devtool/test_cbroot02.py'
+      - 'docs/roadmap/CB-ROOT02-03.md'
+      - '.github/workflows/cb-root02-03.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  managed-and-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Offline qualification
+        run: |
+          sh -n scripts/cb_root02_device.sh
+          python3 -m unittest discover -s scripts/devtool -p 'test_cbroot02.py' -v
+      - name: Package pinned build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/root-ref" "$RUNNER_TEMP/root-kit"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/root-ref"
+          mapfile -t refs < <(find "$RUNNER_TEMP/root-ref" -type f -name '*.zip')
+          test "${#refs[@]}" -eq 1
+          python3 scripts/bridge/package_root02_probe.py --reference-zip "${refs[0]}" --output "$RUNNER_TEMP/root-kit/CB-ROOT02-03.pyz"
+          python3 "$RUNNER_TEMP/root-kit/CB-ROOT02-03.pyz" --kit "$RUNNER_TEMP/root-init" init
+          cd "$RUNNER_TEMP/root-kit"
+          sha256sum CB-ROOT02-03.pyz > SHA256SUMS
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cb-root02-03-qualification-kit
+          path: ${{ runner.temp }}/root-kit/
+          if-no-files-found: error

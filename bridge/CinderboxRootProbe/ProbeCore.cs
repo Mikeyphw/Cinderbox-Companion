@@ -61,7 +61,7 @@ internal static class ProbeCore
         absolute_link = CheckLink(Path.Combine(path, "active", "absolute"), Path.Combine(path, "store"))
     };
 
-    private static string? ReadProc(string path, int limit)
+    internal static string? ReadProc(string path, int limit)
     {
         try
         {
@@ -97,7 +97,7 @@ internal static class ProbeCore
     [DllImport("libc", EntryPoint = "readlink", SetLastError = true)]
     private static extern nint ReadLinkNative(string path, [Out] byte[] buffer, nuint size);
 
-    private static string? MountNamespace()
+    internal static string? MountNamespace()
     {
         try
         {
