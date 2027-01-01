@@ -16,7 +16,7 @@ MAX_LOG = 64 * 1024 * 1024
 FINDINGS = {"direct", "relative", "absolute", "relative_link", "absolute_link"}
 STATUS = {"PASS", "MISMATCH", "DENIED", "MISSING", "IO_ERROR", "UNAVAILABLE", "NOT_LINK_OR_UNAVAILABLE"}
 SINGLE = {"protocol", "phase", "token", "package", "user", "uid", "sdk", "selinux", "root_namespace",
-          "candidate_mount", "root_symlink", "isolated_bind", "result"}
+          "candidate_mount", "root_symlink", "isolated_bind", "isolated_bind_detail", "result"}
 
 
 def require(ok, message):
@@ -38,15 +38,17 @@ def parse_phase(text, phase):
             require(len(args) == 1 and SHA.fullmatch(args[0]) and len(apks) < 64, "Invalid APK digest")
             apks.append(args[0])
         elif key == "process":
-            require(len(args) == 7 and len(processes) < 64, "Malformed process sample")
-            pid, start, ns, context, candidate, mods, view = args
+            require(len(args) in (7, 8) and len(processes) < 64, "Malformed process sample")
+            pid, start, ns, context, candidate, mods, view = args[:7]
+            detail = args[7] if len(args) == 8 else "UNREPORTED"
+            require(detail in {"UNREPORTED", "PASS", "NO_NSENTER", "NAMESPACE_READ_FAILED", "NSENTER_OR_CHILD_FAILED"}, "Invalid namespace diagnostic")
             require(pid.isascii() and pid.isdigit() and int(pid) > 0 and start.isascii() and start.isdigit()
                     and NS.fullmatch(ns) and CONTEXT.fullmatch(context)
                     and MOUNT.fullmatch(candidate) and MOUNT.fullmatch(mods)
                     and view in {"PASS", "FAIL_OR_UNAVAILABLE", "UNAVAILABLE"}, "Invalid process identity")
             require(int(pid) not in processes, "Duplicate process sample")
             processes[int(pid)] = {"start": start, "mount_namespace": ns, "selinux_context": context,
-                                   "candidate_mount": candidate, "mods_mount": mods, "root_namespace_read": view}
+                                   "candidate_mount": candidate, "mods_mount": mods, "root_namespace_read": view, "root_namespace_detail": detail}
         else:
             require(key in SINGLE and len(args) == 1 and key not in values, "Duplicate or unknown root field")
             values[key] = args[0]
@@ -63,6 +65,8 @@ def parse_phase(text, phase):
     if phase == "prepare":
         require(values.get("root_symlink") == "PASS" and values.get("isolated_bind") in {"PASS", "FAIL_OR_UNAVAILABLE", "UNAVAILABLE"}
                 and MOUNT.fullmatch(values.get("candidate_mount", "")), "Missing fixture results")
+    if phase == "prepare" and "isolated_bind_detail" in values:
+        require(values["isolated_bind_detail"] in {"PASS", "NO_UNSHARE", "NAMESPACE_ID_FAILED", "NAMESPACE_NOT_ISOLATED", "PRIVATE_PROPAGATION_FAILED", "BIND_FAILED", "BIND_READ_FAILED", "UNMOUNT_FAILED", "DETACHED_VIEW_NOT_EMPTY", "UNSHARE_OR_CHILD_FAILED"}, "Invalid bind diagnostic")
     if phase == "capture":
         require(processes, "No package process samples")
     return values, sorted(apks), processes
@@ -125,7 +129,9 @@ def assess(prepare, capture, log, cleanup=None):
                           "Investigate an app-context-accessible POSIX candidate; do not relax SELinux or install a bind module.")
     elif not traversal:
         outcome = "APP_SYMLINK_TRAVERSAL_NOT_PROVEN"
-        recommendation = "Investigate the individual relative/absolute failures before choosing a storage backend."
+        recommendation = ("Private cache POSIX capability passed; qualify persistent app-private paths separately."
+                          if scratch["status"] == "PASS" and scratch["cleaned"] else
+                          "Investigate the individual relative/absolute failures before choosing a storage backend.")
     elif not link_identity:
         outcome = "APP_TRAVERSAL_PROVEN_LINK_IDENTITY_UNCONFIRMED"
         recommendation = "Verify link identity with the real runtime before deploying."
@@ -138,7 +144,7 @@ def assess(prepare, capture, log, cleanup=None):
         "protocol": 1,
         "package": cap["package"], "apk_sha256": cap_apks, "sdk": int(cap["sdk"]),
         "selinux": cap["selinux"], "process": {"pid": report["pid"], "uid": uid, **proc},
-        "isolated_root_bind": pre["isolated_bind"], "managed_findings": findings,
+        "isolated_root_bind": pre["isolated_bind"], "isolated_root_bind_detail": pre.get("isolated_bind_detail", "UNREPORTED"), "managed_findings": findings,
         "app_cache_scratch": scratch,
         "outcome": outcome, "fixture_cleanup_confirmed": cleaned,
         "app_context_bind_mount_proven": False, "production_mount_admitted": False,

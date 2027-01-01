@@ -120,3 +120,13 @@ persistent storage. A positive test is specific to the captured APK set,
 runtime/process identity and device policy. Physical evidence is required
 before CB-ROOT02; hosted tests validate only the managed fixture, package and
 offline assessor.
+
+## HF01 follow-up
+
+Android Toybox grep may reject repetition intervals above its implementation
+limit. Context length is now checked explicitly before ASCII character
+validation. Detached bind failures report a bounded stage code
+(`isolated_bind_detail`) without transferring arbitrary root stderr. Existing
+protocol-1 logs without the detail remain accepted. Physical retry demonstrated
+private cache symlink support despite denied /data/local/tmp symlink traversal;
+see CB-ROOT02 for the separate persistent files experiment.

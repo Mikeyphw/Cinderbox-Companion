@@ -18,7 +18,7 @@ base=/data/local/tmp/cb-root01-$token
 marker=CB_ROOT01:$token
 # Values used in single-line protocol fields must not be arbitrary log content.
 valid_ns() { printf '%s\n' "$1" | grep -Eq '^mnt:\[[0-9]+\]$'; }
-valid_context() { printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9_:,.-]{1,256}$'; }
+valid_context() { [ "${#1}" -ge 1 ] && [ "${#1}" -le 256 ] && printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[A-Za-z0-9_:,.-]+$'; }
 read_context() { tr -d '\000\r\n' < "$1" 2>/dev/null; }
 fixture_ok() {
     [ -d "$base" ] && [ ! -L "$base" ] &&
@@ -81,32 +81,35 @@ mount_for() {
     ' "$1" 2>/dev/null
 }
 bind_fixture() {
-    if ! command -v unshare >/dev/null 2>&1; then emit isolated_bind UNAVAILABLE; return; fi
+    if ! command -v unshare >/dev/null 2>&1; then emit isolated_bind UNAVAILABLE; emit isolated_bind_detail NO_UNSHARE; return; fi
     # No app mount namespace is joined for mutation. Only a detached private namespace.
-    if unshare -m /system/bin/sh -c '
+    if detail=$(unshare -m /system/bin/sh -c '
         parent=$1; base=$2; marker=$3
-        current=$(readlink /proc/self/ns/mnt) || exit 4
-        [ -n "$current" ] && [ "$current" != "$parent" ] || exit 4
-        mount --make-rprivate / || exit 4
+        current=$(readlink /proc/self/ns/mnt) || { echo NAMESPACE_ID_FAILED; exit 4; }
+        [ -n "$current" ] && [ "$current" != "$parent" ] || { echo NAMESPACE_NOT_ISOLATED; exit 4; }
+        mount --make-rprivate / || { echo PRIVATE_PROPAGATION_FAILED; exit 4; }
         mounted=0
         cleanup() { if [ "$mounted" = 1 ]; then umount "$base/view" || return 1; fi; }
         trap cleanup EXIT
         trap "exit 5" HUP INT TERM
-        mount --bind "$base/active" "$base/view" || exit 5
+        mount --bind "$base/active" "$base/view" || { echo BIND_FAILED; exit 5; }
         mounted=1
         [ -L "$base/view/relative" ] && [ -L "$base/view/absolute" ] &&
            [ "$(cat "$base/view/relative/marker")" = "$marker" ] &&
-           [ "$(cat "$base/view/absolute/marker")" = "$marker" ] || exit 5
-        umount "$base/view" || exit 5
+           [ "$(cat "$base/view/absolute/marker")" = "$marker" ] || { echo BIND_READ_FAILED; exit 5; }
+        umount "$base/view" || { echo UNMOUNT_FAILED; exit 5; }
         mounted=0
-        [ ! -e "$base/view/relative" ] || exit 5
+        [ ! -e "$base/view/relative" ] || { echo DETACHED_VIEW_NOT_EMPTY; exit 5; }
         trap - EXIT
-    ' cb-root01 "$root_ns" "$base" "$marker" >/dev/null 2>&1; then
+    ' cb-root01 "$root_ns" "$base" "$marker" 2>/dev/null); then
         [ ! -e "$base/view/relative" ] && [ ! -L "$base/view/relative" ] || die PRIVATE_BIND_LEAK
         emit isolated_bind PASS
+        emit isolated_bind_detail PASS
     else
         [ ! -e "$base/view/relative" ] && [ ! -L "$base/view/relative" ] || die PRIVATE_BIND_LEAK
         emit isolated_bind FAIL_OR_UNAVAILABLE
+        case "$detail" in NAMESPACE_ID_FAILED|NAMESPACE_NOT_ISOLATED|PRIVATE_PROPAGATION_FAILED|BIND_FAILED|BIND_READ_FAILED|UNMOUNT_FAILED|DETACHED_VIEW_NOT_EMPTY) ;; *) detail=UNSHARE_OR_CHILD_FAILED ;; esac
+        emit isolated_bind_detail "$detail"
     fi
 }
 start_time() {
@@ -177,16 +180,22 @@ case "$action" in
             mods=$(mount_for "$proc/mountinfo" "/storage/emulated/$user_id/StardewValley/desktop/Mods")
             # Read-only visibility in the target mount namespace. Still ROOT context.
             visibility=UNAVAILABLE
+            ns_detail=NO_NSENTER
             if command -v nsenter >/dev/null 2>&1; then
-                if nsenter -t "$pid" -m /system/bin/sh -c '
+                if ns_detail=$(nsenter -t "$pid" -m /system/bin/sh -c '
                     [ -L "$1/active/relative" ] && [ -L "$1/active/absolute" ] &&
                     [ "$(cat "$1/store/marker")" = "$2" ] &&
                     [ "$(cat "$1/active/relative/marker")" = "$2" ] &&
-                    [ "$(cat "$1/active/absolute/marker")" = "$2" ]
-                ' cb-root01 "$base" "$marker" >/dev/null 2>&1; then visibility=PASS; else visibility=FAIL_OR_UNAVAILABLE; fi
+                    [ "$(cat "$1/active/absolute/marker")" = "$2" ] || { echo NAMESPACE_READ_FAILED; exit 5; }
+                ' cb-root01 "$base" "$marker" 2>/dev/null); then
+                    visibility=PASS; ns_detail=PASS
+                else
+                    visibility=FAIL_OR_UNAVAILABLE
+                    [ "$ns_detail" = NAMESPACE_READ_FAILED ] || ns_detail=NSENTER_OR_CHILD_FAILED
+                fi
             fi
             [ "$(start_time "$proc")" = "$start" ] && [ "$(readlink "$proc/ns/mnt" 2>/dev/null)" = "$ns" ] || continue
-            printf 'CB_ROOT01\tprocess\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$start" "$ns" "$context" "$candidate" "$mods" "$visibility"
+            printf 'CB_ROOT01\tprocess\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$start" "$ns" "$context" "$candidate" "$mods" "$visibility" "$ns_detail"
             found=$((found+1))
             [ "$found" -lt 64 ] || die PROCESS_LIMIT
         done
