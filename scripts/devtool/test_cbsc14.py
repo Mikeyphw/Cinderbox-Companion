@@ -18,7 +18,7 @@ class MobileConsoleContracts(unittest.TestCase):
     def test_menu_results_and_touch(self):
         source = (BRIDGE / "NativeConsoleRuntime.cs").read_text()
         for term in ("PollKeyboard()", "ReferenceEquals(owner, menu)", "ResetTouch()", "mobile.ClearZone()",
-                     "mobile.Dispose()", "!mobile.Direct && !KeyboardBusy", "TouchHeld", "touchRemainder",
+                     "mobile.Dispose()", "QueueMouse", "FlushMouse", "touching && IsOpen", "TouchHeld", "touchRemainder",
                      "model.TryReplace(value)", "showSuggestions"):
             self.assertIn(term, source)
         fixtures = (ROOT / "bridge/CinderboxConsoleBridge.Tests/NativeMobileFixtures.cs").read_text()

@@ -23,6 +23,7 @@ internal sealed class NativeConsoleGraphics
     private HashSet<char>? glyphs;
     private int fontHeight;
     private readonly Dictionary<(Type, string), MemberInfo> members = [];
+    private readonly Dictionary<Type, MethodInfo?> mouseDraw = [];
 
     internal NativeConsoleGraphics(Type game, Type spriteBatch)
     {
@@ -44,10 +45,31 @@ internal sealed class NativeConsoleGraphics
         mouseX = MouseMethod("getMouseX"); mouseY = MouseMethod("getMouseY");
     }
 
-    private MethodInfo MouseMethod(string name) => game.GetMethods(All).First(m => m.Name == name && m.IsStatic
-        && m.ReturnType == typeof(int) && m.GetParameters().All(p => p.IsOptional));
-    private static int Mouse(MethodInfo m) => (int)m.Invoke(null, m.GetParameters().Select(_ => Type.Missing).ToArray())!;
+    private MethodInfo MouseMethod(string name) => game.GetMethods(All)
+        .Where(m => m.Name == name && m.IsStatic && m.ReturnType == typeof(int))
+        .Where(m => m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(bool)
+            || m.GetParameters().All(p => p.IsOptional))
+        .OrderByDescending(m => m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(bool))
+        .First();
+    private static int Mouse(MethodInfo m) => (int)m.Invoke(null,
+        m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(bool)
+            ? [true] : m.GetParameters().Select(_ => Type.Missing).ToArray())!;
     internal (int X, int Y) Cursor() => (Mouse(mouseX), Mouse(mouseY));
+    // RenderedActiveMenu is after the game's original cursor draw. Repaint
+    // through the game's own menu method (same texture, scale and position).
+    internal void DrawCursor(object owner, object batch)
+    {
+        var type = owner.GetType();
+        if (!mouseDraw.TryGetValue(type, out var method))
+        {
+            method = type.GetMethods(All).FirstOrDefault(m => m.Name == "drawMouse" && !m.IsStatic
+                && m.GetParameters().Length > 0 && m.GetParameters()[0].ParameterType == SpriteBatch
+                && m.GetParameters().Skip(1).All(p => p.IsOptional));
+            mouseDraw[type] = method;
+        }
+        if (method != null)
+            method.Invoke(owner, new[] { batch }.Concat(method.GetParameters().Skip(1).Select(_ => Type.Missing)).ToArray());
+    }
     internal UiRect View()
     {
         var v = Get(viewport, null)!;

@@ -22,6 +22,10 @@ internal sealed class NativeConsoleRuntime : IDisposable
     private object? touchOwner;
     private bool touching, dragged, touchOutput;
     private int touchX, touchY, touchLastY, touchRemainder;
+    private long inputFrame;
+    private sealed record PointerClick(object Owner, int X, int Y, long Frame);
+    private readonly List<PointerClick> pendingMouse = [];
+    private PointerClick? lastDirect, lastOpening;
     private readonly Type nativeType, titleType, gameMenuType;
     private readonly MemberInfo activeMenu, subMenu;
     private readonly PropertyInfo batchProperty;
@@ -112,8 +116,11 @@ internal sealed class NativeConsoleRuntime : IDisposable
             if (box.W == 0 && gameMenuType.IsInstanceOfType(owner)) box = candidates[2];
             if (box.W == 0) return;
             var batch = batchProperty.GetValue(e)!;
-            DrawButton(batch, box, "SMAPI Console", false);
+            var (x, y) = gfx.Cursor();
+            DrawButton(batch, box, "SMAPI Console", box.Contains(x, y));
             openButton = box; buttonOwner = owner;
+            // This event runs after vanilla's cursor; keep it above our added button.
+            try { gfx.DrawCursor(owner, batch); } catch { Report("native_cursor_draw_failed"); }
         }
         catch { openButton = default; buttonOwner = null; Report("native_button_draw_failed"); }
     }
@@ -126,7 +133,12 @@ internal sealed class NativeConsoleRuntime : IDisposable
             if (menu != null)
             {
                 if (OwnsMenu() && e.Button == SButton.F8) { helper.Input.Suppress(e.Button); Close(); }
-                else if (OwnsMenu() && mobile.Direct && e.Button == SButton.MouseLeft) helper.Input.Suppress(e.Button);
+                else if (OwnsMenu() && mobile.Mobile && e.Button == SButton.MouseLeft)
+                {
+                    var (x,y) = gfx.Cursor();
+                    QueueMouse(x,y);
+                    helper.Input.Suppress(e.Button);
+                }
                 return;
             }
             var owner = Active;
@@ -136,7 +148,15 @@ internal sealed class NativeConsoleRuntime : IDisposable
             {
                 var (x, y) = gfx.Cursor();
                 shortcut = openButton.Contains(x, y);
-                if (shortcut && mobile.Direct) { helper.Input.Suppress(e.Button); return; }
+                if (shortcut)
+                {
+                    // Physical mouse is valid even when direct touch is present.
+                    // Clear any opening gesture so its release can't click the new menu.
+                    helper.Input.Suppress(e.Button);
+                    Open(owner);
+                    if (menu != null) lastOpening = new(menu, x, y, inputFrame);
+                    return;
+                }
             }
             if (!shortcut) return;
             Open(owner);
@@ -149,7 +169,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
     {
         if (menu != null || !CanOpen(owner)) return;
         titleSession = owner != null && titleType.IsInstanceOfType(owner);
-        parent = owner; scroll = focus = 0; controls.Clear(); lastRead = 0;
+        parent = owner; scroll = focus = 0; controls.Clear(); ResetPointer(); lastRead = 0;
         var v = gfx.View();
         var created = Activator.CreateInstance(nativeType, new object[] { new Action<string, object?[]>(Dispatch), v.X, v.Y, v.W, v.H })!;
         try
@@ -177,21 +197,24 @@ internal sealed class NativeConsoleRuntime : IDisposable
         finally
         {
             menu = parent = null; controls.Clear(); openButton = outputBox = default; buttonOwner = null;
-            keyboardOwner = null; ResetTouch(); mobile.ClearZone();
+            keyboardOwner = null; ResetPointer(); mobile.ClearZone();
         }
     }
 
-    private void Returned(object? sender, ReturnedToTitleEventArgs e) { ResetTouch(); Close(); }
+    private void Returned(object? sender, ReturnedToTitleEventArgs e) { ResetPointer(); Close(); }
 
     private void Tick(object? sender, UpdateTickedEventArgs e)
     {
         if (disposed || Context.ScreenId != 0) return;
+        inputFrame++;
         // Never read the keyboard result on a worker or apply it to a new menu.
         PollKeyboard();
         if (menu == null) { if (touching && !ReferenceEquals(touchOwner, Active)) ResetTouch(); return; }
         try
         {
             if (!OwnsMenu()) { Close(); return; }
+            FlushMouse();
+            if (!OwnsMenu()) return;
             mobile.UpdateZone(gfx.View(), ConsumeTouch);
             if (readTask is { IsCompleted: true })
             {
@@ -218,8 +241,12 @@ internal sealed class NativeConsoleRuntime : IDisposable
             {
                 case "draw": Draw(args[0]!); break;
                 case "receiveLeftClick":
-                    // Direct touch owns taps (including forwarded clicks from input mods).
-                    if (!mobile.Direct && !KeyboardBusy) Tap((int)args[0]!, (int)args[1]!);
+                    // A runtime may expose direct touch and still use a physical mouse.
+                    if (!KeyboardBusy)
+                    {
+                        if (mobile.Mobile) QueueMouse((int)args[0]!, (int)args[1]!);
+                        else Tap((int)args[0]!, (int)args[1]!);
+                    }
                     break;
                 case "receiveScrollWheelAction": Scroll(Math.Sign((int)args[0]!) * 3); break;
                 case "receiveKeyPress": if (!KeyboardBusy || args[0]!.ToString() == "Escape") Key(args[0]!.ToString()!); break;
@@ -230,13 +257,46 @@ internal sealed class NativeConsoleRuntime : IDisposable
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "yPositionOnScreen"), menu, v.Y);
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "width"), menu, v.W);
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "height"), menu, v.H);
-                    controls.Clear(); outputBox = default; ResetTouch(); focus = 0; mobile.UpdateZone(v, ConsumeTouch); break;
+                    controls.Clear(); outputBox = default; ResetPointer(); focus = 0; mobile.UpdateZone(v, ConsumeTouch); break;
             }
         }
         catch { Report("native_console_ui_failed"); Close(); }
     }
 
-    private bool ConsumeTouch() => !disposed && Context.ScreenId == 0 && mobile.Direct && IsOpen;
+    // Only consume a real captured touch; never mask all physical mouse
+    // input simply because the direct-touch capability exists.
+    private bool ConsumeTouch() => !disposed && Context.ScreenId == 0 && mobile.Direct && touching && IsOpen;
+
+    private static bool Near(int a, int b, int x, int y) => Math.Abs((long)a-x) <= 12 && Math.Abs((long)b-y) <= 12;
+    private bool Recent(PointerClick? c, int x, int y) => c != null && ReferenceEquals(c.Owner, menu)
+        && inputFrame - c.Frame <= 2 && Near(c.X,c.Y,x,y);
+    private void QueueMouse(int x, int y)
+    {
+        if (menu == null || !OwnsMenu() || KeyboardBusy || touching
+            || Recent(lastDirect,x,y) || Recent(lastOpening,x,y)) return;
+        // SMAPI and a forwarding mod can deliver the same mouse press. Wait
+        // one update interval for a possible matching direct-touch begin.
+        if (!controls.Any(c => c.Box.Contains(x,y))) return;
+        if (pendingMouse.Any(c => ReferenceEquals(c.Owner,menu) && Near(c.X,c.Y,x,y))) return;
+        if (pendingMouse.Count < 8) pendingMouse.Add(new(menu,x,y,inputFrame));
+    }
+
+    private void FlushMouse()
+    {
+        foreach (var click in pendingMouse.Where(c => inputFrame-c.Frame >= 2).ToArray())
+        {
+            pendingMouse.Remove(click);
+            if (ReferenceEquals(click.Owner,menu) && OwnsMenu() && !KeyboardBusy && !touching
+                && !Recent(lastDirect,click.X,click.Y) && !Recent(lastOpening,click.X,click.Y))
+                Tap(click.X,click.Y);
+        }
+    }
+
+    private void ResetPointer()
+    {
+        ResetTouch();
+        pendingMouse.Clear(); lastDirect = lastOpening = null;
+    }
 
     private void Tap(int x, int y)
     {
@@ -256,6 +316,8 @@ internal sealed class NativeConsoleRuntime : IDisposable
         try
         {
             var (x, y) = gfx.Touch(rawX, rawY);
+            if (Recent(lastOpening,x,y)) return;
+            pendingMouse.RemoveAll(c => ReferenceEquals(c.Owner,menu) && Near(c.X,c.Y,x,y));
             var owner = Active;
             if (menu != null ? !OwnsMenu() : !ReferenceEquals(owner, buttonOwner) || !CanOpen(owner) || !openButton.Contains(x, y)) return;
             touching = true; touchOwner = menu ?? owner; touchX = x; touchY = touchLastY = y;
@@ -292,11 +354,21 @@ internal sealed class NativeConsoleRuntime : IDisposable
             TouchHeld(rawX, rawY, unused);
             var (x, y) = gfx.Touch(rawX, rawY);
             var owner = touchOwner; bool tap = touching && !dragged;
+            if (menu != null && ReferenceEquals(owner,menu))
+            {
+                lastDirect = new(menu,x,y,inputFrame);
+                pendingMouse.RemoveAll(c => ReferenceEquals(c.Owner,menu)
+                    && (Near(c.X,c.Y,touchX,touchY) || Near(c.X,c.Y,x,y)));
+            }
             ResetTouch();
             if (!tap || KeyboardBusy) return;
             if (menu != null && ReferenceEquals(owner, menu) && OwnsMenu()) Tap(x, y);
             else if (menu == null && ReferenceEquals(owner, Active) && ReferenceEquals(owner, buttonOwner)
-                && openButton.Contains(x, y)) Open(owner);
+                && openButton.Contains(x, y))
+            {
+                Open(owner);
+                if (menu != null) lastOpening = new(menu,x,y,inputFrame);
+            }
         }
         catch { ResetTouch(); Report("native_touch_failed"); }
     }
@@ -489,14 +561,8 @@ internal sealed class NativeConsoleRuntime : IDisposable
                 (":", () => model.Append(":")), ("Back", model.Backspace)]);
         }
         focus = Math.Clamp(focus, 0, Math.Max(0, controls.Count-1));
-        // The game owns its mouse cursor. Re-draw it after the modal if exposed.
         if (menu != null)
-        {
-            var drawMouse = menu.GetType().GetMethods(NativeConsoleGraphics.All).FirstOrDefault(m => m.Name == "drawMouse"
-                && m.GetParameters().Length > 0 && m.GetParameters()[0].ParameterType == gfx.SpriteBatch
-                && m.GetParameters().Skip(1).All(p => p.IsOptional));
-            if (drawMouse != null) drawMouse.Invoke(menu, new[] { batch }.Concat(drawMouse.GetParameters().Skip(1).Select(_ => Type.Missing)).ToArray());
-        }
+            try { gfx.DrawCursor(menu, batch); } catch { Report("native_cursor_draw_failed"); }
     }
 
     public void Dispose()

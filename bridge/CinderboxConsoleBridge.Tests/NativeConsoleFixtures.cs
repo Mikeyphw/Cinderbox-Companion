@@ -52,6 +52,7 @@ public class FixtureMenu
     public int xPositionOnScreen, yPositionOnScreen, width, height;
     public FixtureMenu(int x,int y,int w,int h,bool close) { xPositionOnScreen=x; yPositionOnScreen=y; width=w; height=h; }
     public virtual void draw(SpriteBatch b) => Vanilla++;
+    public void drawMouse(SpriteBatch b, bool ignoreTransparency=false) { b.Calls++; b.LastDraw = "cursor"; }
     public virtual void receiveLeftClick(int x,int y,bool sound=true) => Vanilla++;
     public virtual void receiveKeyPress(Keys k) => Vanilla++;
     public virtual void receiveGamePadButton(Buttons b) => Vanilla++;
@@ -88,7 +89,8 @@ namespace Microsoft.Xna.Framework.Graphics
     public class SpriteBatch
     {
         public int Calls;
-        public void Draw(Texture2D texture, Rectangle rectangle, Color color) => Calls++;
-        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) => Calls++;
+        public string? LastDraw;
+        public void Draw(Texture2D texture, Rectangle rectangle, Color color) { Calls++; LastDraw = "fill"; }
+        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) { Calls++; LastDraw = text; }
     }
 }
