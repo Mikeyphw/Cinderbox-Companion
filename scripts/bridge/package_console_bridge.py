@@ -22,18 +22,19 @@ def main():
         refs = work / 'refs'
         refs.mkdir()
         archives = [args.reference_zip] if args.reference_zip else sorted(args.reference_dir.glob('*.zip'))
-        candidates = []
+        candidates = {name: [] for name in ("StardewModdingAPI.dll", "0Harmony.dll")}
         for archive in archives:
             with zipfile.ZipFile(archive) as source:
                 for name in source.namelist():
-                    if pathlib.PurePosixPath(name).name == 'StardewModdingAPI.dll':
-                        candidates.append(source.read(name))
-        if len(candidates) != 1:
-            raise SystemExit('Expected exactly one Cinderbox SMAPI assembly in the pinned release')
-        (refs / 'StardewModdingAPI.dll').write_bytes(candidates[0])
+                    if pathlib.PurePosixPath(name).name in candidates:
+                        candidates[pathlib.PurePosixPath(name).name].append(source.read(name))
+        for name, matches in candidates.items():
+            if len(matches) != 1:
+                raise SystemExit(f'Expected exactly one {name} in the pinned release')
+            (refs / name).write_bytes(matches[0])
         # Run isolated reflection/transport classification fixtures before packaging.
         # The fixtures do not reference SMAPI or ship inside the bridge archive.
-        subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'bridge/CinderboxConsoleBridge.Tests/CinderboxConsoleBridge.Tests.csproj'), '-c', 'Release'], check=True)
+        subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'bridge/CinderboxConsoleBridge.Tests/CinderboxConsoleBridge.Tests.csproj'), '-c', 'Release', f'-p:SmapiReferenceDir={refs}'], check=True)
         out = work / 'build'
         subprocess.run(['dotnet', 'build', str(PROJECT / 'CinderboxConsoleBridge.csproj'), '-c', 'Release', '-o', str(out), f'-p:SmapiReferenceDir={refs}'], check=True)
         dll = out / 'CinderboxConsoleBridge.dll'

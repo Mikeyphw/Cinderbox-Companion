@@ -30,7 +30,8 @@ class ConsoleCommandProvider : ContentProvider() {
         var diagnostics = if (request.has("bridge")) {
             val bridge = request.optJSONObject("bridge")
             BridgeDiagnostics.fromWire(bridge?.optString("version"), bridge?.optString("smapiAssembly"),
-                bridge?.optString("queue"), bridge?.optString("catalog"))
+                bridge?.optString("queue"), bridge?.optString("catalog"), bridge?.optString("chat"),
+                bridge?.optString("execution"), bridge?.optString("output"))
         } else null
         // Catalog is optional metadata, never an authority for command delivery.
         // A bad catalog clears suggestions rather than rejecting the authenticated poll.
@@ -53,7 +54,8 @@ class ConsoleCommandProvider : ContentProvider() {
         }
         val next = consoleCommands.poll(session, request.getBoolean("ready"), catalog,
             request.optString("ackId").takeIf { it.isNotEmpty() }, request.optString("ack").takeIf { it.isNotEmpty() },
-            diagnostics)
+            diagnostics, request.optString("resultId").takeIf { it.isNotEmpty() },
+            request.optString("result").takeIf { it.isNotEmpty() })
         val result = JSONObject().put("version", 1).put("enabled", consoleCommands.state.value.enabled)
         if (next != null) result.put("id", next.id).put("command", next.command)
         return Bundle().apply { putString("response", result.toString()) }

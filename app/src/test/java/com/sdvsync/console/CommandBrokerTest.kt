@@ -81,4 +81,23 @@ class CommandBrokerTest {
         assertNull(broker.state.value.diagnostics)
         assertFalse(broker.state.value.ready)
     }
+
+    @Test fun receiptCorrelatesWithAcceptedCommandAndNeverReplays() {
+        val ready = BridgeDiagnostics.fromWire("1.2.0", "4.5.2.0", "ready", "ready", "ready", "ready", "ready")
+        broker.enable(true)
+        broker.poll("first", true, null, null, null, ready)
+        assertTrue(broker.submit("help"))
+        val request = requireNotNull(broker.poll("first", true, null, null, null, ready))
+        broker.poll("first", true, null, request.id, "queued", ready, "other", "callback_failed")
+        assertTrue(broker.state.value.feedback.contains("Accepted by SMAPI queue"))
+        broker.poll("first", true, null, null, null, ready, request.id, "callback_returned")
+        assertTrue(broker.state.value.feedback.contains("callback returned"))
+        assertTrue(broker.submit("help"))
+        val next = requireNotNull(broker.poll("first", true, null, null, null, ready))
+        broker.poll("first", true, null, next.id, "queued", ready, request.id, "callback_failed")
+        assertTrue(broker.state.value.feedback.contains("Accepted by SMAPI queue"))
+        broker.poll("first", true, null, null, null, ready, next.id, "parse_rejected")
+        assertTrue(broker.state.value.feedback.contains("parser rejected"))
+        assertNull(broker.poll("first", true, null, null, null, ready))
+    }
 }

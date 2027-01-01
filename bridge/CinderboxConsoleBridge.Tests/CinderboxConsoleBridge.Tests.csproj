@@ -8,5 +8,9 @@
   <ItemGroup>
     <Compile Include="../CinderboxConsoleBridge/RuntimeCompatibility.cs" Link="RuntimeCompatibility.cs" />
     <Compile Include="../CinderboxConsoleBridge/AndroidBinder.cs" Link="AndroidBinder.cs" />
+    <Compile Include="../CinderboxConsoleBridge/ChatCommandCore.cs" Link="ChatCommandCore.cs" />
+    <Compile Include="../CinderboxConsoleBridge/CommandExecution.cs" Link="CommandExecution.cs" />
+    <Compile Include="../CinderboxConsoleBridge/ChatRuntime.cs" Link="ChatRuntime.cs" />
+    <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
   </ItemGroup>
 </Project>

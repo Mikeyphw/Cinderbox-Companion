@@ -31,7 +31,7 @@ internal sealed record RuntimeCompatibility(
             if (getAll == null || getAll.IsStatic || !typeof(IEnumerable).IsAssignableFrom(getAll.ReturnType))
                 getAll = null;
         }
-        catch { manager = null; getAll = null; }
+        catch { getAll = null; }
 
         try
         {

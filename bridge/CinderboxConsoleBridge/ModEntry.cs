@@ -11,7 +11,7 @@ public sealed class ModEntry : Mod
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly string session = Guid.NewGuid().ToString("N");
-    private const string BridgeVersion = "1.1.0";
+    private const string BridgeVersion = "1.2.0";
     private string queueStatus = "queue_probe_failed";
     private string catalogStatus = "unavailable";
     private string smapiAssembly = "unknown";
@@ -22,7 +22,12 @@ public sealed class ModEntry : Mod
     private long lastTick;
     private long lastCatalog;
     private long lastCatalogSent;
-    private object[] catalog = [];
+    private Suggestion[] catalog = [];
+    private sealed record Suggestion(string name, string description);
+    private sealed record Receipt(string id, string outcome);
+    private readonly Queue<Receipt> receipts = new();
+    private CommandExecution? execution;
+    private ChatRuntime? chat;
     private Pending? pending;
     private string? ackId, ack;
     private readonly HashSet<string> seen = new();
@@ -50,14 +55,42 @@ public sealed class ModEntry : Mod
             catalogStatus = getAll == null || enqueue == null ? "unavailable" : "pending";
             if (enqueue != null)
             {
-                try { helper.Events.GameLoop.UpdateTicked += OnTick; }
+                try
+                {
+                    helper.Events.GameLoop.UpdateTicked += OnTick;
+                }
                 catch { enqueue = null; queueStatus = "tick_hook_failed"; catalogStatus = "unavailable"; }
+                if (enqueue != null)
+                {
+                    try { if (manager != null) execution = new(assembly, manager, enqueue, ReportReceipt, ReportCapability); }
+                    catch { ReportCapability("parser_hook_unavailable"); }
+                    try { chat = new(assembly, execution, () => catalog.Select(c => c.name), ReportCapability); }
+                    catch { ReportCapability("chat_hook_unavailable"); }
+                }
             }
         }
         catch { enqueue = null; queueStatus = "queue_probe_failed"; }
-        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus}",
+        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus} chat={ChatStatus} execution={ExecutionStatus} output={OutputStatus}",
             enqueue == null ? LogLevel.Warn : LogLevel.Info);
         _ = Task.Run(PollLoop);
+    }
+
+    private string ChatStatus => chat?.Ready == true && execution?.Ready == true ? "ready" : "unavailable";
+    private string ExecutionStatus => execution?.Ready == true ? "ready" : "unavailable";
+    private string OutputStatus => execution?.OutputReady == true ? "ready" : "unavailable";
+
+    private void ReportCapability(string code) =>
+        Monitor.Log($"CB_CONSOLE_BRIDGE capability={code}", LogLevel.Warn);
+
+    private void ReportReceipt(string id, string source, string outcome)
+    {
+        Monitor.Log($"CB_CONSOLE_COMMAND id={id} source={source} outcome={outcome}", LogLevel.Info);
+        if (source != "companion") return;
+        lock (gate)
+        {
+            if (receipts.Count >= 32) receipts.Dequeue();
+            receipts.Enqueue(new(id, outcome));
+        }
     }
 
     private void ReportTransport(string code)
@@ -74,11 +107,12 @@ public sealed class ModEntry : Mod
         lock (gate)
         {
             lastTick = Now;
-            if (getAll != null && (Now - lastCatalog > 10_000 || lastCatalog == 0))
+            execution?.Expire();
+            if (getAll != null && (enabled || chat?.Ready == true) && (Now - lastCatalog > 10_000 || lastCatalog == 0))
             {
                 try
                 {
-                    var entries = new List<object>();
+                    var entries = new List<Suggestion>();
                     int budget = 0;
                     foreach (var item in (IEnumerable)getAll!.Invoke(manager, null)!)
                     {
@@ -90,7 +124,7 @@ public sealed class ModEntry : Mod
                         // Bound the worst-case JSON escaping size, not just the input count.
                         budget += (name.Length + doc.Length) * 6 + 64;
                         if (budget > 48_000 || entries.Count >= 512) break;
-                        entries.Add(new { name, description = doc });
+                        entries.Add(new(name, doc));
                     }
                     catalog = entries.ToArray(); lastCatalog = Now; catalogStatus = "ready";
                 }
@@ -100,10 +134,19 @@ public sealed class ModEntry : Mod
             pending = null;
             ackId = request.Id;
             ack = "rejected";
-            if (!enabled || Now - request.Received > 3_000) return;
+            if (!enabled || Now - request.Received > 3_000) { ReportReceipt(request.Id, "companion", "expired"); return; }
             try
             {
-                enqueue(request.Command);
+                if (execution?.Ready == true)
+                {
+                    if (!execution.Submit(request.Id, "companion", request.Command)) return;
+                }
+                else
+                {
+                    // Preserve the original transport when execution tracking is unsupported.
+                    enqueue(request.Command);
+                    ReportReceipt(request.Id, "companion", "queued_untracked");
+                }
                 ack = "queued";
                 Monitor.Log("Companion command accepted by SMAPI queue.", LogLevel.Trace);
             }
@@ -121,13 +164,16 @@ public sealed class ModEntry : Mod
                 string request;
                 string? sentAck;
                 bool sendCatalog;
+                Receipt? sentReceipt;
                 lock (gate) {
                     sentAck = ackId;
+                    sentReceipt = receipts.TryPeek(out var head) ? head : null;
                     sendCatalog = lastCatalogSent == 0 || Now - lastCatalogSent > 5_000;
                     request = JsonSerializer.Serialize(new {
                         version = 1, session, ready = enqueue != null && lastTick != 0 && Now - lastTick < 2_000 && pending == null,
-                        bridge = new { version = BridgeVersion, smapiAssembly, queue = queueStatus, catalog = catalogStatus },
-                        catalog = sendCatalog && catalogStatus == "ready" ? catalog : null, ackId, ack
+                        bridge = new { version = BridgeVersion, smapiAssembly, queue = queueStatus, catalog = catalogStatus, chat = ChatStatus, execution = ExecutionStatus, output = OutputStatus },
+                        catalog = sendCatalog && catalogStatus == "ready" ? catalog : null, ackId, ack,
+                        resultId = sentReceipt?.id, result = sentReceipt?.outcome
                     });
                 }
                 using var reply = JsonDocument.Parse(AndroidBinder.Poll(request));
@@ -140,7 +186,8 @@ public sealed class ModEntry : Mod
                     enabled = replyEnabled && enqueue != null;
                     if (sendCatalog && enabled) lastCatalogSent = Now;
                     if (ackId == sentAck) ackId = ack = null;
-                    if (!enabled) { pending = null; delay = 2_000; }
+                    if (sentReceipt != null && receipts.TryPeek(out var head) && ReferenceEquals(head, sentReceipt)) receipts.Dequeue();
+                    if (!enabled) { pending = null; lastCatalogSent = 0; delay = 2_000; }
                     else if (root.TryGetProperty("id", out var idValue) && root.TryGetProperty("command", out var commandValue))
                     {
                         string id = idValue.GetString() ?? "", command = commandValue.GetString() ?? "";
@@ -157,7 +204,7 @@ public sealed class ModEntry : Mod
             }
             catch (Exception error)
             {
-                lock (gate) { enabled = false; pending = null; }
+                lock (gate) { enabled = false; pending = null; lastCatalogSent = 0; }
                 ReportTransport(error is JsonException or KeyNotFoundException ? "protocol_mismatch" : AndroidBinder.FailureCode(error));
                 delay = 3_000;
             }
@@ -170,6 +217,8 @@ public sealed class ModEntry : Mod
     {
         if (!disposing) return;
         stop.Cancel();
+        chat?.Dispose();
+        execution?.Dispose();
         if (helper != null) helper.Events.GameLoop.UpdateTicked -= OnTick;
         lock (gate) { enabled = false; pending = null; }
     }
