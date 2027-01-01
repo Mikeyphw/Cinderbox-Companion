@@ -9,6 +9,7 @@ internal sealed class NativeConsoleModel
     private readonly List<string> history = [];
     private readonly List<string> activity = [];
     private int historyIndex;
+    private string draft = "";
     internal string Input { get; set; } = "";
     internal IReadOnlyList<string> Activity => activity;
     internal void Add(string line)
@@ -20,17 +21,26 @@ internal sealed class NativeConsoleModel
     {
         if (Input.Length + text.Length <= 1024 && !text.Any(char.IsControl)) Input += text;
     }
-    internal void Backspace() { if (Input.Length > 0) Input = Input[..^1]; }
+    internal bool TryReplace(string text)
+    {
+        if (text.Length > 1024 || text.Any(char.IsControl)) return false;
+        Input = text; return true;
+    }
+    internal void Backspace() { if (Input.Length > 0) Input = Input[..^(Input.Length > 1 && char.IsSurrogatePair(Input[^2], Input[^1]) ? 2 : 1)]; }
     internal void Record(string command)
     {
         if (history.Count == 0 || history[^1] != command) history.Add(command);
         if (history.Count > 50) history.RemoveAt(0);
-        historyIndex = history.Count;
+        historyIndex = history.Count; draft = ""; Input = "";
     }
     internal void Recall(int step)
     {
-        historyIndex = Math.Clamp(historyIndex + step, 0, history.Count);
-        Input = historyIndex == history.Count ? "" : history[historyIndex];
+        if (history.Count == 0) return;
+        if (historyIndex == history.Count && step < 0) draft = Input;
+        int next = Math.Clamp(historyIndex + step, 0, history.Count);
+        if (next == historyIndex) return;
+        historyIndex = next;
+        Input = historyIndex == history.Count ? draft : history[historyIndex];
     }
     internal string[] Suggestions(IEnumerable<string> catalog)
     {

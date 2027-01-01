@@ -33,6 +33,19 @@ internal static class NativeConsoleFixtures
         gfx.Fill(batch, new(0,0,100,20), "panel");
         gfx.Text(batch, "hello", 0,0,100);
         check(batch.Calls == 2, "resolved graphics overloads");
+        int loads = Texture2D.Loads;
+        check(gfx.DrawEntry(batch,new(12,12,81,75),false) && batch.SpriteSource == new Rectangle(0,0,81,75), "normal art crop");
+        var firstTexture = batch.SpriteTexture!;
+        check(gfx.DrawEntry(batch,new(12,12,81,75),true) && batch.SpriteSource == new Rectangle(81,0,81,75)
+            && Texture2D.Loads == loads+1, "pressed art crop and cached texture");
+        batch.GraphicsDevice = new();
+        check(gfx.DrawEntry(batch,new(12,12,81,75),false) && firstTexture.Disposed, "device replacement releases original texture");
+        var second = batch.SpriteTexture!;
+        gfx.Dispose(); check(second.Disposed,"graphics disposal releases art");
+        using var failing = new NativeConsoleGraphics(typeof(FixtureGame),typeof(SpriteBatch));
+        Texture2D.FailLoad = true;
+        check(!failing.EntryAvailable(batch), "art loading failure allows text fallback");
+        Texture2D.FailLoad = false;
         var type = NativeMenuFactory.Build(typeof(FixtureMenu), typeof(SpriteBatch), typeof(Keys), typeof(Buttons), typeof(Rectangle));
         var messages = new List<(string,object?[])>();
         var menu = (FixtureMenu)Activator.CreateInstance(type, new object[] { new Action<string,object?[]>((name,args) => messages.Add((name,args))), 0,0,800,600 })!;
@@ -42,6 +55,7 @@ internal static class NativeConsoleFixtures
             && ReferenceEquals(messages[0].Item2[0], batch) && (int)messages[1].Item2[0]! == 2
             && (Keys)messages[2].Item2[0]! == Keys.A, "runtime native subclass dispatch");
         NativeConsoleLifecycleFixtures.Run(check);
+        NativeMobileFixtures.Run(check);
         Console.WriteLine("CB_SC10_NATIVE_CONSOLE_FIXTURES_PASS");
     }
 }
@@ -51,6 +65,7 @@ public class FixtureMenu
     public int xPositionOnScreen, yPositionOnScreen, width, height;
     public FixtureMenu(int x,int y,int w,int h,bool close) { xPositionOnScreen=x; yPositionOnScreen=y; width=w; height=h; }
     public virtual void draw(SpriteBatch b) => Vanilla++;
+    public void drawMouse(SpriteBatch b, bool ignoreTransparency=false) { b.Calls++; b.LastDraw = "cursor"; }
     public virtual void receiveLeftClick(int x,int y,bool sound=true) => Vanilla++;
     public virtual void receiveKeyPress(Keys k) => Vanilla++;
     public virtual void receiveGamePadButton(Buttons b) => Vanilla++;
@@ -78,7 +93,25 @@ namespace Microsoft.Xna.Framework.Input
 }
 namespace Microsoft.Xna.Framework.Graphics
 {
-    public class Texture2D { }
+    public class GraphicsDevice { }
+    public class Texture2D : IDisposable
+    {
+        public int Width { get; private set; }
+        public int Height { get; private set; }
+        public bool Disposed { get; private set; }
+        public static int Loads;
+        public static bool FailLoad;
+        public static Texture2D FromStream(GraphicsDevice device, Stream stream)
+        {
+            Loads++;
+            if (FailLoad) throw new InvalidOperationException("fixture load failure");
+            byte[] header = new byte[24]; stream.ReadExactly(header);
+            if (!header.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10})) throw new InvalidDataException("png");
+            return new() { Width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(16,4)),
+                Height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(20,4)) };
+        }
+        public void Dispose() => Disposed = true;
+    }
     public class SpriteFont
     {
         public IEnumerable<char> Characters => Enumerable.Range(32,95).Select(c=>(char)c);
@@ -87,7 +120,15 @@ namespace Microsoft.Xna.Framework.Graphics
     public class SpriteBatch
     {
         public int Calls;
-        public void Draw(Texture2D texture, Rectangle rectangle, Color color) => Calls++;
-        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) => Calls++;
+        public GraphicsDevice GraphicsDevice { get; set; } = new();
+        public Rectangle? SpriteSource, SpriteDestination;
+        public Texture2D? SpriteTexture;
+        public string? LastDraw;
+        public void Draw(Texture2D texture, Rectangle rectangle, Color color) { Calls++; LastDraw = "fill"; }
+        public void Draw(Texture2D texture, Rectangle rectangle, Rectangle? source, Color color)
+        {
+            Calls++; LastDraw = "sprite"; SpriteSource = source; SpriteDestination = rectangle; SpriteTexture = texture;
+        }
+        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) { Calls++; LastDraw = text; }
     }
 }

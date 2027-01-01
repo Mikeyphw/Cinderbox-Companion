@@ -44,7 +44,7 @@ class NativeChatContract(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/cb-sc03-sc09.yml").read_text()
         self.assertIn('4.5.2.5', workflow)
         self.assertIn('package_console_bridge.py', workflow)
-        self.assertIn('cinderbox-console-bridge-1.3.0', workflow)
+        self.assertIn('cinderbox-console-bridge-1.4.2', workflow)
 
 
 if __name__ == "__main__":

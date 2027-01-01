@@ -95,13 +95,16 @@ namespace StardewValley
 {
     public static class Game1
     {
+        public static FixtureOptions options = new();
+        public sealed class FixtureOptions { public float uiScale = 1; }
         public static Menus.ChatBox? chatBox;
         public static Menus.IClickableMenu? activeClickableMenu;
         public static Microsoft.Xna.Framework.Rectangle uiViewport = new(0,0,800,600);
         public static Microsoft.Xna.Framework.Graphics.SpriteFont smallFont = new();
         public static Microsoft.Xna.Framework.Graphics.Texture2D staminaRect = new();
-        public static int getMouseX(bool ui=true) => 20;
-        public static int getMouseY(bool ui=true) => 20;
+        public static int CursorX = 20, CursorY = 20;
+        public static int getMouseX(bool ui=false) => ui ? CursorX : 2000;
+        public static int getMouseY(bool ui=false) => ui ? CursorY : 2000;
     }
 }
 namespace StardewValley.Menus

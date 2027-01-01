@@ -13,6 +13,22 @@ internal sealed class NativeConsoleRuntime : IDisposable
     private readonly Func<string> diagnostics;
     private readonly Action<string> status;
     private readonly NativeConsoleGraphics gfx;
+    private readonly NativeMobileInput mobile;
+    private Task<string>? keyboardTask;
+    private object? keyboardOwner;
+    private bool KeyboardBusy => keyboardTask != null && keyboardOwner != null && ReferenceEquals(keyboardOwner, menu);
+    private bool NativeEditorAvailable => mobile.Keyboard && (keyboardTask == null || KeyboardBusy);
+    private UiRect outputBox;
+    private object? touchOwner;
+    private bool touching, dragged, touchOutput;
+    private int touchX, touchY, touchLastY, touchRemainder;
+    private long inputFrame;
+    private sealed record PointerClick(object Owner, int X, int Y, long Frame);
+    private readonly List<PointerClick> pendingMouse = [];
+    private PointerClick? lastDirect, lastOpening;
+    private object? mouseEntryOwner, hoverOwner;
+    private long hoverSince, touchSince;
+    private const string EntryLabel = "SMAPI Console";
     private readonly Type nativeType, titleType, gameMenuType;
     private readonly MemberInfo activeMenu, subMenu;
     private readonly PropertyInfo batchProperty;
@@ -33,7 +49,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
     internal bool Ready => !disposed;
 
     internal NativeConsoleRuntime(IModHelper helper, Assembly smapi, CommandExecution? execution,
-        Func<IEnumerable<string>> catalog, Func<string> diagnostics, Action<string> status)
+        Func<IEnumerable<string>> catalog, Func<string> diagnostics, Action<string> status, bool? mobileOverride = null)
     {
         this.helper = helper; this.execution = execution; this.catalog = catalog; this.diagnostics = diagnostics; this.status = status;
         var gameAssembly = smapi.GetType("StardewModdingAPI.Framework.SChatBox", true)!.BaseType!.Assembly;
@@ -43,6 +59,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
         gameMenuType = gameAssembly.GetType("StardewValley.Menus.GameMenu", true)!;
         batchProperty = typeof(RenderedActiveMenuEventArgs).GetProperty("SpriteBatch") ?? throw new MissingMemberException("SpriteBatch");
         gfx = new(game, batchProperty.PropertyType);
+        mobile = new(gfx, Report, mobileOverride);
         activeMenu = gfx.Member(game, "activeClickableMenu");
         subMenu = gfx.Member(titleType, "subMenu");
         nativeType = NativeMenuFactory.Build(menuType, gfx.SpriteBatch, gfx.Keys, gfx.Buttons, gfx.Rectangle);
@@ -52,8 +69,10 @@ internal sealed class NativeConsoleRuntime : IDisposable
         try
         {
             helper.Events.Input.ButtonPressed += Input;
+            helper.Events.Input.ButtonReleased += InputReleased;
             helper.Events.GameLoop.UpdateTicked += Tick;
             helper.Events.GameLoop.ReturnedToTitle += Returned;
+            mobile.Bind(TouchBegan, TouchHeld, TouchEnded);
         }
         catch { Dispose(); throw; }
     }
@@ -81,7 +100,10 @@ internal sealed class NativeConsoleRuntime : IDisposable
             var owner = Active;
             if (owner == null || !CanOpen(owner)) return;
             var view = gfx.View();
-            int width = gfx.Width("SMAPI Console") + 28, height = gfx.FontHeight + 16;
+            var batch = batchProperty.GetValue(e)!;
+            bool sprite = gfx.EntryAvailable(batch);
+            int width = sprite ? NativeConsoleGraphics.EntryWidth : gfx.Width(EntryLabel) + 28;
+            int height = sprite ? NativeConsoleGraphics.EntryHeight : Math.Max(mobile.Mobile ? 48 : 0, gfx.FontHeight + 16);
             if (view.W < width + 24 || view.H < height + 24) return;
             // Use a corner, not G-Core's central Settings position. Never overlap
             // native title buttons. In a pause menu prefer a free outer margin.
@@ -100,11 +122,54 @@ internal sealed class NativeConsoleRuntime : IDisposable
             // right-stick also work if another mod covers that corner.
             if (box.W == 0 && gameMenuType.IsInstanceOfType(owner)) box = candidates[2];
             if (box.W == 0) return;
-            var batch = batchProperty.GetValue(e)!;
-            DrawButton(batch, box, "SMAPI Console", false);
+            var (x, y) = gfx.Cursor();
+            bool hover = box.Contains(x, y);
+            bool directPressed = touching && !dragged && ReferenceEquals(touchOwner, owner);
+            bool pressed = directPressed || (ReferenceEquals(mouseEntryOwner, owner) && hover);
+            if (!sprite || !gfx.DrawEntry(batch, box, pressed))
+                DrawButton(batch, box, sprite ? "Console" : EntryLabel, pressed || hover);
             openButton = box; buttonOwner = owner;
+
+            long now = Environment.TickCount64;
+            if (hover)
+            {
+                if (!ReferenceEquals(hoverOwner, owner)) { hoverOwner = owner; hoverSince = now; }
+            }
+            else { hoverOwner = null; hoverSince = 0; }
+            if ((hover && now-hoverSince >= 450) || (directPressed && now-touchSince >= 450))
+                DrawEntryTooltip(batch, box, view);
+            // This event runs after vanilla's cursor; keep it above our added button.
+            try { gfx.DrawCursor(owner, batch); } catch { Report("native_cursor_draw_failed"); }
         }
         catch { openButton = default; buttonOwner = null; Report("native_button_draw_failed"); }
+    }
+
+    private void DrawEntryTooltip(object batch, UiRect box, UiRect view)
+    {
+        int width = Math.Min(view.W-12, gfx.Width(EntryLabel)+20), height = gfx.FontHeight+12;
+        int x = Math.Clamp(box.X, 6, Math.Max(6, view.W-width-6));
+        int y = box.Bottom+6+height <= view.H ? box.Bottom+6 : Math.Max(0, box.Y-height-6);
+        gfx.Fill(batch, new(x,y,width,height), "panel");
+        gfx.Text(batch, EntryLabel, x+10,y+6,width-20);
+    }
+
+    private void InputReleased(object? sender, ButtonReleasedEventArgs e)
+    {
+        if (disposed || Context.ScreenId != 0 || e.Button != SButton.MouseLeft) return;
+        try { CompleteMouseEntry(); }
+        catch { mouseEntryOwner = null; Report("native_console_open_failed"); }
+    }
+
+    private void CompleteMouseEntry()
+    {
+        var owner = mouseEntryOwner;
+        mouseEntryOwner = null;
+        if (owner == null || menu != null || !ReferenceEquals(owner,Active)
+            || !ReferenceEquals(owner,buttonOwner) || !CanOpen(owner)) return;
+        var (x,y) = gfx.Cursor();
+        if (!openButton.Contains(x,y)) return;
+        Open(owner);
+        if (menu != null) lastOpening = new(menu,x,y,inputFrame);
     }
 
     private void Input(object? sender, ButtonPressedEventArgs e)
@@ -115,6 +180,12 @@ internal sealed class NativeConsoleRuntime : IDisposable
             if (menu != null)
             {
                 if (OwnsMenu() && e.Button == SButton.F8) { helper.Input.Suppress(e.Button); Close(); }
+                else if (OwnsMenu() && mobile.Mobile && e.Button == SButton.MouseLeft)
+                {
+                    var (x,y) = gfx.Cursor();
+                    QueueMouse(x,y);
+                    helper.Input.Suppress(e.Button);
+                }
                 return;
             }
             var owner = Active;
@@ -124,6 +195,14 @@ internal sealed class NativeConsoleRuntime : IDisposable
             {
                 var (x, y) = gfx.Cursor();
                 shortcut = openButton.Contains(x, y);
+                if (shortcut)
+                {
+                    // Preserve physical mouse support while showing pressed art until
+                    // release. Suppress the underlying game's initial click.
+                    helper.Input.Suppress(e.Button);
+                    mouseEntryOwner = owner;
+                    return;
+                }
             }
             if (!shortcut) return;
             Open(owner);
@@ -136,7 +215,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
     {
         if (menu != null || !CanOpen(owner)) return;
         titleSession = owner != null && titleType.IsInstanceOfType(owner);
-        parent = owner; scroll = focus = 0; controls.Clear(); lastRead = 0;
+        parent = owner; scroll = focus = 0; controls.Clear(); ResetPointer(); lastRead = 0;
         var v = gfx.View();
         var created = Activator.CreateInstance(nativeType, new object[] { new Action<string, object?[]>(Dispatch), v.X, v.Y, v.W, v.H })!;
         try
@@ -144,6 +223,7 @@ internal sealed class NativeConsoleRuntime : IDisposable
             if (titleSession) NativeConsoleGraphics.Set(subMenu, null, created);
             else NativeConsoleGraphics.Set(activeMenu, null, created);
             menu = created;
+            mobile.UpdateZone(v, ConsumeTouch);
             openButton = default; buttonOwner = null;
         }
         catch { parent = null; titleSession = false; throw; }
@@ -160,17 +240,40 @@ internal sealed class NativeConsoleRuntime : IDisposable
                 else NativeConsoleGraphics.Set(activeMenu, null, parent);
             }
         }
-        finally { menu = parent = null; controls.Clear(); openButton = default; buttonOwner = null; }
+        finally
+        {
+            menu = parent = null; controls.Clear(); openButton = outputBox = default; buttonOwner = null;
+            keyboardOwner = null; ResetPointer(); mobile.ClearZone();
+        }
     }
 
-    private void Returned(object? sender, ReturnedToTitleEventArgs e) => Close();
+    private void Returned(object? sender, ReturnedToTitleEventArgs e) { ResetPointer(); Close(); }
 
     private void Tick(object? sender, UpdateTickedEventArgs e)
     {
-        if (disposed || Context.ScreenId != 0 || menu == null) return;
+        if (disposed || Context.ScreenId != 0) return;
+        inputFrame++;
+        // Never read the keyboard result on a worker or apply it to a new menu.
+        PollKeyboard();
+        if (menu == null)
+        {
+            try
+            {
+                // Some mobile bridges omit ButtonReleased. The input state is an
+                // independent release fallback, and owner/geometry is revalidated.
+                if (mouseEntryOwner != null && (!ReferenceEquals(mouseEntryOwner, Active)
+                    || !helper.Input.IsDown(SButton.MouseLeft))) CompleteMouseEntry();
+                if (touching && !ReferenceEquals(touchOwner, Active)) ResetTouch();
+            }
+            catch { mouseEntryOwner = null; Report("native_console_open_failed"); }
+            return;
+        }
         try
         {
             if (!OwnsMenu()) { Close(); return; }
+            FlushMouse();
+            if (!OwnsMenu()) return;
+            mobile.UpdateZone(gfx.View(), ConsumeTouch);
             if (readTask is { IsCompleted: true })
             {
                 if (readTask.IsCompletedSuccessfully && scroll == 0) log = readTask.Result;
@@ -196,27 +299,164 @@ internal sealed class NativeConsoleRuntime : IDisposable
             {
                 case "draw": Draw(args[0]!); break;
                 case "receiveLeftClick":
-                    int x = (int)args[0]!, y = (int)args[1]!;
-                    for (int i = 0; i < controls.Count; i++)
-                        if (controls[i].Box.Contains(x, y)) { focus = i; controls[i].Action(); break; }
+                    // A runtime may expose direct touch and still use a physical mouse.
+                    if (!KeyboardBusy)
+                    {
+                        if (mobile.Mobile) QueueMouse((int)args[0]!, (int)args[1]!);
+                        else Tap((int)args[0]!, (int)args[1]!);
+                    }
                     break;
                 case "receiveScrollWheelAction": Scroll(Math.Sign((int)args[0]!) * 3); break;
-                case "receiveKeyPress": Key(args[0]!.ToString()!); break;
-                case "receiveGamePadButton": Pad(args[0]!.ToString()!); break;
+                case "receiveKeyPress": if (!KeyboardBusy || args[0]!.ToString() == "Escape") Key(args[0]!.ToString()!); break;
+                case "receiveGamePadButton": if (!KeyboardBusy) Pad(args[0]!.ToString()!); break;
                 case "gameWindowSizeChanged":
                     var v = gfx.View();
                     NativeConsoleGraphics.Set(gfx.Member(menu!.GetType(), "xPositionOnScreen"), menu, v.X);
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "yPositionOnScreen"), menu, v.Y);
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "width"), menu, v.W);
                     NativeConsoleGraphics.Set(gfx.Member(menu.GetType(), "height"), menu, v.H);
-                    controls.Clear(); focus = 0; break;
+                    controls.Clear(); outputBox = default; ResetPointer(); focus = 0; mobile.UpdateZone(v, ConsumeTouch); break;
             }
         }
         catch { Report("native_console_ui_failed"); Close(); }
     }
 
+    // Only consume a real captured touch; never mask all physical mouse
+    // input simply because the direct-touch capability exists.
+    private bool ConsumeTouch() => !disposed && Context.ScreenId == 0 && mobile.Direct && touching && IsOpen;
+
+    private static bool Near(int a, int b, int x, int y) => Math.Abs((long)a-x) <= 12 && Math.Abs((long)b-y) <= 12;
+    private bool Recent(PointerClick? c, int x, int y) => c != null && ReferenceEquals(c.Owner, menu)
+        && inputFrame - c.Frame <= 2 && Near(c.X,c.Y,x,y);
+    private void QueueMouse(int x, int y)
+    {
+        if (menu == null || !OwnsMenu() || KeyboardBusy || touching
+            || Recent(lastDirect,x,y) || Recent(lastOpening,x,y)) return;
+        // SMAPI and a forwarding mod can deliver the same mouse press. Wait
+        // one update interval for a possible matching direct-touch begin.
+        if (!controls.Any(c => c.Box.Contains(x,y))) return;
+        if (pendingMouse.Any(c => ReferenceEquals(c.Owner,menu) && Near(c.X,c.Y,x,y))) return;
+        if (pendingMouse.Count < 8) pendingMouse.Add(new(menu,x,y,inputFrame));
+    }
+
+    private void FlushMouse()
+    {
+        foreach (var click in pendingMouse.Where(c => inputFrame-c.Frame >= 2).ToArray())
+        {
+            pendingMouse.Remove(click);
+            if (ReferenceEquals(click.Owner,menu) && OwnsMenu() && !KeyboardBusy && !touching
+                && !Recent(lastDirect,click.X,click.Y) && !Recent(lastOpening,click.X,click.Y))
+                Tap(click.X,click.Y);
+        }
+    }
+
+    private void ResetPointer()
+    {
+        ResetTouch();
+        mouseEntryOwner = hoverOwner = null; hoverSince = 0;
+        pendingMouse.Clear(); lastDirect = lastOpening = null;
+    }
+
+    private void Tap(int x, int y)
+    {
+        for (int i = 0; i < controls.Count; i++)
+            if (controls[i].Box.Contains(x, y)) { focus = i; controls[i].Action(); break; }
+    }
+
+    private void ResetTouch()
+    {
+        touching = dragged = touchOutput = false;
+        touchOwner = null; touchRemainder = 0;
+    }
+
+    private void TouchBegan(int rawX, int rawY)
+    {
+        if (disposed || Context.ScreenId != 0 || KeyboardBusy || touching) return;
+        try
+        {
+            var (x, y) = gfx.Touch(rawX, rawY);
+            if (Recent(lastOpening,x,y)) return;
+            pendingMouse.RemoveAll(c => ReferenceEquals(c.Owner,menu) && Near(c.X,c.Y,x,y));
+            var owner = Active;
+            if (menu != null ? !OwnsMenu() : !ReferenceEquals(owner, buttonOwner) || !CanOpen(owner) || !openButton.Contains(x, y)) return;
+            touching = true; touchSince = Environment.TickCount64; touchOwner = menu ?? owner; touchX = x; touchY = touchLastY = y;
+            touchOutput = menu != null && outputBox.Contains(x, y);
+        }
+        catch { ResetTouch(); Report("native_touch_failed"); }
+    }
+
+    private void TouchHeld(int rawX, int rawY, int unused)
+    {
+        if (!touching || disposed || Context.ScreenId != 0) return;
+        try
+        {
+            var (x, y) = gfx.Touch(rawX, rawY);
+            if (Math.Abs(x-touchX) > 10 || Math.Abs(y-touchY) > 10) dragged = true;
+            if (touchOutput && ReferenceEquals(touchOwner, menu) && OwnsMenu())
+            {
+                touchRemainder += y-touchLastY;
+                if (!dragged) { touchLastY = y; return; }
+                int line = Math.Max(18, gfx.FontHeight);
+                int steps = touchRemainder / line;
+                if (steps != 0) { Scroll(steps); touchRemainder %= line; }
+            }
+            touchLastY = y;
+        }
+        catch { ResetTouch(); Report("native_touch_failed"); }
+    }
+
+    private void TouchEnded(int rawX, int rawY, int unused)
+    {
+        if (!touching || disposed || Context.ScreenId != 0) return;
+        try
+        {
+            TouchHeld(rawX, rawY, unused);
+            var (x, y) = gfx.Touch(rawX, rawY);
+            var owner = touchOwner; bool tap = touching && !dragged;
+            if (menu != null && ReferenceEquals(owner,menu))
+            {
+                lastDirect = new(menu,x,y,inputFrame);
+                pendingMouse.RemoveAll(c => ReferenceEquals(c.Owner,menu)
+                    && (Near(c.X,c.Y,touchX,touchY) || Near(c.X,c.Y,x,y)));
+            }
+            ResetTouch();
+            if (!tap || KeyboardBusy) return;
+            if (menu != null && ReferenceEquals(owner, menu) && OwnsMenu()) Tap(x, y);
+            else if (menu == null && ReferenceEquals(owner, Active) && ReferenceEquals(owner, buttonOwner)
+                && openButton.Contains(x, y))
+            {
+                Open(owner);
+                if (menu != null) lastOpening = new(menu,x,y,inputFrame);
+            }
+        }
+        catch { ResetTouch(); Report("native_touch_failed"); }
+    }
+
+    private void EditCommand()
+    {
+        if (KeyboardBusy) return;
+        if (NativeEditorAvailable)
+        {
+            keyboardTask = mobile.Edit(model.Input);
+            keyboardOwner = keyboardTask == null ? null : menu;
+            if (keyboardTask != null) { ResetTouch(); return; }
+        }
+        keyboard = true;
+    }
+
+    private void PollKeyboard()
+    {
+        if (keyboardTask is not { IsCompleted: true } task) return;
+        var owner = keyboardOwner;
+        keyboardTask = null; keyboardOwner = null;
+        if (task.IsFaulted) { _ = task.Exception; mobile.FailKeyboard(); keyboard = true; return; }
+        if (!task.IsCompletedSuccessfully || owner == null || !ReferenceEquals(owner, menu) || !IsOpen) return;
+        if (task.Result is { } value && !model.TryReplace(value)) model.Add("Keyboard input rejected: use a single command up to 1024 characters.");
+    }
+
     private void Submit()
     {
+        if (KeyboardBusy) return;
         string command = model.Input.Trim();
         if (!ChatCommandCore.Valid(command)) { model.Add("Invalid, empty, or overlong command."); showLog = false; return; }
         if (execution?.Ready != true) { model.Add("Native command queue unavailable."); showLog = false; return; }
@@ -323,42 +563,48 @@ internal sealed class NativeConsoleRuntime : IDisposable
     {
         controls.Clear();
         var v = gfx.View();
-        int margin = 12, x = margin, y = margin, w = v.W-2*margin, h = v.H-2*margin;
+        int margin = v.H < 400 || v.W < 400 ? 6 : 12, x = margin, y = margin, w = v.W-2*margin, h = v.H-2*margin;
         gfx.Fill(batch, v, "backdrop");
         gfx.Fill(batch, new(x, y, w, h), "panel");
-        int fh = gfx.FontHeight, row = Math.Max(30, fh+6), gap = 4;
-        int left = x+10, width = w-20;
+        int fh = gfx.FontHeight, row = Math.Max(mobile.Mobile ? 44 : 30, fh+6), gap = mobile.Mobile ? 6 : 4;
+        if (h < 330) row = Math.Max(fh+4, Math.Min(row, (h-2*fh-28)/4));
+        int left = x+8, width = w-16;
         if (width < 180 || h < row*4) { Close(); return; }
         gfx.Text(batch, "SMAPI Console", left, y+5, width-100, "accent");
         Button(batch, new(x+w-90, y+3, 80, row), "Close", Close);
         y += row+gap;
-        gfx.Text(batch, diagnostics(), left, y, width, "muted"); y += fh+gap;
-        Row(batch, left, y, width, row, [("Commands", () => { showLog=false; scroll=0; }), ("Live log", () => { showLog=true; scroll=0; lastRead=0; }),
+        if (h >= 380) { gfx.Text(batch, diagnostics(), left, y, width, "muted"); y += fh+gap; }
+        Row(batch, left, y, width, row, [(width < 440 ? "Cmds" : "Commands", () => { showLog=false; scroll=0; }), ("Live log", () => { showLog=true; scroll=0; lastRead=0; }),
             ("Older", () => Scroll(5)), ("Newer", () => Scroll(-5)), ("Latest", () => { scroll=0; lastRead=0; })]); y += row+gap;
 
         var suggestion = model.Suggestions(catalog());
         int bottom = margin+h-8;
-        int reserve = 3*(row+gap);
+        bool showSuggestions = bottom-y >= 4*(row+gap)+2*fh;
+        int reserve = (showSuggestions ? 3 : 2)*(row+gap);
         // Hide the keyboard on tiny viewports rather than render inaccessible
         // controls outside the panel; users can enlarge UI and reopen.
         bool keysFit = bottom-y-reserve >= row + 5*(20+gap);
-        int keyHeight = keyboard && keysFit ? Math.Min(row, (bottom-y-reserve-row)/5-gap) : 0;
+        int keyHeight = !NativeEditorAvailable && keyboard && keysFit ? Math.Min(row, (bottom-y-reserve-row)/5-gap) : 0;
         int outputH = Math.Max(0, bottom-y-reserve-(keyHeight > 0 ? 5*(keyHeight+gap) : 0));
         if (outputH < fh+4) { Close(); return; }
-        gfx.Fill(batch, new(left, y, width, outputH), "row");
+        outputBox = new(left, y, width, outputH);
+        gfx.Fill(batch, outputBox, "row");
         IReadOnlyList<string> lines = showLog ? log.Lines : model.Activity;
         int shown = Math.Max(0, (outputH-fh-4)/fh), end = Math.Max(0, lines.Count-scroll);
         int first = Math.Max(0, end-shown);
         gfx.Text(batch, showLog ? log.Status : "Command activity", left+5, y+2, width-10, "accent");
         for (int i = first; i < end; i++) gfx.Text(batch, lines[i], left+5, y+fh+2+(i-first)*fh, width-10);
         y += outputH+gap;
-        gfx.Fill(batch, new(left, y, width, row), "row");
-        gfx.Text(batch, "> "+model.Input, left+6, y+3, width-12, "text", true); y += row+gap;
+        var field = new UiRect(left, y, width, row);
+        controls.Add(new(field, "Command", EditCommand));
+        gfx.Fill(batch, field, "focus");
+        string prompt = KeyboardBusy ? "Keyboard open..." : model.Input.Length == 0 ? "Tap to enter command" : "> " + model.Input;
+        gfx.Text(batch, prompt, left+6, y+Math.Max(0,(row-fh)/2), width-12, "text", true); y += row+gap;
         Row(batch, left, y, width, row, [("Run", Submit), ("Prev", () => model.Recall(-1)), ("Next", () => model.Recall(1)),
-            ("Clear", () => model.Input=""), (keyHeight > 0 ? "Hide keys" : "Keys", () => { keyboard=!keyboard; focus=0; })]); y += row+gap;
+            ("Clear", () => model.Input=""), (NativeEditorAvailable ? "Edit" : keyHeight > 0 ? "Hide keys" : "Keys", () => { if (NativeEditorAvailable) EditCommand(); else keyboard=!keyboard; focus=0; })]); y += row+gap;
         var picks = suggestion.Select(s => (s, (Action)(() => model.Input=s+" "))).ToList();
         if (picks.Count == 0) picks.Add(("help", () => model.Input="help"));
-        Row(batch, left, y, width, row, picks); y += row+gap;
+        if (showSuggestions) { Row(batch, left, y, width, row, picks); y += row+gap; }
         if (keyHeight > 0)
         {
             int kh = keyHeight;
@@ -374,14 +620,8 @@ internal sealed class NativeConsoleRuntime : IDisposable
                 (":", () => model.Append(":")), ("Back", model.Backspace)]);
         }
         focus = Math.Clamp(focus, 0, Math.Max(0, controls.Count-1));
-        // The game owns its mouse cursor. Re-draw it after the modal if exposed.
         if (menu != null)
-        {
-            var drawMouse = menu.GetType().GetMethods(NativeConsoleGraphics.All).FirstOrDefault(m => m.Name == "drawMouse"
-                && m.GetParameters().Length > 0 && m.GetParameters()[0].ParameterType == gfx.SpriteBatch
-                && m.GetParameters().Skip(1).All(p => p.IsOptional));
-            if (drawMouse != null) drawMouse.Invoke(menu, new[] { batch }.Concat(drawMouse.GetParameters().Skip(1).Select(_ => Type.Missing)).ToArray());
-        }
+            try { gfx.DrawCursor(menu, batch); } catch { Report("native_cursor_draw_failed"); }
     }
 
     public void Dispose()
@@ -389,8 +629,11 @@ internal sealed class NativeConsoleRuntime : IDisposable
         if (disposed) return;
         disposed = true;
         try { Close(); } catch { }
+        mobile.Dispose();
+        gfx.Dispose();
         helper.Events.Display.RenderedActiveMenu -= RenderButton;
         helper.Events.Input.ButtonPressed -= Input;
+        helper.Events.Input.ButtonReleased -= InputReleased;
         helper.Events.GameLoop.UpdateTicked -= Tick;
         helper.Events.GameLoop.ReturnedToTitle -= Returned;
     }
