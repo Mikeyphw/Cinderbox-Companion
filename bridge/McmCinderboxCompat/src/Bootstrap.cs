@@ -25,7 +25,7 @@ public static class Bootstrap
     static object? capturedDropdown;
     static int dropdownAnchor;
     static Task<string>? orphanKeyboard;
-    static int x,y, startX,startY, releaseFrame, ticks, lastReport, scaleEpoch, callbackThread;
+    static int x,y, startX,startY, releaseFrame, ticks, scaleEpoch, callbackThread;
     static object? captureMenu, observedMenu, keyboardBox, keyboardMenu, pendingKeyboard;
     static Task<string>? keyboardTask;
     static bool keyboardFallback;
@@ -229,8 +229,8 @@ public static class Bootstrap
         if(captureMenu!=null && Get(ui,"ActiveTransform") is object matrix)
         {
             var normal=Num(Get(ui,"ActiveScale"),1);
-            var mx=Num(Get(matrix,"M11")),my=Num(Get(matrix,"M22"));
-            var tx=Num(Get(matrix,"M41")),ty=Num(Get(matrix,"M42"));
+            double mx=Num(Get(matrix,"M11")),my=Num(Get(matrix,"M22"));
+            double tx=Num(Get(matrix,"M41")),ty=Num(Get(matrix,"M42"));
             if(Math.Abs(Num(Get(matrix,"M12")))<0.0001 && Math.Abs(Num(Get(matrix,"M21")))<0.0001 &&
                mx>0.01 && my>0.01 && double.IsFinite(mx+my+tx+ty+normal))
             {

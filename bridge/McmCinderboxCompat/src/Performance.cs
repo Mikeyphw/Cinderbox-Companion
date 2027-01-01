@@ -21,9 +21,7 @@ internal static class Performance
     static readonly Dictionary<(Type,string),MemberInfo?> memberCache=new();
     static readonly object gate=new();
     static int tick, fontLoaded, fontDeferred, cacheTrim, layoutSkipped, staleSearchSkipped;
-    static bool deferFonts, firstMenu=true, busySearch, enabled;
-    static string? queuedQuery;
-    static WeakReference<object>? searchOwner;
+    static bool deferFonts, enabled;
     static object? currentMenu;
     static int layoutEpoch, drawDepth;
     static object? sampler;
@@ -247,7 +245,7 @@ internal static class Performance
         }
         if(++tick%120==0&&Get(menu,"ActiveModal")==null)TrimTextCaches();
     }
-    internal static void MenuOpened(object menu){currentMenu=menu;layoutEpoch++;firstMenu=false;}
+    internal static void MenuOpened(object menu){currentMenu=menu;layoutEpoch++;}
     internal static void MenuClosed(){currentMenu=null;layoutEpoch++;sampler=null;TrimTextCaches();}
     static void TrimTextCaches()
     {
