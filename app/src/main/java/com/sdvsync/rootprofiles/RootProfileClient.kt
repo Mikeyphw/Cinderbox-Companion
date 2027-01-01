@@ -13,6 +13,7 @@ internal data class RootProfileResult(val code: Int, val fields: Map<String, Str
     val launched: Boolean get() = success && fields["launch"] == "READY" && fields["session"] == "ACTIVE"
     val description: String get() = fields["error"]?.let { error ->
         when (error) {
+            "APP_PARENT", "APP_PARENT_ALIAS", "APP_PARENT_MCS" -> "Cinderbox private storage is not accessible or its identity could not be verified in the root mount namespace. No permissions were changed."
             "APK_CHANGED_REQUALIFY" -> "Cinderbox was updated. Root launch is blocked until the new APK is qualified. Your private library is retained."
             "STOP_CINDERBOX_FIRST" -> "Close Cinderbox completely before preparing or launching a root profile."
             "REFRESH_REQUIRED" -> "The stock mod version changed. Use Refresh private library before launching."
@@ -26,8 +27,18 @@ internal data class RootProfileResult(val code: Int, val fields: Map<String, Str
         if (launched) "Root profile active. You can press Play in Cinderbox."
         else "Root backend: ${fields["status"] ?: "ready"}" +
             (fields["imported"]?.let { " · $it new versions, ${fields["reused"] ?: "0"} reused" } ?: "")
-    } else "Root module unavailable, denied, interrupted, or incompatible."
+    } else "Root module unavailable, denied, interrupted, or incompatible. KernelSU mount-master (-M) access is required."
 }
+
+/** KernelSU mount-master is required because Android isolates other apps'
+ * private data from Companion's mount namespace. This only selects the
+ * wrapper's starting namespace; the module itself independently verifies
+ * and enters the game's isolated namespace before binding. Never retry
+ * an operation using a different root context. */
+internal fun rootProfileCommand(action: RootProfileAction): List<String> = listOf(
+    "/system/bin/su", "-M", "-c",
+    "/system/bin/sh /data/adb/modules/cinderbox_companion_root04/bin/cbroot04 ${action.command}"
+)
 
 /** Explicit calls only. No root access is requested by screen composition or app startup.
  * The module accepts a bounded TSV over stdin, never a command from the UI. */
@@ -36,9 +47,8 @@ internal class RootProfileClient {
         withContext(Dispatchers.IO) {
             require(action.needsPlan == (plan != null))
             val bytes = plan?.encode() ?: ByteArray(0)
-            val command = "/system/bin/sh /data/adb/modules/cinderbox_companion_root04/bin/cbroot04 ${action.command}"
             val process = try {
-                ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+                ProcessBuilder(rootProfileCommand(action)).redirectErrorStream(true).start()
             } catch (e: Exception) {
                 return@withContext RootProfileResult(-1, emptyMap(), e.message.orEmpty().take(1024))
             }

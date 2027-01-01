@@ -22,6 +22,20 @@ requests root and submits a versioned bounded UTF-8 TSV plan through stdin.
 No command is derived from mod names, no root scripts are executed from
 Download, and UI composition does not request root.
 
+### HF01 — mount namespace and app data isolation
+
+Physical qualification found that the default Companion root shell refused
+`APP_PARENT`, despite Termux root confirming the private directory was owned
+by UID/GID 10269, mode 0771, and the correct app-data MCS label.
+KernelSU's `su -M` successfully checked the backend, private directory and
+stock Mods (same device/inode as ordinary Termux root). Companion therefore
+uses the fixed `/system/bin/su -M -c` invocation for all root actions, without
+automatic fallback or retries. This selects the initial root execution view
+only; the module's separate exclusive app namespace, propagation,
+mount-ID and outside-view checks remain unchanged. No module reinstall,
+permissions repair or SELinux change is required for HF01.
+
+
 ## B — private library and permission policy
 
 Stock source is exactly `/storage/emulated/0/StardewValley/desktop/Mods`.

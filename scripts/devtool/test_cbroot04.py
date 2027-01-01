@@ -145,6 +145,16 @@ class Root04(unittest.TestCase):
             self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(), pointer)
             self.assertEqual((second/'config.json').read_text(), 'my settings')
 
+    def test_companion_uses_kernel_mount_master_without_fallback(self):
+        client = (ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileClient.kt').read_text()
+        self.assertIn('"/system/bin/su", "-M", "-c"', client)
+        self.assertEqual(client.count('ProcessBuilder('), 1)
+        self.assertIn('ProcessBuilder(rootProfileCommand(action))', client)
+        self.assertNotIn('ProcessBuilder("su"', client)
+        code = SOURCE.read_text()
+        self.assertIn('[ "$ns" != "$(readlink /proc/1/ns/mnt)" ]', code)
+        self.assertIn('nsenter -t "$pid" -m --', code)
+
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()
         self.assertEqual(code.count('mount --bind "$source" "$stock"'),1)
