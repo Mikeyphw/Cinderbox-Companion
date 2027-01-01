@@ -1,7 +1,7 @@
-name: CB-SC03-SC10 managed console qualification
+name: CB-SC03-SC13 managed console qualification
 on:
   push:
-    branches: ['feature/cb-sc03-sc09', 'feature/cb-sc10-native-console']
+    branches: ['feature/cb-sc03-sc09', 'feature/cb-sc10-native-console', 'feature/cb-sc10-mobile-v140']
     paths:
       - 'bridge/CinderboxConsoleBridge/**'
       - 'bridge/CinderboxConsoleBridge.Tests/**'
@@ -40,9 +40,9 @@ jobs:
           python3 scripts/bridge/package_console_bridge.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output "$RUNNER_TEMP/console-bridge.zip"
       - name: Verify standalone archive
         run: |
-          python3 -c 'import json,os,zipfile; z=zipfile.ZipFile(os.path.join(os.environ["RUNNER_TEMP"],"console-bridge.zip")); assert sorted(z.namelist())==["CinderboxConsoleBridge/CinderboxConsoleBridge.dll","CinderboxConsoleBridge/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxConsoleBridge/CinderboxConsoleBridge.dll")[:2]==b"MZ"; assert json.loads(z.read("CinderboxConsoleBridge/manifest.json"))["Version"]=="1.3.0"'
+          python3 -c 'import json,os,zipfile; z=zipfile.ZipFile(os.path.join(os.environ["RUNNER_TEMP"],"console-bridge.zip")); assert sorted(z.namelist())==["CinderboxConsoleBridge/CinderboxConsoleBridge.dll","CinderboxConsoleBridge/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxConsoleBridge/CinderboxConsoleBridge.dll")[:2]==b"MZ"; assert json.loads(z.read("CinderboxConsoleBridge/manifest.json"))["Version"]=="1.4.0"'
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
-          name: cinderbox-console-bridge-1.3.0
+          name: cinderbox-console-bridge-1.4.0
           path: ${{ runner.temp }}/console-bridge.zip
           if-no-files-found: error

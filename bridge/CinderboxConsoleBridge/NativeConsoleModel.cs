@@ -9,12 +9,23 @@ internal sealed class NativeConsoleModel
     private readonly List<string> history = [];
     private readonly List<string> activity = [];
     private int historyIndex;
-    internal string Input { get; set; } = "";
+    private string historyDraft = "";
+    private string input = "";
+    internal string Input
+    {
+        get => input;
+        set { input = value; historyIndex = history.Count; historyDraft = value; }
+    }
     internal IReadOnlyList<string> Activity => activity;
     internal void Add(string line)
     {
         activity.Add(ChatCommandCore.Line(line, 512));
         if (activity.Count > 200) activity.RemoveAt(0);
+    }
+    internal bool ReplaceDraft(string text)
+    {
+        if (text.Length > 1024 || text.Any(char.IsControl)) return false;
+        Input = text; historyIndex = history.Count; historyDraft = text; return true;
     }
     internal void Append(string text)
     {
@@ -25,12 +36,13 @@ internal sealed class NativeConsoleModel
     {
         if (history.Count == 0 || history[^1] != command) history.Add(command);
         if (history.Count > 50) history.RemoveAt(0);
-        historyIndex = history.Count;
+        historyIndex = history.Count; historyDraft = "";
     }
     internal void Recall(int step)
     {
+        if (historyIndex == history.Count) historyDraft = Input;
         historyIndex = Math.Clamp(historyIndex + step, 0, history.Count);
-        Input = historyIndex == history.Count ? "" : history[historyIndex];
+        input = historyIndex == history.Count ? historyDraft : history[historyIndex];
     }
     internal string[] Suggestions(IEnumerable<string> catalog)
     {

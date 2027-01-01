@@ -11,7 +11,7 @@ public sealed class ModEntry : Mod
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly string session = Guid.NewGuid().ToString("N");
-    private const string BridgeVersion = "1.3.0";
+    private const string BridgeVersion = "1.4.0";
     private string queueStatus = "queue_probe_failed";
     private string catalogStatus = "unavailable";
     private string smapiAssembly = "unknown";
@@ -78,7 +78,7 @@ public sealed class ModEntry : Mod
                 ReportCapability);
         }
         catch { ReportCapability("native_console_unavailable"); }
-        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus} chat={ChatStatus} execution={ExecutionStatus} output={OutputStatus} native_console={NativeStatus}",
+        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus} chat={ChatStatus} execution={ExecutionStatus} output={OutputStatus} native_console={NativeStatus} {nativeConsole?.MobileStatus ?? "mobile_keyboard=unavailable mobile_touch=unavailable"}",
             enqueue == null ? LogLevel.Warn : LogLevel.Info);
         _ = Task.Run(PollLoop);
     }

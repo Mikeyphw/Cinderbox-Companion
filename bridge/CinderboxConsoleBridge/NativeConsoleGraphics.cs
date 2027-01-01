@@ -48,6 +48,15 @@ internal sealed class NativeConsoleGraphics
         && m.ReturnType == typeof(int) && m.GetParameters().All(p => p.IsOptional));
     private static int Mouse(MethodInfo m) => (int)m.Invoke(null, m.GetParameters().Select(_ => Type.Missing).ToArray())!;
     internal (int X, int Y) Cursor() => (Mouse(mouseX), Mouse(mouseY));
+    internal float UiScale()
+    {
+        try
+        {
+            var options = Get(Member(game, "options"), null);
+            return options == null ? 1f : Convert.ToSingle(Value(options, "uiScale"));
+        }
+        catch { return 1f; }
+    }
     internal UiRect View()
     {
         var v = Get(viewport, null)!;

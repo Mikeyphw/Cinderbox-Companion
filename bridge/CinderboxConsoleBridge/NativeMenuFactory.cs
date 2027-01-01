@@ -52,6 +52,8 @@ internal static class NativeMenuFactory
         Forward("receiveGamePadButton", [buttons]);
         Forward("receiveScrollWheelAction", [typeof(int)]);
         Forward("gameWindowSizeChanged", [rectangle, rectangle]);
+        Forward("leftClickHeld", [typeof(int), typeof(int)], false);
+        Forward("releaseLeftClick", [typeof(int), typeof(int)], false);
         Forward("receiveRightClick", [typeof(int), typeof(int), typeof(bool)], false);
         Forward("performHoverAction", [typeof(int), typeof(int)], false);
         return type.CreateType()!;

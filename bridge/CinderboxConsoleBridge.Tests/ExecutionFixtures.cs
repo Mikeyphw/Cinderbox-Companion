@@ -93,9 +93,11 @@ namespace StardewModdingAPI
 }
 namespace StardewValley
 {
+    public sealed class FixtureOptions { public float uiScale = 1f; }
     public static class Game1
     {
         public static Menus.ChatBox? chatBox;
+        public static FixtureOptions options = new();
         public static Menus.IClickableMenu? activeClickableMenu;
         public static Microsoft.Xna.Framework.Rectangle uiViewport = new(0,0,800,600);
         public static Microsoft.Xna.Framework.Graphics.SpriteFont smallFont = new();

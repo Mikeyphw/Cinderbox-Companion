@@ -12,8 +12,8 @@ internal static class NativeConsoleFixtures
         check(model.Suggestions(["help", "hello", "debug"]) is ["hello", "help"], "native suggestions");
         model.Record("help"); model.Record("debug"); model.Recall(-1); check(model.Input == "debug", "previous history");
         model.Recall(-1); check(model.Input == "help", "older history");
-        model.Recall(1); model.Recall(1); check(model.Input == "", "history end");
-        model.Append(new string('a', 1024)); model.Append("b"); check(model.Input.Length == 1024, "input limit");
+        model.Recall(1); model.Recall(1); check(model.Input == "he", "history restores draft");
+        model.Input = ""; model.Append(new string('a', 1024)); model.Append("b"); check(model.Input.Length == 1024, "input limit");
         model.Backspace(); model.Append("\n"); check(model.Input.Length == 1023, "input controls rejected");
         for (int i = 0; i < 205; i++) model.Add(i.ToString());
         check(model.Activity.Count == 200 && model.Activity[0] == "5", "bounded activity");
@@ -42,6 +42,7 @@ internal static class NativeConsoleFixtures
             && ReferenceEquals(messages[0].Item2[0], batch) && (int)messages[1].Item2[0]! == 2
             && (Keys)messages[2].Item2[0]! == Keys.A, "runtime native subclass dispatch");
         NativeConsoleLifecycleFixtures.Run(check);
+        NativeMobileFixtures.Run(check);
         Console.WriteLine("CB_SC10_NATIVE_CONSOLE_FIXTURES_PASS");
     }
 }
@@ -87,7 +88,8 @@ namespace Microsoft.Xna.Framework.Graphics
     public class SpriteBatch
     {
         public int Calls;
+        public List<(string Text, Vector2 Position)> TextPositions = [];
         public void Draw(Texture2D texture, Rectangle rectangle, Color color) => Calls++;
-        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) => Calls++;
+        public void DrawString(SpriteFont font,string text,Vector2 position,Color color) { Calls++; TextPositions.Add((text,position)); }
     }
 }
