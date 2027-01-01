@@ -1,4 +1,4 @@
-# CB-ROOT04 A–F — opt-in private root profile backend (alpha.1)
+# CB-ROOT04 A–F — opt-in private root profile backend (alpha.2)
 
 CB-ROOT03-BIND01-HF04 physically established isolated bind + native symlink
 loading + writable probe config on Android 16, SELinux Enforcing. CB-ROOT04
@@ -9,7 +9,7 @@ previous one-probe proof or host tests as production admission.
 ## A — optional KernelSU module
 
 Build the module with `python3 scripts/bridge/package_root04_module.py --output
-CB-ROOT04-v0.1.0-alpha.1.zip`. Install it explicitly in KernelSU Manager and
+CB-ROOT04-v0.1.0-alpha.2.zip`. Install it explicitly in KernelSU Manager and
 follow the Manager's install/reboot instructions. The module provides only
 root-owned code at `/data/adb/modules/cinderbox_companion_root04/bin/cbroot04`.
 No boot service, auto-grant, SELinux policy, global remount or root shell
@@ -35,6 +35,18 @@ only; the module's separate exclusive app namespace, propagation,
 mount-ID and outside-view checks remain unchanged. No module reinstall,
 permissions repair or SELinux change is required for HF01.
 
+
+### HF02 — Android descriptor lock compatibility
+
+On the qualified phone, Android Toybox `flock -n 9` returned Bad file
+descriptor; `flock -n 9 9>&9` succeeded. Toybox accepts only an FD, not a
+path+command. Both system and KernelSU BusyBox lock executables now
+explicitly inherit FD 9. The mutating namespace helpers also inherit it,
+verify it refers to the root-owned operation lock, and verify the lock
+before proceeding. No fallback to an unlocked operation or directory lock.
+The module version is alpha.2; update the installed KernelSU module,
+following its Manager activation/reboot instructions. Companion HF01 remains
+compatible without an APK rebuild.
 
 ## B — private library and permission policy
 

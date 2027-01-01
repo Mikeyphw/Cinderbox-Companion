@@ -110,10 +110,12 @@ require_stopped() {
 }
 # Kernel-held lock survives interruption and is released when the last
 # holder exits, including a namespace helper. Never steal a mkdir lock.
+# Android mksh marks persistent non-standard descriptors close-on-exec.
+# Explicit self-redirection makes descriptor 9 available to Toybox/BusyBox.
 take_flock() {
-    if command -v flock >/dev/null 2>&1; then flock -n 9
+    if command -v flock >/dev/null 2>&1; then flock -n 9 9>&9
     elif [ -x /data/adb/ksu/bin/busybox ] && [ "$(stat -c %u /data/adb/ksu/bin/busybox)" = 0 ]; then
-        /data/adb/ksu/bin/busybox flock -n 9
+        /data/adb/ksu/bin/busybox flock -n 9 9>&9
     else die FLOCK_UNAVAILABLE; fi
 }
 acquire() {
@@ -136,6 +138,11 @@ release() {
     exit "$rc"
 }
 helper_lock() {
+    # Mutating namespace helpers must retain the exact lock open description.
+    # A parent crash must not release serialization while a helper is active.
+    root_file "$meta/operation.lock" &&
+        [ "$(node "/proc/$$/fd/9" 2>/dev/null)" = "$(node "$meta/operation.lock")" ] &&
+        take_flock || die LOCK_REQUIRED
     root_file "$meta/lock-owner" || die LOCK_REQUIRED
     IFS="$tab" read -r b p s < "$meta/lock-owner" || die LOCK_REQUIRED
     [ "$b" = "$boot" ] && [ "$(proc_start "$p" || :)" = "$s" ] || die LOCK_REQUIRED
@@ -484,7 +491,7 @@ recover_current() {
     journal_read
     if [ "$jboot" != "$boot" ] || namespace_gone; then retire_journal; emit status RECOVERED; return 0; fi
     [ "$juid" = "$uid" ] && identity || die RECOVERY_IDENTITY_UNKNOWN
-    nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _recover || die RECOVERY_FAILED
+    nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _recover 9>&9 || die RECOVERY_FAILED
     retire_journal; emit status RECOVERED
 }
 status_inside() {
@@ -535,7 +542,7 @@ case "$command" in
             start=$(proc_start "$pid"); ns=$(readlink "/proc/$pid/ns/mnt") || die LAUNCH_NAMESPACE
             num "$start" && ns_valid "$ns" || die LAUNCH_PROCESS
             # Execute root-owned module bytes, never scripts in shared storage.
-            if ! nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _activate "$pid" "$start" "$ns" "$generation"; then
+            if ! nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _activate "$pid" "$start" "$ns" "$generation" 9>&9; then
                 recover_current; die ACTIVATION_FAILED
             fi
             if ! { [ "$(node "$stock")" = "$outside" ] && stock_safe; }; then

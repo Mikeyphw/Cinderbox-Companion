@@ -14,7 +14,7 @@ FUNCTIONS = SOURCE.read_text().split('# --- operational dispatch ---')[0]
 
 def shell(body, *args):
     return subprocess.run(['bash', '-c', FUNCTIONS + '\nexport PATH=/usr/bin:/bin\n' + body,
-                           'fixture', *map(str,args)], text=True, capture_output=True)
+                           'fixture', *map(str,args)], text=True, capture_output=True, timeout=12)
 
 def h(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -154,6 +154,36 @@ class Root04(unittest.TestCase):
         code = SOURCE.read_text()
         self.assertIn('[ "$ns" != "$(readlink /proc/1/ns/mnt)" ]', code)
         self.assertIn('nsenter -t "$pid" -m --', code)
+
+    def test_operation_lock_contends_and_survives_parent_fd_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d)/'operation.lock'
+            fifo = Path(d)/'release'
+            result = shell("""
+                exec 9>>"$1"
+                take_flock || die FIXTURE_ACQUIRE
+                mkfifo "$2"
+                # Child inherits the same open description; it must hold
+                # the lock even when the parent closes its own descriptor.
+                bash -c 'flock -n 9 9>&9 || exit 3; read -r unused < "$1"' fixture "$2" 9>&9 &
+                child=$!
+                exec 9>&-
+                exec 8>>"$1"
+                if flock -n 8 8>&8; then die FIXTURE_LOCK_LOST; fi
+                printf 'release\n' > "$2"
+                wait "$child"
+                flock -n 8 8>&8 || die FIXTURE_LOCK_NOT_RELEASED
+            """, lock, fifo)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+
+    def test_android_explicit_fd_inheritance_and_helper_guard(self):
+        code = SOURCE.read_text()
+        self.assertIn('then flock -n 9 9>&9', code)
+        self.assertIn('busybox flock -n 9 9>&9', code)
+        self.assertIn('-- _recover 9>&9', code)
+        self.assertIn('-- _activate "$pid" "$start" "$ns" "$generation" 9>&9', code)
+        self.assertIn('node "/proc/$$/fd/9"', code)
+        self.assertIn('take_flock || die LOCK_REQUIRED', code)
 
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()

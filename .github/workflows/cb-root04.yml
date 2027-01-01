@@ -37,10 +37,10 @@ jobs:
           python3 -B -m unittest discover -s scripts/devtool -p 'test_cbroot04.py' -v
       - name: Build exact-source KernelSU module
         run: |
-          python3 scripts/bridge/package_root04_module.py --output dist/CB-ROOT04-v0.1.0-alpha.1.zip
+          python3 scripts/bridge/package_root04_module.py --output dist/CB-ROOT04-v0.1.0-alpha.2.zip
           git rev-parse HEAD > dist/SOURCE_COMMIT
           cd dist
-          sha256sum CB-ROOT04-v0.1.0-alpha.1.zip SOURCE_COMMIT > SHA256SUMS
+          sha256sum CB-ROOT04-v0.1.0-alpha.2.zip SOURCE_COMMIT > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
