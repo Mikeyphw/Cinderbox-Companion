@@ -31,7 +31,7 @@ class ConsoleCommandProvider : ContentProvider() {
             val bridge = request.optJSONObject("bridge")
             BridgeDiagnostics.fromWire(bridge?.optString("version"), bridge?.optString("smapiAssembly"),
                 bridge?.optString("queue"), bridge?.optString("catalog"), bridge?.optString("chat"),
-                bridge?.optString("execution"), bridge?.optString("output"))
+                bridge?.optString("execution"), bridge?.optString("output"), bridge?.optString("nativeConsole"))
         } else null
         // Catalog is optional metadata, never an authority for command delivery.
         // A bad catalog clears suggestions rather than rejecting the authenticated poll.

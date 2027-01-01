@@ -46,6 +46,7 @@ static class Program
             Check(AndroidBinder.FailureCode(exception) == code, "bounded transport code " + code);
         Console.WriteLine("CB_SC01_RUNTIME_COMPATIBILITY_TESTS_PASS");
         ExecutionFixtures.Run(Check);
+        NativeConsoleFixtures.Run(Check);
     }
 
     public sealed class BadCatalog { public int GetAll() => 0; }

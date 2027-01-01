@@ -64,6 +64,19 @@ internal static class ExecutionFixtures
         check(manager.TryParse(queue.Dequeue(), out name, out args, out command, out _), "companion parsed");
         command!.Callback(name!, args!);
         check(receipts.Last() == ("companion-id", "companion", "callback_returned"), "companion outcome correlation");
+        check(execution.Submit("console-id", "console", "other-screen"), "console command queued");
+        check(!manager.TryParse(queue.Dequeue(), out _, out _, out _, out _)
+            && receipts.Last() == ("console-id", "console", "screen_rejected"), "console primary screen isolation");
+        StardewModdingAPI.Context.IsWorldReady = false;
+        check(execution.Submit("title-id", "console", "help", stillLocal: () => true), "title native submit");
+        check(manager.TryParse(queue.Dequeue(), out name, out args, out command, out _), "title command parsed");
+        command!.Callback(name!, args!);
+        check(receipts.Last() == ("title-id", "console", "callback_returned"), "title native callback");
+        check(execution.Submit("closed-id", "console", "help", stillLocal: () => false), "closed menu ticket");
+        check(manager.TryParse(queue.Dequeue(), out name, out args, out command, out _), "closed menu parsed");
+        command!.Callback(name!, args!);
+        check(receipts.Last() == ("closed-id", "console", "screen_rejected"), "closed menu cannot execute");
+        StardewModdingAPI.Context.IsWorldReady = true;
         Console.WriteLine("CB_SC03_SC09_HARMONY_FIXTURES_PASS");
     }
 }
@@ -74,12 +87,22 @@ namespace StardewModdingAPI
     public static class Context
     {
         public static bool IsWorldReady { get; set; } = true;
+        public static bool IsPlayerFree { get; set; } = true;
         public static int ScreenId { get; set; }
     }
 }
 namespace StardewValley
 {
-    public static class Game1 { public static Menus.ChatBox? chatBox; }
+    public static class Game1
+    {
+        public static Menus.ChatBox? chatBox;
+        public static Menus.IClickableMenu? activeClickableMenu;
+        public static Microsoft.Xna.Framework.Rectangle uiViewport = new(0,0,800,600);
+        public static Microsoft.Xna.Framework.Graphics.SpriteFont smallFont = new();
+        public static Microsoft.Xna.Framework.Graphics.Texture2D staminaRect = new();
+        public static int getMouseX(bool ui=true) => 20;
+        public static int getMouseY(bool ui=true) => 20;
+    }
 }
 namespace StardewValley.Menus
 {

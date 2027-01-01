@@ -128,7 +128,7 @@ internal sealed class CommandExecution : IDisposable
     {
         if (__state == null || active is not { } self) return;
         if (!__result || __3 == null) { __result = false; self.Finish(__state, "parse_rejected"); return; }
-        if (__state.Source == "chat" && __4 != 0)
+        if ((__state.Source == "chat" || __state.Source == "console") && __4 != 0)
         {
             __result = false; __3 = null;
             self.Finish(__state, "screen_rejected"); return;
@@ -198,7 +198,7 @@ internal sealed class CommandExecution : IDisposable
                 "callback_returned" => "SMAPI command finished (see log for details).",
                 "callback_failed" => "SMAPI command threw an error; see log.",
                 "parse_rejected" => "SMAPI rejected the command; try /smapi help.",
-                "screen_rejected" => "Chat commands may only target the primary local screen.",
+                "screen_rejected" => "Local commands may only target the primary local screen.",
                 "expired" => "SMAPI command expired; not retried.",
                 _ => "SMAPI command could not be executed; see log."
             });
