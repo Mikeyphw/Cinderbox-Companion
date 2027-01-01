@@ -1,0 +1,10 @@
+{
+  "Name": "Cinderbox Private Storage Qualification",
+  "Author": "Mikeyphw",
+  "Version": "1.0.0",
+  "Description": "Explicit restart and native Mods-path qualification. No mount or production storage changes.",
+  "UniqueID": "Mikeyphw.CinderboxRootProbe02",
+  "EntryDll": "CinderboxRootProbe02.dll",
+  "MinimumApiVersion": "4.5.2",
+  "UpdateKeys": []
+}

@@ -1,0 +1,58 @@
+import importlib.util
+import json
+import pathlib
+import unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[2]
+spec=importlib.util.spec_from_file_location("assess", ROOT/"scripts/cb_root02_assess.py")
+a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
+TOKEN="a"*32
+FIX="/data/user/0/com.game.cinderbox/files/cb-root02-"+TOKEN
+def phase(kind, pid=10, start=100, digest="b"*64,context="u:r:untrusted_app:s0:c1,c2",selinux="Enforcing"):
+    v={"protocol":"2","phase":kind,"token":TOKEN,"package":"com.game.cinderbox","user":"0","uid":"12345","sdk":"36","selinux":selinux,"boot":"12345678-1234-1234-1234-123456789abc","fixture_sha256":digest,"result":{"prepare":"PREPARED","capture":"CAPTURED","cleanup":"CLEANED"}[kind]}
+    lines=[f"CB_ROOT02\t{k}\t{x}" for k,x in v.items()]
+    lines.append("CB_ROOT02\tapk_sha256\t"+"c"*64)
+    if kind=="capture":lines.append(f"CB_ROOT02\tprocess\t{pid}\t{start}\tmnt:[42]\t{context}")
+    return "\n".join(lines)
+def log(pid=10,start=100,redirect=False,failed=None,forged=False):
+    f={k:"PASS" for k in a.FINDINGS}
+    if failed:f[failed]="DENIED"
+    p={"smapi_mvid":a.PIN,"smapi_identity":"StardewModdingAPI, Version=4.5.2.5","actual_mods_path":FIX+"/mods" if redirect else "/storage/emulated/0/StardewValley/desktop/Mods","android_default_mods_path":"/storage/emulated/0/StardewValley/desktop/Mods","probe_directory":FIX+"/store" if redirect else "/storage/emulated/0/StardewValley/desktop/Mods/CinderboxRootProbe02","actual_matches_fixture":redirect,"probe_from_fixture":redirect,"redirect_observed":redirect or forged,"env_override_present":redirect,"env_matches_fixture":redirect,"arg_override_present":False,"arg_matches_fixture":False}
+    return "CB_ROOT02_REPORT "+json.dumps({"protocol":2,"version":"1.0.0","token":TOKEN,"pid":pid,"uid":12345,"euid":12345,"start":str(start),"mount_namespace":"mnt:[42]","selinux_context":"u:r:untrusted_app:s0:c1,c2","findings":f,"paths":p})
+class Root02(unittest.TestCase):
+    def assess(self, first=None, second=None, second_log=None, **kwargs):
+        return a.assess(phase("prepare"),first or phase("capture"),log(),second or phase("capture",11,200),second_log or log(11,200),**kwargs)
+    def test_two_processes_and_cleanup(self):
+        r=self.assess(cleanup=phase("cleanup"))
+        self.assertEqual(r["root02"],"PRIVATE_ROOT_CREATED_LINKS_RESTART_PROVEN")
+        self.assertTrue(r["fixture_cleanup_confirmed"])
+        self.assertFalse(r["native_redirect_proven"])
+        self.assertFalse(r["production_storage_admitted"])
+    def test_root_link_failure_uid_fallback(self):
+        r=self.assess(second_log=log(11,200,failed="root-relative"))
+        self.assertEqual(r["root02"],"PRIVATE_UID_LINKS_RESTART_PROVEN")
+    def test_uid_failure(self):
+        r=self.assess(second_log=log(11,200,failed="uid-relative"))
+        self.assertEqual(r["root02"],"PRIVATE_LINKS_NOT_QUALIFIED")
+    def test_duplicate_process(self):
+        with self.assertRaises(ValueError):self.assess(second=phase("capture"),second_log=log())
+    def test_changed_fixture(self):
+        with self.assertRaises(ValueError):self.assess(second=phase("capture",11,200,digest="d"*64))
+    def test_wrong_context(self):
+        with self.assertRaises(ValueError):self.assess(second=phase("capture",11,200,context="u:r:root:s0"))
+    def test_redirect_proven(self):
+        r=self.assess(redirect=phase("capture",12,300),redirect_log=log(12,300,redirect=True))
+        self.assertTrue(r["native_redirect_proven"])
+        self.assertFalse(r["production_storage_admitted"])
+    def test_forged_flag_refused(self):
+        with self.assertRaises(ValueError):self.assess(redirect=phase("capture",12,300),redirect_log=log(12,300,forged=True))
+    def test_redirect_not_proven_on_normal_path(self):
+        self.assertFalse(self.assess(redirect=phase("capture",12,300),redirect_log=log(12,300))["native_redirect_proven"])
+    def test_cleanup_must_match(self):
+        with self.assertRaises(ValueError):self.assess(cleanup=phase("cleanup",digest="d"*64))
+    def test_shell_safe_scope(self):
+        s=(ROOT/"scripts/cb_root02_device.sh").read_text()
+        for forbidden in ("rm -rf","setenforce ","mount --bind","nsenter ","restorecon ","pm clear"):
+            self.assertNotIn(forbidden,s)
+        for required in ('stopped; verify_payload','[ "$fp" = "$4" ]','chown -h','same_link','mkdir "$base"'):
+            self.assertIn(required,s)

@@ -1,0 +1,75 @@
+# Batch 3: CB-ROOT02–03 physical qualification
+
+**No production storage migration.** Root creates one token-namespaced fixture inside
+the existing Cinderbox private persistent files directory. It never changes
+the app's directory permissions, SELinux mode/labels, APK, active Mods directory,
+profiles, saves, or mount namespaces. The fixture contains a tiny synthetic
+probe, not actual mods. Root-owned and chowned symlinks are separately tested.
+All paths and device APK fingerprints must remain unchanged between two real
+SMAPI processes. A successful root read is not a successful app read.
+
+## Native Mods-path audit
+
+The exact SMAPI 4.5.2.5 reference (SHA-256
+a82e0f2d700b5f5acf50025c44ef7fc373d16c197ebbb63eaa02d8b8fb2a27b9,
+MVID d3d336fe-23fc-4443-ac2b-86357d7d7daa) was directly inspected using
+Mono.Cecil. Program.Start loads the --mods-path string (IL_002f), then
+SMAPI_MODS_PATH (IL_008c), calls Constants.DefaultModsPath (IL_00c8)
+as fallback, and calls SCore::.ctor(string,bool,bool?) (IL_00df).
+SCore's constructor calls Constants.set_ModsPath (IL_00a9).
+Constants.get_DefaultModsPath calls AndroidPaths.get_Mods.
+AndroidPaths.Initialize accepts the Mods path passed by the launcher.
+The matching upstream source is Ekyso/SMAPI-For-Cinderbox:
+Program.cs blob c2e461aff9993e3c98cffed13b866cd49fb1de71,
+Constants.cs 4eb101ecc3b89293984cb0598a14280aa0d00b46,
+AndroidPaths.cs 6d5452ef15f498f46fda6731bf56c7e8ff485d51,
+SCore.cs 01cc31b700f6530270edb182f81589c0a9e070e3.
+
+These are viable **pre-initialization** interfaces, not proof that the installed
+Android launcher invokes Program.Start or forwards an override. An exported
+launch setting or exact launcher source/APK is still needed to choose a
+controlled injection point. A later SMAPI mod cannot safely redirect its own
+already-completed discovery. A Java LSPosed hook is not automatically a managed
+.NET hook. No LSPosed or bind module is installed or proposed as qualified.
+
+## Phone procedure (Termux, rooted device you control)
+
+1. Execute the verified zipapp with `init` (default user 0) to create
+   /sdcard/Download/CB-ROOT02-03. It creates a unique token and a token-bound
+   CinderboxRootProbe02-1.0.0.zip. Install that temporary mod through Companion;
+   don't enable duplicate copies. It logs the report once on GameLaunched.
+2. Fully stop Cinderbox. Run:
+   `python3 /sdcard/Download/CB-ROOT02-03/run.pyz prepare`.
+   Root receives verified script and DLL bytes through stdin (no root execution
+   of shared-storage scripts); writes only the new fixture. Stop on failure.
+3. Open Cinderbox normally, wait for title, keep it running. Run:
+   `python3 /sdcard/Download/CB-ROOT02-03/run.pyz capture first`.
+   The default log is /sdcard/StardewValley/desktop/ErrorLogs/SMAPI-latest.txt;
+   add --log with actual path if different. No save loading required.
+4. Completely close/force-stop Cinderbox manually, open again to title, run
+   `python3 /sdcard/Download/CB-ROOT02-03/run.pyz capture second`.
+5. Run `python3 /sdcard/Download/CB-ROOT02-03/run.pyz assess`.
+6. Optional separate native redirection: **only if the launcher exposes a
+   supported pre-start Mods root override**, set it to
+   /data/user/0/com.game.cinderbox/files/cb-root02-TOKEN/mods
+   (substitute the actual token and user). The isolated root contains only the
+   probe via one symlink. Launch to title, do NOT load a saved game, capture
+   `redirect`, then restore the original launcher setting and fully close.
+   If there is no supported override, skip this step. Do not attempt a live
+   mount, change system-wide policy, or set an environment variable only in
+   Termux and assume the Android process inherits it.
+7. With Cinderbox fully stopped, run `python3 /sdcard/Download/CB-ROOT02-03/run.pyz cleanup`,
+   then `assess` again. Remove only the temporary probe from the normal Mods
+   profile with Companion. If cleanup refuses, preserve the receipt and ask for
+   review, don't recursively delete anything. Share the latest assessment and
+   root/managed receipts. Only a distinct process restart with matching UID,
+   APKs, boot, SMAPI identity, SELinux context and stable fixture qualifies.
+   A direct-link success alone does not prove loader traversal.
+
+Different user or kit path: pass --kit before each subcommand; init --user N.
+The standalone probe records actual Constants.ModsPath, launcher AndroidPaths.Mods,
+the probe's loaded directory, and whether startup args/environment indicate
+the fixture. Root03 requires actual Mods root and loaded directory to match,
+plus read/identity proof. Root02 can independently pass UID-owned links even when
+root-owned links fail; permissive SELinux does not qualify. Production storage
+and bind-mount admission are always false in this batch.
