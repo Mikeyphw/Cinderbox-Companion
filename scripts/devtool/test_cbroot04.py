@@ -1,0 +1,162 @@
+import hashlib
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / 'root-backend/bin/cbroot04'
+# Only pure helpers from the real module. Do not execute Android dispatch or
+# replace any device paths. The host copy tests use an isolated temp directory.
+FUNCTIONS = SOURCE.read_text().split('# --- operational dispatch ---')[0]
+
+def shell(body, *args):
+    return subprocess.run(['bash', '-c', FUNCTIONS + '\nexport PATH=/usr/bin:/bin\n' + body,
+                           'fixture', *map(str,args)], text=True, capture_output=True)
+
+def h(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+class Root04(unittest.TestCase):
+    def test_path_policy(self):
+        for value in ['a', '.a', 'group/.a', 'a space/asset', 'á/asset']:
+            self.assertEqual(shell('safe_relative "$1"', value).returncode, 0, value)
+        for value in ['', '/', 'a/../b', '../a', 'a//b', 'a/', './a', 'a\tb', 'a\nb']:
+            self.assertNotEqual(shell('safe_relative "$1"', value).returncode, 0, value)
+
+    def test_three_way_merge_preserves_config_cache_and_new_upstream(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            base=p/'base'; local=p/'local'; remote=p/'remote'
+            base.write_text(f'F\t{h("old config")}\tconfig.json\nF\t{h("old dll")}\tmod.dll\n')
+            local.write_text(f'F\t{h("my config")}\tconfig.json\nF\t{h("old dll")}\tmod.dll\nD\t-\tcache\nF\t{h("cache")}\tcache/data\n')
+            remote.write_text(f'F\t{h("old config")}\tconfig.json\nF\t{h("new dll")}\tmod.dll\n')
+            result=shell('merge_plan "$1" "$2" "$3"',base,local,remote)
+            self.assertEqual(result.returncode,0,result.stderr)
+            rows={line.split('\t')[3]:line.split('\t')[:3] for line in result.stdout.splitlines()}
+            self.assertEqual(rows['config.json'],['F',h('my config'),'L'])
+            self.assertEqual(rows['mod.dll'],['F',h('new dll'),'S'])
+            self.assertEqual(rows['cache/data'],['F',h('cache'),'L'])
+            self.assertEqual(rows['cache'],['D','-','L'])
+
+    def test_conflicting_changes_and_deletions(self):
+        with tempfile.TemporaryDirectory() as d:
+            base,local,remote=[Path(d)/x for x in ('base','local','remote')]
+            base.write_text(f'F\t{h("base")}\tconfig.json\n')
+            local.write_text(f'F\t{h("local")}\tconfig.json\n')
+            remote.write_text(f'F\t{h("remote")}\tconfig.json\n')
+            result=shell('merge_plan "$1" "$2" "$3"',base,local,remote)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('CONFLICT config.json',result.stderr)
+            local.write_text('')
+            self.assertNotEqual(shell('merge_plan "$1" "$2" "$3"',base,local,remote).returncode,0)
+            remote.write_text(base.read_text())
+            result=shell('merge_plan "$1" "$2" "$3"',base,local,remote)
+            self.assertEqual((result.returncode,result.stdout),(0,''))
+
+    def test_real_copy_never_changes_source_permissions_or_contents(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d); stock=p/'stock'; stock.mkdir(mode=0o755)
+            (stock/'config.json').write_text('config')
+            (stock/'config.json').chmod(0o444)
+            (stock/'script').write_text('program')
+            (stock/'script').chmod(0o755)
+            (stock/'cache').mkdir(mode=0o750)
+            (stock/'cache'/'data').write_text('cache')
+            (stock/'cache'/'data').chmod(0o640)
+            source_before={x.relative_to(stock): (x.stat().st_ino,x.stat().st_mode,x.stat().st_uid,x.stat().st_gid,x.read_bytes() if x.is_file() else None) for x in [stock,*stock.rglob('*')]}
+            dest=p/'new'; decisions=p/'decisions'
+            decisions.write_text(f'D\t-\tS\tcache\nF\t{h("cache")}\tS\tcache/data\nF\t{h("config")}\tS\tconfig.json\nF\t{h("program")}\tS\tscript\n')
+            # Host exercises real chmod/copy/chown to same uid. Stub only Android
+            # SELinux calls and new root ownership, not file copying or modes.
+            result=shell('uid=$(id -u); label=fixture; new_private_root_dir(){ mkdir -m "$2" "$1"; }; chcon(){ :; }; context(){ printf fixture; }; copy_slot "$1" "$2" "" "$3"',dest,stock,decisions)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(stat.S_IMODE((dest/'config.json').stat().st_mode),0o600)
+            self.assertEqual(stat.S_IMODE((dest/'script').stat().st_mode),0o700)
+            self.assertEqual(stat.S_IMODE((dest/'cache').stat().st_mode),0o700)
+            (dest/'config.json').write_text('changed')
+            (dest/'cache'/'new').write_text('new')
+            (dest/'cache'/'new').rename(dest/'cache'/'renamed')
+            (dest/'cache'/'renamed').unlink()
+            source_after={x.relative_to(stock): (x.stat().st_ino,x.stat().st_mode,x.stat().st_uid,x.stat().st_gid,x.read_bytes() if x.is_file() else None) for x in [stock,*stock.rglob('*')]}
+            self.assertEqual(source_before,source_after)
+            self.assertNotEqual(shell('uid=$(id -u); label=fixture; new_private_root_dir(){ mkdir -m "$2" "$1"; }; copy_slot "$1" "$2" "" "$3"',dest,stock,decisions).returncode,0)
+
+    def test_snapshot_rejects_links_and_preserves_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d); root=p/'mod'; root.mkdir(); (root/'a').write_text('a')
+            result=shell('work="$1"; snapshot "$2" "$3"',p,root,p/'snapshot')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual((p/'snapshot').read_text(),f'F\t{h("a")}\ta\n')
+            (root/'link').symlink_to('/etc/passwd')
+            result=shell('work="$1"; snapshot "$2" "$3"',p,root,p/'snapshot')
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('LINKED_MOD_ASSET',result.stdout)
+
+    def test_profile_generations_reuse_and_atomic_refresh(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            stock = p/'stock'; stock.mkdir()
+            mod = stock/'.mod'; mod.mkdir()
+            (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod","Version":"1"}')
+            (mod/'config.json').write_text('default')
+            (mod/'mod.dll').write_text('v1')
+            plan = p/'plan'
+            def stage(profile, action):
+                plan.write_text(f'CBROOT04\t1\t{profile}\nfixture.mod\t.mod\n')
+                return shell("""
+                    meta="$1/meta"; stock="$1/stock"; library="$1/private"
+                    uid=$(id -u); gid=$(id -g); label=fixture
+                    root_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%g:%a' "$1")" = "$uid:$gid:$2" ]; }
+                    root_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%g:%a' "$1")" = "$uid:$gid:600" ]; }
+                    context(){ printf fixture; }; chcon(){ :; }
+                    stock_safe(){ :; }; require_stopped(){ :; }
+                    ensure_meta; ensure_library
+                    read_plan < "$1/plan"
+                    stage_profile "$2"
+                """, p, action)
+            def generation(result):
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                receipt = dict(line.split('\t')[1:] for line in result.stdout.splitlines() if line.startswith('CB_ROOT04\t'))
+                link = next((p/'private'/'profiles'/receipt['generation']/'mods').iterdir())
+                self.assertTrue(link.is_symlink())
+                return link.resolve()
+            first = generation(stage('first', 'prepare'))
+            (first/'config.json').write_text('my settings')
+            (first/'cache').mkdir()
+            (first/'cache'/'data').write_text('my cache')
+            self.assertEqual(first, generation(stage('second', 'prepare')))
+            (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod","Version":"2"}')
+            (mod/'mod.dll').write_text('v2')
+            self.assertNotEqual(stage('second', 'prepare').returncode, 0)
+            second = generation(stage('second', 'refresh'))
+            self.assertNotEqual(first, second)
+            self.assertEqual((second/'config.json').read_text(), 'my settings')
+            self.assertEqual((second/'cache'/'data').read_text(), 'my cache')
+            self.assertEqual((second/'mod.dll').read_text(), 'v2')
+            self.assertEqual((first/'mod.dll').read_text(), 'v1')
+            pointer = (p/'meta'/'catalog.tsv').read_bytes()
+            (mod/'config.json').write_text('upstream changed')
+            failed = stage('second', 'refresh')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('UPDATE_CONFLICT_RETAINED', failed.stdout)
+            self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(), pointer)
+            self.assertEqual((second/'config.json').read_text(), 'my settings')
+
+    def test_no_global_mount_or_permission_repair(self):
+        code=SOURCE.read_text()
+        self.assertEqual(code.count('mount --bind "$source" "$stock"'),1)
+        for forbidden in ('chmod -R','chown -R','chcon -R','rm -rf','setenforce ','umount -l','umount -f','mount --make-'):
+            self.assertNotIn(forbidden,code)
+        self.assertNotIn('chmod "$mode" "$incoming"',code)
+        self.assertNotIn('chown "$uid:$uid" "$upstream"',code)
+        self.assertIn('APK_CHANGED_REQUALIFY',code)
+        self.assertIn('journal_write\n    # Check again',code)
+        self.assertIn('mv "$work/catalog.new" "$meta/catalog.tsv"',code)
+        self.assertIn('take_flock || die BUSY_OR_FLOCK_UNAVAILABLE',code)
+        self.assertFalse((ROOT/'root-backend/service.sh').exists())
+        self.assertFalse((ROOT/'root-backend/post-fs-data.sh').exists())
+
+if __name__=='__main__': unittest.main()

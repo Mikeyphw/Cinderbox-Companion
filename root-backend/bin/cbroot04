@@ -1,0 +1,554 @@
+#!/system/bin/sh
+# CB-ROOT04 protocol 1. Root-owned module code; no boot hooks.
+set -eu
+export PATH=/system/bin:/system/xbin
+export LC_ALL=C
+umask 077
+pkg=com.game.cinderbox
+stock=/storage/emulated/0/StardewValley/desktop/Mods
+parent=/data/user/0/$pkg/files
+library=$parent/cb-root04-v1
+meta=/data/adb/cbroot04-v1
+module=/data/adb/modules/cinderbox_companion_root04/bin/cbroot04
+# Physical ROOT03-HF04 qualified this exact installed APK. A changed runtime
+# must be requalified; never silently adapt ownership/labels on an upgrade.
+qualified_apk=f1f68622b9b5366144cc2b5a2d811c8646b09be73df359022e3c413044e47b96
+tab=$(printf '\t')
+emit() { printf 'CB_ROOT04\t%s\t%s\n' "$1" "$2"; }
+die() { emit error "$1"; exit 2; }
+num() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
+hex() { [ "${#1}" = "$2" ] || return 1; case "$1" in *[!0123456789abcdef]*) return 1;; esac; }
+node() { stat -Lc '%d:%i' "$1"; }
+digest() { sha256sum "$1" | awk '{print $1}'; }
+random_id() { tr -d '\n-' < /proc/sys/kernel/random/uuid; }
+proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
+proc_uid() { awk '/^Uid:/ {print $2 ":" $3}' "/proc/$1/status" 2>/dev/null; }
+ns_valid() { printf '%s\n' "$1" | grep -Eq '^mnt:\[[0-9]+\]$'; }
+node_valid() { printf '%s\n' "$1" | grep -Eq '^[0-9]+:[0-9]+$'; }
+root_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%g:%a' "$1")" = "0:0:$2" ]; }
+root_file() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%g:%a' "$1")" = "0:0:600" ]; }
+context() { ls -ldZ "$1" | awk '{for(i=1;i<=NF;i++)if($i~/^u:object_r:app_data_file:s0:c[0-9]+(,c[0-9]+)*$/){print $i;n++}} END{if(n!=1)exit 1}'; }
+safe_id() { [ "${#1}" -ge 1 ] && [ "${#1}" -le 128 ] || return 1; case "$1" in *[!a-z0-9_.-]*|.|..) return 1;; esac; }
+safe_relative() {
+    [ "${#1}" -ge 1 ] && [ "${#1}" -le 2048 ] || return 1
+    case "$1" in /*|*/|*//*|*[[:cntrl:]]*) return 1;; esac
+    case "/$1/" in */./*|*/../*) return 1;; esac
+}
+# Only for new paths. Never repair or relabel existing ones.
+new_root_dir() { [ ! -e "$1" ] && [ ! -L "$1" ] && mkdir -m "$2" "$1" && root_dir "$1" "$2"; }
+ensure_meta() {
+    if [ ! -e "$meta" ] && [ ! -L "$meta" ]; then new_root_dir "$meta" 700 || die META_CREATE; fi
+    root_dir "$meta" 700 || die META_PERMISSIONS
+    for directory in entries work; do
+        if [ ! -e "$meta/$directory" ] && [ ! -L "$meta/$directory" ]; then new_root_dir "$meta/$directory" 700 || die META_CREATE; fi
+        root_dir "$meta/$directory" 700 || die META_PERMISSIONS
+    done
+}
+runtime() {
+    [ "$(getenforce)" = Enforcing ] || die SELINUX_NOT_ENFORCING
+    uid=$(pm list packages -U --user 0 "$pkg" | awk -v p="package:$pkg" '$1==p && $2~/^uid:[0-9]+$/ {sub(/^uid:/,"",$2);print $2}')
+    num "$uid" && [ "$uid" -ge 10000 ] && [ "$uid" -lt 100000 ] || die PACKAGE_UID
+    [ -d "$parent" ] && [ ! -L "$parent" ] && [ "$(stat -c %u "$parent")" = "$uid" ] || die APP_PARENT
+    canonical=$(readlink -f "$parent") || die APP_PARENT
+    case "$canonical" in "$parent"|/data/data/com.game.cinderbox/files) ;; *) die APP_PARENT_ALIAS;; esac
+    label=$(context "$parent") || die APP_PARENT_MCS
+    boot=$(cat /proc/sys/kernel/random/boot_id) || die BOOT
+    [ -n "$boot" ] || die BOOT
+}
+verify_apk() {
+    paths=$(pm path --user 0 "$pkg") || die APK_PATH
+    case "$paths" in package:/*/base.apk) ;; *) die APK_LAYOUT_UNQUALIFIED;; esac
+    case "$paths" in *[[:cntrl:]]*) die APK_LAYOUT_UNQUALIFIED;; esac
+    apk=$(digest "${paths#package:}") || die APK_HASH
+    hex "$apk" 64 && [ "$apk" = "$qualified_apk" ] || { emit installed_apk "$apk"; die APK_CHANGED_REQUALIFY; }
+}
+new_private_root_dir() {
+    new_root_dir "$1" "$2" && chcon "$label" "$1" && [ "$(context "$1")" = "$label" ]
+}
+ensure_library() {
+    if [ ! -e "$library" ] && [ ! -L "$library" ]; then
+        [ ! -e "$meta/library" ] && [ ! -L "$meta/library" ] || die LIBRARY_MISSING
+        new_private_root_dir "$library" 755 || die LIBRARY_CREATE
+        printf '%s\n' "$uid $label $(node "$library")" > "$meta/library.new.$$"
+        mv "$meta/library.new.$$" "$meta/library"
+    fi
+    root_dir "$library" 755 && [ "$(context "$library")" = "$label" ] || die LIBRARY_PERMISSIONS_CHANGED
+    # Persist identity of this exact library; no adopting a replaced directory or changed UID.
+    stamp="$uid $label $(node "$library")"
+    root_file "$meta/library" && [ "$(cat "$meta/library")" = "$stamp" ] || die LIBRARY_IDENTITY_CHANGED
+    for directory in objects profiles; do
+        if [ ! -e "$library/$directory" ] && [ ! -L "$library/$directory" ]; then new_private_root_dir "$library/$directory" 755 || die LIBRARY_CREATE; fi
+        root_dir "$library/$directory" 755 && [ "$(context "$library/$directory")" = "$label" ] || die LIBRARY_PERMISSIONS_CHANGED
+    done
+}
+library_verified() {
+    root_dir "$library" 755 && [ "$(context "$library")" = "$label" ] &&
+    root_file "$meta/library" && [ "$(cat "$meta/library")" = "$uid $label $(node "$library")" ] &&
+    root_dir "$library/objects" 755 && root_dir "$library/profiles" 755 &&
+    [ "$(context "$library/objects")" = "$label" ] && [ "$(context "$library/profiles")" = "$label" ] &&
+    awk -v p="$library" '$5==p||index($5,p "/")==1{bad=1} END{if(bad)exit 1}' /proc/self/mountinfo
+}
+game_pids() {
+    # Independent ps and pidof observations. Refuse a disagreement.
+    raw=$(ps -A -o PID,NAME) || return 1
+    result=$(printf '%s\n' "$raw" | awk -v p="$pkg" '$2==p||index($2,p ":")==1 {print $1}') || return 1
+    if main=$(pidof "$pkg"); then
+        [ -n "$main" ] || return 1
+        for p in $main; do
+            num "$p" && printf '%s\n' "$result" | grep -Fx "$p" >/dev/null || return 1
+        done
+    else
+        status=$?
+        [ "$status" = 1 ] || return 1
+        [ -z "$(printf '%s\n' "$raw" | awk -v p="$pkg" '$2==p {print $1}')" ] || return 1
+    fi
+    printf '%s\n' "$result"
+}
+require_stopped() {
+    result=$(game_pids) || die PROCESS_LIST_UNKNOWN
+    [ -z "$result" ] || die STOP_CINDERBOX_FIRST
+}
+# Kernel-held lock survives interruption and is released when the last
+# holder exits, including a namespace helper. Never steal a mkdir lock.
+take_flock() {
+    if command -v flock >/dev/null 2>&1; then flock -n 9
+    elif [ -x /data/adb/ksu/bin/busybox ] && [ "$(stat -c %u /data/adb/ksu/bin/busybox)" = 0 ]; then
+        /data/adb/ksu/bin/busybox flock -n 9
+    else die FLOCK_UNAVAILABLE; fi
+}
+acquire() {
+    lock=$meta/operation.lock
+    if [ -e "$lock" ] || [ -L "$lock" ]; then root_file "$lock" || die LOCK_UNVERIFIED; fi
+    exec 9>>"$lock"
+    root_file "$lock" || die LOCK_UNVERIFIED
+    take_flock || die BUSY_OR_FLOCK_UNAVAILABLE
+    owner=$meta/lock-owner
+    if [ -e "$owner" ] || [ -L "$owner" ]; then root_file "$owner" || die LOCK_UNVERIFIED; fi
+    lock_start=$(proc_start "$$") || die LOCK_START
+    printf '%s\t%s\t%s\n' "$boot" "$$" "$lock_start" > "$owner"
+    lock_stamp=$(cat "$owner")
+    trap release EXIT
+    trap 'exit 130' HUP INT TERM
+}
+release() {
+    rc=$?; trap - EXIT HUP INT TERM
+    if root_file "$owner" && [ "$(cat "$owner")" = "$lock_stamp" ]; then rm "$owner"; fi
+    exit "$rc"
+}
+helper_lock() {
+    root_file "$meta/lock-owner" || die LOCK_REQUIRED
+    IFS="$tab" read -r b p s < "$meta/lock-owner" || die LOCK_REQUIRED
+    [ "$b" = "$boot" ] && [ "$(proc_start "$p" || :)" = "$s" ] || die LOCK_REQUIRED
+}
+exact_mount() { awk -v t="$stock" '$5==t {print $1}' /proc/self/mountinfo; }
+children_mount() { awk -v t="$stock/" 'index($5,t)==1 {print $1}' /proc/self/mountinfo; }
+covering_mount() {
+    awk -v t="$stock" '$5=="/" || index(t,$5 "/")==1 {if(length($5)>best){best=length($5);line=$0}} END{if(best)print line;else exit 1}' /proc/self/mountinfo
+}
+launcher_only() {
+    dump=$(dumpsys activity activities) || return 1
+    printf '%s\n' "$dump" | awk -v package="$pkg" -v expected_pid="$pid" -v expected_uid="u0a$((uid-10000))" '
+        /^[[:space:]]*\* Task\{/ { active=0 }
+        /^[[:space:]]*\* Hist[[:space:]]+#[0-9]+:/ {
+            active=0
+            for(i=1;i<=NF;i++) {
+                if(index($i,package "/")!=1) continue
+                count++
+                c=substr($i,length(package)+2)
+                if(i<2 || $(i-1)!="u0" || (c!=".launcher.LauncherActivity" && c!="com.game.cinderbox.launcher.LauncherActivity")) {bad++;continue}
+                active=1
+            }
+        }
+        active && /^[[:space:]]*app=/ {
+            apps++
+            if($1~/^app=ProcessRecord\{/ && $2==expected_pid ":" package "/" expected_uid "}") matches++
+            active=0
+        }
+        END{if(count!=1 || bad!=0 || apps!=1 || matches!=1)exit 1}'
+}
+identity() {
+    [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] &&
+    [ "$(proc_start "$pid")" = "$start" ] && [ "$(proc_uid "$pid")" = "$uid:$uid" ] &&
+    [ "$(readlink "/proc/$pid/ns/mnt")" = "$ns" ] &&
+    [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -1)" = "$pkg" ] &&
+    [ "$(cat "/proc/$pid/attr/current" | tr -d '\000\n' | cut -d: -f4-)" = "$(printf '%s' "$label" | cut -d: -f4-)" ]
+}
+exclusive() {
+    for current in /proc/[0-9]*; do
+        n=${current##*/}; [ "$n" = "$$" ] && continue
+        link=$(readlink "$current/ns/mnt" 2>/dev/null) || {
+            [ -d "$current" ] || continue
+            [ -r "$current/cmdline" ] || return 1
+            name=$(tr '\000' '\n' < "$current/cmdline" 2>/dev/null | head -1) || :
+            [ -z "$name" ] || return 1
+            continue
+        }
+        [ "$link" = "$ns" ] || continue
+        [ "$n" = "$pid" ] && [ "$(proc_uid "$n")" = "$uid:$uid" ] || return 1
+    done
+}
+stock_safe() {
+    [ -d "$stock" ] && [ ! -L "$stock" ] && [ "$(readlink -f "$stock")" = "$stock" ] &&
+    [ -z "$(exact_mount)" ] && [ -z "$(children_mount)" ]
+}
+# Metadata is never sourced or evaluated. Journal fields are validated on read.
+journal_write() {
+    jtmp=$(mktemp "$meta/session.XXXXXX") || die JOURNAL_CREATE
+    printf '1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$boot" "$pid" "$start" "$ns" "$uid" "$generation" "$sourceid" "$original" "$mountid" > "$jtmp"
+    mv "$jtmp" "$meta/session"
+}
+journal_read() {
+    root_file "$meta/session" || die JOURNAL_UNVERIFIED
+    IFS="$tab" read -r version jboot pid start ns juid generation sourceid original mountid extra < "$meta/session" || die JOURNAL_UNVERIFIED
+    [ "$version" = 1 ] && [ -n "$jboot" ] && [ -z "$extra" ] && num "$pid" && num "$start" &&
+    ns_valid "$ns" && num "$juid" && hex "$generation" 32 &&
+    node_valid "$sourceid" && node_valid "$original" &&
+    { [ "$mountid" = pending ] || num "$mountid"; } || die JOURNAL_UNVERIFIED
+    source=$library/profiles/$generation/mods
+}
+retire_journal() {
+    root_file "$meta/session" || die JOURNAL_UNVERIFIED
+    mv "$meta/session" "$meta/session-$(random_id).receipt" || die JOURNAL_RETIRE
+}
+# Whole namespace disappearance (not simply PID disappearance) is required.
+namespace_gone() {
+    for current in /proc/[0-9]*; do
+        link=$(readlink "$current/ns/mnt" 2>/dev/null) || {
+            [ -d "$current" ] || continue
+            [ -r "$current/cmdline" ] || return 1
+            name=$(tr '\000' '\n' < "$current/cmdline" 2>/dev/null | head -1) || :
+            [ -z "$name" ] || return 1
+            continue
+        }
+        [ "$link" != "$ns" ] || return 1
+    done
+}
+# No deletion of retained private objects or generations. Work metadata is retained
+# for diagnostics; root-created failed stages never replace a current pointer.
+check_idle_journal() {
+    if [ -e "$meta/session" ] || [ -L "$meta/session" ]; then
+        journal_read
+        if [ "$jboot" != "$boot" ]; then retire_journal
+        elif namespace_gone; then retire_journal
+        else die SESSION_ACTIVE_OR_RECOVERY_REQUIRED; fi
+    fi
+}
+# Snapshot only ordinary files/dirs, reject symlinks, special files, controls,
+# and nested mounts. Each snapshot is root-only; files are never chmod'ed here.
+snapshot() (
+    snaproot=$1; output=$2
+    [ -d "$snaproot" ] && [ ! -L "$snaproot" ] || die SNAPSHOT_ROOT
+    list=$(mktemp "$work/find.XXXXXX") || die SNAPSHOT_LIST
+    find "$snaproot" -print0 > "$list" || die SNAPSHOT_LIST
+    : > "$output"
+    count=0
+    while IFS= read -r -d '' file; do
+        [ "$file" != "$snaproot" ] || continue
+        rel=${file#"$snaproot/"}
+        safe_relative "$rel" || die UNSAFE_FILE_NAME
+        count=$((count+1)); [ "$count" -le 250000 ] || die SNAPSHOT_LIMIT
+        [ ! -L "$file" ] || die LINKED_MOD_ASSET
+        if [ -d "$file" ]; then printf 'D\t-\t%s\n' "$rel" >> "$output"
+        elif [ -f "$file" ]; then
+            sum=$(digest "$file") || die FILE_HASH
+            hex "$sum" 64 || die FILE_HASH
+            printf 'F\t%s\t%s\n' "$sum" "$rel" >> "$output"
+        else die SPECIAL_MOD_ASSET; fi
+    done < "$list"
+    rm "$list"
+    sort -t "$tab" -k3,3 "$output" > "$output.sorted"; mv "$output.sorted" "$output"
+)
+# Three-way per-path merge. No changes on conflict; caller creates a new slot
+# only after the complete decision list succeeds. Directories participate.
+merge_plan() {
+    awk -F '\t' -v b="$1" -v l="$2" -v r="$3" '
+        NF!=3 || ($1!="F"&&$1!="D") {bad=1;next}
+        { k=$3; v=$1 FS $2; all[k]=1
+          if(FILENAME==b){if(k in base)bad=1;base[k]=v}
+          else if(FILENAME==l){if(k in local)bad=1;local[k]=v}
+          else if(FILENAME==r){if(k in remote)bad=1;remote[k]=v} }
+        END {
+            for(k in all) {
+                B=base[k]; L=local[k]; R=remote[k]
+                if(L==B || L==R){v=R;src="S"}
+                else if(R==B){v=L;src="L"}
+                else {print "CONFLICT " k > "/dev/stderr"; bad=1;continue}
+                if(v!="")print v FS src FS k
+            }
+            if(bad)exit 3
+        }' "$1" "$2" "$3"
+}
+# New objects only. Private copies are app-owned, owner writable; executable
+# owner bit is copied when present. Other access bits are deliberately private.
+copy_slot() (
+    destination=$1; upstream=$2; previous=$3; decisions=$4
+    new_private_root_dir "$destination" 700 || die SLOT_CREATE
+    while IFS="$tab" read -r kind hash where rel; do
+        safe_relative "$rel" || die UNSAFE_COPY_PATH
+        dest=$destination/$rel
+        [ ! -e "$dest" ] && [ ! -L "$dest" ] || die COPY_COLLISION
+        case "$where" in S) incoming_root=$upstream;; L) incoming_root=$previous;; *) die COPY_SOURCE;; esac
+        incoming=$incoming_root/$rel
+        # Reject an ancestor alias (including a newly inserted symlink).
+        canonical_root=$(readlink -f "$incoming_root") || die COPY_SOURCE_LINKED
+        [ ! -L "$incoming_root" ] && [ ! -L "$incoming" ] &&
+            [ "$(readlink -f "$incoming")" = "$canonical_root/$rel" ] || die COPY_SOURCE_LINKED
+        case "$kind" in
+            D) [ -d "$incoming" ] && mkdir -m 700 "$dest" || die COPY_DIRECTORY; mode=700;;
+            F) [ -f "$incoming" ] && hex "$hash" 64 || die COPY_FILE
+                cat "$incoming" > "$dest" || die COPY_FILE
+                [ "$(digest "$dest")" = "$hash" ] || die SOURCE_CHANGED
+                bits=$(stat -c %a "$incoming") || die COPY_MODE
+                num "$bits" || die COPY_MODE
+                mode=600
+                # Owner execute only; not root/suid, not world-writable.
+                case "$bits" in *[1357][0-7][0-7]) mode=700;; esac;;
+            *) die COPY_TYPE;;
+        esac
+        chown "$uid:$uid" "$dest" && chmod "$mode" "$dest" && chcon "$label" "$dest" || die NEW_OBJECT_PERMISSIONS
+        [ "$(stat -c '%u:%g:%a' "$dest")" = "$uid:$uid:$mode" ] && [ "$(context "$dest")" = "$label" ] || die NEW_OBJECT_PERMISSIONS
+    done < "$decisions"
+    # The root of the new mod becomes app writable only after children finish.
+    chown "$uid:$uid" "$destination" && chmod 700 "$destination" && chcon "$label" "$destination" || die NEW_SLOT_PERMISSIONS
+    [ "$(stat -c '%u:%g:%a' "$destination")" = "$uid:$uid:700" ] && [ "$(context "$destination")" = "$label" ] || die NEW_SLOT_PERMISSIONS
+)
+read_plan() {
+    work=$meta/work/$(random_id)
+    new_root_dir "$work" 700 || die WORK_CREATE
+    head -c 2097153 > "$work/plan" || die PLAN_READ
+    [ "$(stat -c %s "$work/plan")" -le 2097152 ] || die PLAN_SIZE
+    [ "$(tail -c 1 "$work/plan" | od -An -tu1 | tr -d ' \n')" = 10 ] || die PLAN_TERMINATOR
+    IFS="$tab" read -r magic version profile extra < "$work/plan" || die PLAN_HEADER
+    [ "$magic" = CBROOT04 ] && [ "$version" = 1 ] && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
+    awk -F '\t' 'NR==1{if(NF!=3)exit 2;next} NF!=2||$1==""||$2==""||seen[$1]++||paths[$2]++||NR>10001{exit 2} END {for(p in paths){q=p;while(sub(/\/[^/]+$/,"",q))if(q in paths)exit 2}}' "$work/plan" || die PLAN_ROWS
+    tail -n +2 "$work/plan" > "$work/rows"
+    while IFS="$tab" read -r id rel; do
+        safe_id "$id" && safe_relative "$rel" || die PLAN_PATH
+    done < "$work/rows"
+}
+stage_profile() {
+    mode=$1
+    stock_safe || die STOCK_VIEW_CHANGED
+    generation=$(random_id); hex "$generation" 32 || die GENERATION
+    new_private_root_dir "$library/profiles/$generation" 755 || die PROFILE_CREATE
+    source=$library/profiles/$generation/mods
+    new_private_root_dir "$source" 755 || die PROFILE_CREATE
+    if [ ! -e "$meta/catalog.tsv" ] && [ ! -L "$meta/catalog.tsv" ]; then : > "$meta/catalog.tsv"; fi
+    root_file "$meta/catalog.tsv" || die CATALOG_PERMISSIONS
+    while IFS="$tab" read -r k v h extra; do
+        hex "$k" 64 && hex "$v" 32 && hex "$h" 64 && [ -z "$extra" ] || die CATALOG_FORMAT
+    done < "$meta/catalog.tsv"
+    : > "$work/changes"
+    imported=0; reused=0
+    while IFS="$tab" read -r id rel; do
+        # Keys are digest-based, never user-controlled filesystem segments.
+        key=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
+        hex "$key" 64 || die MOD_KEY
+        upstream=$stock/$rel
+        [ -d "$upstream" ] && [ ! -L "$upstream" ] && [ "$(readlink -f "$upstream")" = "$upstream" ] || die SOURCE_MISSING_OR_ALIAS
+        [ -f "$upstream/manifest.json" ] && [ ! -L "$upstream/manifest.json" ] || die SOURCE_MANIFEST
+        manifest=$(digest "$upstream/manifest.json"); hex "$manifest" 64 || die SOURCE_MANIFEST
+        entry=$meta/entries/$key
+        object=$library/objects/$key
+        if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then new_root_dir "$entry" 700 || die ENTRY_CREATE; fi
+        root_dir "$entry" 700 || die ENTRY_PERMISSIONS
+        if [ ! -e "$object" ] && [ ! -L "$object" ]; then new_private_root_dir "$object" 755 || die OBJECT_CREATE; fi
+        root_dir "$object" 755 && [ "$(context "$object")" = "$label" ] || die OBJECT_PERMISSIONS
+        previous=; oldmanifest=
+        record=$(awk -F '\t' -v k="$key" '$1==k {print $2 FS $3; n++} END{if(n>1)exit 2}' "$meta/catalog.tsv") || die ENTRY_POINTER
+        if [ -n "$record" ]; then
+            slot=${record%%"$tab"*}; oldmanifest=${record#*"$tab"}
+            hex "$slot" 32 && hex "$oldmanifest" 64 || die ENTRY_POINTER
+            previous=$object/$slot
+            [ -d "$previous" ] && [ ! -L "$previous" ] && [ "$(stat -c %u "$previous")" = "$uid" ] &&
+            [ "$(context "$previous")" = "$label" ] && root_file "$entry/$slot.tsv" || die ENTRY_IDENTITY
+        fi
+        if [ -n "$previous" ] && [ "$mode" != refresh ]; then
+            [ "$manifest" = "$oldmanifest" ] || { emit update_required "$id"; die REFRESH_REQUIRED; }
+            [ -f "$previous/manifest.json" ] && [ ! -L "$previous/manifest.json" ] &&
+            [ "$(digest "$previous/manifest.json")" = "$oldmanifest" ] || die PRIVATE_MANIFEST_CHANGED
+            chosen=$previous; reused=$((reused+1))
+        else
+            # Import/refresh only; profile switch does not hash asset trees.
+            snapshot "$upstream" "$work/upstream.tsv"
+            if [ -n "$previous" ]; then
+                snapshot "$previous" "$work/private.tsv"
+                if cmp -s "$entry/$slot.tsv" "$work/upstream.tsv"; then
+                    chosen=$previous; reused=$((reused+1))
+                else
+                    merge_plan "$entry/$slot.tsv" "$work/private.tsv" "$work/upstream.tsv" > "$work/decisions.raw" || { emit conflict "$id"; die UPDATE_CONFLICT_RETAINED; }
+                    chosen=
+                fi
+            else
+                awk -F '\t' '{print $1 FS $2 FS "S" FS $3}' "$work/upstream.tsv" > "$work/decisions.raw"
+                chosen=
+            fi
+            if [ -z "$chosen" ]; then
+                sort -t "$tab" -k4,4 "$work/decisions.raw" > "$work/decisions"
+                newslot=$(random_id); hex "$newslot" 32 || die SLOT_ID
+                chosen=$object/$newslot
+                copy_slot "$chosen" "$upstream" "$previous" "$work/decisions"
+                snapshot "$upstream" "$work/check.tsv"
+                cmp -s "$work/upstream.tsv" "$work/check.tsv" && [ "$(digest "$upstream/manifest.json")" = "$manifest" ] || die SOURCE_CHANGED
+                if [ -n "$previous" ]; then
+                    snapshot "$previous" "$work/check.tsv"
+                    cmp -s "$work/private.tsv" "$work/check.tsv" || die PRIVATE_CHANGED
+                fi
+                # Baseline is the upstream version, not the merged mutable files.
+                cp "$work/upstream.tsv" "$entry/$newslot.tsv" || die BASELINE_WRITE
+                chmod 600 "$entry/$newslot.tsv"
+                printf '%s\t%s\t%s\n' "$key" "$newslot" "$manifest" >> "$work/changes"
+                imported=$((imported+1))
+            fi
+        fi
+        # Flat globally-unique link names, never hidden due to a disabled source.
+        link=$source/m-$key
+        ln -s "$chosen" "$link" && chcon -h "$label" "$link" || die PROFILE_LINK
+        [ "$(context "$link")" = "$label" ] && [ "$(node "$link")" = "$(node "$chosen")" ] || die PROFILE_LINK
+    done < "$work/rows"
+    require_stopped
+    # Generation is the activation unit. Immutable links reference their exact
+    # object versions; old generations stay valid even if a pointer changes.
+    # Publish a versioned generation receipt before any current-pointer change.
+    printf '%s\n' "$profile" > "$work/profile"
+    printf '%s\n' "$generation" > "$work/generation"
+    # Commit one root-only catalog replacement, not individual pointer writes.
+    # Old objects are retained, so interruption cannot invalidate older profiles.
+    printf '%s\t%s\n' "$profile" "$(node "$source")" > "$meta/generation-$generation"
+    awk -F '\t' 'NF!=3{bad=1;next} {row[$1]=$0} END{if(bad)exit 2;for(k in row)print row[k]}' "$meta/catalog.tsv" "$work/changes" > "$work/catalog.raw" || die CATALOG_FORMAT
+    sort "$work/catalog.raw" > "$work/catalog.new"
+    mv "$work/catalog.new" "$meta/catalog.tsv" || die CATALOG_PUBLISH
+    # Only remove fixed temporary metadata created in this operation.
+    for temp in changes upstream.tsv private.tsv check.tsv decisions.raw decisions catalog.raw; do
+        if root_file "$work/$temp"; then rm "$work/$temp"; fi
+    done
+    emit generation "$generation"; emit imported "$imported"; emit reused "$reused"
+}
+activate() {
+    helper_lock
+    library_verified || die LIBRARY_IDENTITY_CHANGED
+    pid=$1; start=$2; ns=$3; generation=$4
+    num "$pid" && num "$start" && ns_valid "$ns" && hex "$generation" 32 || die ACTIVATION_ARGS
+    identity && launcher_only || die LAUNCHER_ONLY
+    [ "$(readlink /proc/self/ns/mnt)" = "$ns" ] && [ "$ns" != "$(readlink /proc/1/ns/mnt)" ] || die NAMESPACE
+    exclusive || die NAMESPACE_NOT_EXCLUSIVE
+    stock_safe || die STOCK_VIEW_CHANGED
+    cover=$(covering_mount) || die COVER_UNKNOWN
+    printf '%s\n' "$cover" | awk '{for(i=7;i<=NF&&$i!="-";i++) if($i~/^shared:/)exit 1}' || die SHARED_PROPAGATION
+    source=$library/profiles/$generation/mods
+    root_dir "$source" 755 && [ "$(context "$source")" = "$label" ] || die SOURCE_PERMISSIONS
+    root_file "$meta/generation-$generation" || die GENERATION_RECEIPT
+    IFS="$tab" read -r profile sourceid < "$meta/generation-$generation" || die GENERATION_RECEIPT
+    safe_id "$profile" && node_valid "$sourceid" && [ "$(node "$source")" = "$sourceid" ] || die GENERATION_IDENTITY
+    original=$(node "$stock") || die ORIGINAL_IDENTITY
+    mountid=pending
+    [ ! -e "$meta/session" ] && [ ! -L "$meta/session" ] || die JOURNAL_EXISTS
+    journal_write
+    # Check again immediately before mount; do not proceed if Play already pressed.
+    identity && launcher_only && stock_safe && [ "$(node "$stock")" = "$original" ] &&
+        [ "$(covering_mount)" = "$cover" ] || die LAUNCH_RACE
+    mount --bind "$source" "$stock" || die BIND_FAILED_RECOVER
+    mountid=$(exact_mount); num "$mountid" && [ "$(node "$stock")" = "$sourceid" ] || die BIND_UNVERIFIED_RECOVER
+    journal_write
+    emit session ACTIVE
+}
+recover_inside() {
+    helper_lock; journal_read
+    [ "$jboot" = "$boot" ] && [ "$juid" = "$uid" ] && identity && [ "$(readlink /proc/self/ns/mnt)" = "$ns" ] || die RECOVERY_IDENTITY
+    exclusive || die RECOVERY_NAMESPACE_NOT_EXCLUSIVE
+    observed=$(exact_mount)
+    if [ -n "$observed" ]; then
+        num "$observed" && [ "$(node "$stock")" = "$sourceid" ] &&
+        { [ "$mountid" = pending ] || [ "$mountid" = "$observed" ]; } || die UNKNOWN_MOUNT_RETAINED
+    else
+        [ "$(node "$stock")" = "$original" ] || die ORIGINAL_UNKNOWN
+        emit rollback NO_MOUNT; return 0
+    fi
+    # Explicit recover may stop this correlated Cinderbox session; never saves.
+    am force-stop --user 0 "$pkg" || die STOP_FAILED
+    i=0
+    while :; do
+        live=$(game_pids) || die PROCESS_LIST_UNKNOWN
+        [ -n "$live" ] || break
+        i=$((i+1)); [ "$i" -lt 15 ] || die STOP_FAILED; sleep 1
+    done
+    if [ -n "$observed" ]; then
+        [ "$(exact_mount)" = "$observed" ] && [ "$(node "$stock")" = "$sourceid" ] || die MOUNT_CHANGED
+        umount "$stock" || die UNMOUNT_FAILED
+    fi
+    [ -z "$(exact_mount)" ] && [ "$(node "$stock")" = "$original" ] || die ORIGINAL_NOT_RESTORED
+    emit rollback PASS
+}
+recover_current() {
+    if [ ! -e "$meta/session" ] && [ ! -L "$meta/session" ]; then emit status IDLE; return 0; fi
+    journal_read
+    if [ "$jboot" != "$boot" ] || namespace_gone; then retire_journal; emit status RECOVERED; return 0; fi
+    [ "$juid" = "$uid" ] && identity || die RECOVERY_IDENTITY_UNKNOWN
+    nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _recover || die RECOVERY_FAILED
+    retire_journal; emit status RECOVERED
+}
+status_inside() {
+    journal_read
+    [ "$jboot" = "$boot" ] && [ "$juid" = "$uid" ] && identity &&
+    [ "$(readlink /proc/self/ns/mnt)" = "$ns" ] && num "$mountid" &&
+    [ "$(exact_mount)" = "$mountid" ] && [ "$(node "$stock")" = "$sourceid" ] || die SESSION_UNVERIFIED
+    emit status ACTIVE; emit generation "$generation"
+}
+# --- operational dispatch ---
+[ "$(id -u)" = 0 ] || die ROOT_REQUIRED
+[ "$#" -ge 1 ] || die COMMAND
+command=$1; shift
+emit protocol 1
+case "$command" in
+    status)
+        [ "$#" = 0 ] || die COMMAND
+        runtime
+        verify_apk
+        if [ ! -e "$meta" ] && [ ! -L "$meta" ]; then emit status NOT_INITIALIZED; exit 0; fi
+        root_dir "$meta" 700 || die META_PERMISSIONS
+        if [ -e "$meta/session" ] || [ -L "$meta/session" ]; then
+            journal_read
+            if [ "$jboot" != "$boot" ]; then emit status RECOVERY_AVAILABLE
+            elif [ "$juid" = "$uid" ] && identity; then
+                if [ "$mountid" = pending ]; then emit status RECOVERY_REQUIRED
+                else nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _status; fi
+            else emit status RECOVERY_REQUIRED; fi
+        else emit status IDLE; fi;;
+    prepare|launch|refresh)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; verify_apk; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        read_plan
+        if [ "$command" = refresh ]; then stage_profile refresh; else stage_profile prepare; fi
+        if [ "$command" = launch ]; then
+            require_stopped
+            stock_safe || die STOCK_VIEW_CHANGED
+            outside=$(node "$stock") || die STOCK_VIEW_CHANGED
+            am start -W --user 0 -n "$pkg/.launcher.LauncherActivity" || die LAUNCH_FAILED
+            i=0; pid=
+            while [ "$i" -lt 15 ]; do
+                pid=$(game_pids)
+                if num "$pid"; then break; fi
+                i=$((i+1)); sleep 1
+            done
+            num "$pid" || die LAUNCH_PROCESS
+            start=$(proc_start "$pid"); ns=$(readlink "/proc/$pid/ns/mnt") || die LAUNCH_NAMESPACE
+            num "$start" && ns_valid "$ns" || die LAUNCH_PROCESS
+            # Execute root-owned module bytes, never scripts in shared storage.
+            if ! nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _activate "$pid" "$start" "$ns" "$generation"; then
+                recover_current; die ACTIVATION_FAILED
+            fi
+            if ! { [ "$(node "$stock")" = "$outside" ] && stock_safe; }; then
+                recover_current; die OUTSIDE_VIEW_CHANGED
+            fi
+            emit launch READY
+        else emit status PREPARED; fi;;
+    recover)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; ensure_meta; acquire
+        recover_current;;
+    _status) [ "$#" = 0 ] || die COMMAND; runtime; status_inside;;
+    _activate) [ "$#" = 4 ] || die COMMAND; runtime; verify_apk; activate "$@";;
+    _recover) [ "$#" = 0 ] || die COMMAND; runtime; recover_inside;;
+    *) die COMMAND;;
+esac

@@ -1,0 +1,71 @@
+package com.sdvsync.rootprofiles
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal enum class RootProfileAction(val command: String, val needsPlan: Boolean) {
+    STATUS("status", false), PREPARE("prepare", true), REFRESH("refresh", true),
+    LAUNCH("launch", true), RECOVER("recover", false)
+}
+
+internal data class RootProfileResult(val code: Int, val fields: Map<String, String>, val output: String) {
+    val success: Boolean get() = code == 0 && fields["protocol"] == "1" && fields["error"] == null
+    val launched: Boolean get() = success && fields["launch"] == "READY" && fields["session"] == "ACTIVE"
+    val description: String get() = fields["error"]?.let { error ->
+        when (error) {
+            "APK_CHANGED_REQUALIFY" -> "Cinderbox was updated. Root launch is blocked until the new APK is qualified. Your private library is retained."
+            "STOP_CINDERBOX_FIRST" -> "Close Cinderbox completely before preparing or launching a root profile."
+            "REFRESH_REQUIRED" -> "The stock mod version changed. Use Refresh private library before launching."
+            "UPDATE_CONFLICT_RETAINED" -> "Both the private mod and its stock update changed the same file. Both copies are retained; nothing was published."
+            "BUSY_OR_FLOCK_UNAVAILABLE" -> "Root backend is busy or kernel locking is unavailable."
+            "SESSION_ACTIVE_OR_RECOVERY_REQUIRED" -> "Previous root session still exists. Stop it safely or recover before launching."
+            "LIBRARY_IDENTITY_CHANGED", "LIBRARY_PERMISSIONS_CHANGED" -> "Private library ownership, label or identity changed. No files were relabeled."
+            else -> "Root backend refused: $error"
+        }
+    } ?: if (success) {
+        if (launched) "Root profile active. You can press Play in Cinderbox."
+        else "Root backend: ${fields["status"] ?: "ready"}" +
+            (fields["imported"]?.let { " · $it new versions, ${fields["reused"] ?: "0"} reused" } ?: "")
+    } else "Root module unavailable, denied, interrupted, or incompatible."
+}
+
+/** Explicit calls only. No root access is requested by screen composition or app startup.
+ * The module accepts a bounded TSV over stdin, never a command from the UI. */
+internal class RootProfileClient {
+    suspend fun run(action: RootProfileAction, plan: RootProfilePlan? = null): RootProfileResult =
+        withContext(Dispatchers.IO) {
+            require(action.needsPlan == (plan != null))
+            val bytes = plan?.encode() ?: ByteArray(0)
+            val command = "/system/bin/sh /data/adb/modules/cinderbox_companion_root04/bin/cbroot04 ${action.command}"
+            val process = try {
+                ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            } catch (e: Exception) {
+                return@withContext RootProfileResult(-1, emptyMap(), e.message.orEmpty().take(1024))
+            }
+            // On cancellation do not kill a root namespace holder. The root lock and
+            // journal allow recovery from the next explicit call.
+            val buffer = StringBuilder()
+            val fields = linkedMapOf<String, String>()
+            try {
+                runCatching { process.outputStream.use { it.write(bytes) } }
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (buffer.length < 64 * 1024) buffer.append(line.take(2048)).append('\n')
+                        if (line.startsWith("CB_ROOT04\t")) {
+                            val parts = line.split('\t', limit = 3)
+                            if (parts.size == 3 && parts[1].length <= 64 && parts[2].length <= 4096) {
+                                // Multiple nested protocol banners are expected, but incompatible
+                                // versions fail closed rather than being silently overridden.
+                                if (parts[1] == "protocol" && fields["protocol"] != null && fields["protocol"] != parts[2])
+                                    fields["error"] = "PROTOCOL_MISMATCH"
+                                else fields[parts[1]] = parts[2]
+                            }
+                        }
+                    }
+                }
+                RootProfileResult(process.waitFor(), fields, buffer.toString())
+            } catch (e: Exception) {
+                RootProfileResult(-1, fields, buffer.append(e.message.orEmpty().take(1024)).toString())
+            }
+        }
+}
