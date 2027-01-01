@@ -15,19 +15,28 @@ internal static class MobileUI
     static MethodInfo? sidebarBuild,hitTest;
     static bool virtualReady,navReady,fontsReady;
     static readonly Guid FontMvid=Guid.Parse("ee3363f7-957d-4535-bb06-c2cfd5975072");
-    static int windows,rowsBuilt,navChanges,imeChanges,longPresses,atlasPages;
+    static int windows,rowsBuilt,navChanges,imeChanges,longPresses,atlasPages,snapshotBuilds,snapshotHits,padMoves;
     static long atlasBytes;
-    static int idle;
+    static int idle,imeSamples;
+    static string imeSource="none";
     static bool evictionPending;
     static readonly ConditionalWeakTable<object,State> states=new();
     sealed class State
     {
         public object? Layout,Root,Toggle,Main,Side,SideLayout,MainLayout,Scroll,SettingsScroll;
         public int Total,First,Count,Stride=48,MainWidth,MainX,MainLayoutWidth,SettingsWidth,SideHeight,SideScrollHeight;
-        public bool Collapsed,Initialized,ForceFull,Recycling,VirtualFailed,UserNavChoice;
+        public bool Collapsed,Initialized,Recycling,VirtualFailed,UserNavChoice,Snapping;
+        public object? Snapshot,SnapshotMods,SnapshotLayout;
+        public int SnapshotModCount;
+        public string? SnapshotQuery,SnapshotCategory;
+        public bool SnapshotSearch;
+        public object? SnapshotSort;
+        public readonly Dictionary<int,int> PositionByTag=new();
+        public int[] Tags=Array.Empty<int>();
         public object? BaseOffset,ImeRoot,TipTarget;
         public long TipUntil;
         public int Shift,ViewportBefore;
+        public string? ImeSource;
     }
     static State S(object menu)=>states.GetValue(menu,_=>new());
     static object? G(object? o,string n)=>Bootstrap.Get(o,n);
@@ -58,29 +67,102 @@ internal static class MobileUI
         sidebarBuild=Method(menuType,"BuildSidebarModList",0);
         if(panel!=null&&sidebarBuild!=null)
             virtualReady=Patch(h,sidebarBuild,post:nameof(SidebarBuilt),trans:nameof(SliceIL));
+        if(virtualReady&&OrderingCache.Bind(Method(a.GetType(N+"Utilities.FuzzyMatcher"),"FuzzyMatch",3))&&
+            Patch(h,sidebarBuild,trans:nameof(OrderingIL)))installed.Add("MCM-PERF02: bounded exact fuzzy and sort memoization");
         navReady=button!=null&&Patch(h,Method(menuType,"RebuildUI",0),post:nameof(Rebuilt));
         Patch(h,Method(menuType,"NavigateGamepadSpatial",2),pre:nameof(Gamepad));
-        Patch(h,Method(menuType,"receiveGamePadButton",1),pre:nameof(Gamepad));
+        Patch(h,Method(menuType,"SnapCursorToElement",2),pre:nameof(Snap));
+        PlatformIme.Configure(game);
         fontsReady=fontManager!=null&&Method(fontManager,"InvalidateFontCache",0)!=null;
-        if(virtualReady)installed.Add("MCM-PERF02: bounded sidebar row construction and scroll recycling");
+        if(virtualReady)installed.Add("MCM-PERF02: cached filtered ordering, bounded touch/controller row construction");
         if(navReady)installed.Add("MCM-CB05: responsive collapsible navigation");
         if(hitTest!=null)installed.Add("MCM-CB: dedicated long press");
-        installed.Add("MCM-CB: keyboard insets (runtime probe + resized viewport)");
+        installed.Add("MCM-CB: Android UI-thread window insets, viewport and safe-area fallback");
         if(fontsReady)installed.Add("MCM-PERF06: idle owned font atlas eviction");
     }
     // Exact filtered List<(int,RegisteredMod,int)> enumeration, after stock sorting.
-    static IEnumerable<CodeInstruction> SliceIL(IEnumerable<CodeInstruction> source)
+    static int Local(CodeInstruction c)
+    {
+        if(c.operand is LocalBuilder lb)return lb.LocalIndex;
+        if(c.operand is int i)return i;
+        if(c.operand is byte b)return b;
+        if(c.operand is sbyte sb)return sb;
+        return -1;
+    }
+    // The audited method initializes its sorted list in local 4, after computing
+    // the query/card-style locals used by row rendering. On scroll-only recycling
+    // use the previously published exact list and jump over filtering/sorting.
+    static IEnumerable<CodeInstruction> SliceIL(IEnumerable<CodeInstruction> source,ILGenerator generator)
     {
         var codes=source.ToList();
         var matches=codes.Where(c=>c.operand is MethodInfo m&&m.Name=="GetEnumerator"&&m.DeclaringType is Type t&&t.IsGenericType&&t.GetGenericTypeDefinition()==typeof(List<>)&&
             t.GetGenericArguments()[0] is Type item&&item.IsGenericType&&item.GetGenericTypeDefinition()==typeof(ValueTuple<,,>)&&item.GetGenericArguments()[0]==typeof(int)&&item.GetGenericArguments()[1].FullName==N+"Models.RegisteredMod"&&item.GetGenericArguments()[2]==typeof(int)).ToArray();
         if(matches.Length!=1)throw new InvalidOperationException("Expected one exact sorted sidebar enumerator");
-        var match=matches[0];var type=((MethodInfo)match.operand).DeclaringType!.GetGenericArguments()[0];
-        var load=new CodeInstruction(OpCodes.Ldarg_0);
-        load.labels.AddRange(match.labels);match.labels.Clear();
-        if(match.blocks.Count!=0)throw new InvalidOperationException("Unexpected sidebar EH boundary");
+        var match=matches[0];var listType=((MethodInfo)match.operand).DeclaringType!;
+        var type=listType.GetGenericArguments()[0];int end=codes.IndexOf(match);
+        if(end<1||Local(codes[end-1])!=4||(codes[end-1].opcode!=OpCodes.Ldloc&&codes[end-1].opcode!=OpCodes.Ldloc_S))
+            throw new InvalidOperationException("Sorted sidebar list local changed");
+        var stores=codes.Select((c,i)=>(c,i)).Where(v=>v.i>0&&v.i<end&&(v.c.opcode==OpCodes.Stloc||v.c.opcode==OpCodes.Stloc_S)&&Local(v.c)==4&&codes[v.i-1].opcode==OpCodes.Newobj&&codes[v.i-1].operand is ConstructorInfo ctor&&ctor.DeclaringType==listType&&ctor.GetParameters().Length==0).ToArray();
+        if(stores.Length!=1||match.blocks.Count!=0||codes[end-1].blocks.Count!=0||stores[0].c.blocks.Count!=0)
+            throw new InvalidOperationException("Sidebar cache branch shape changed");
+        var target=generator.DefineLabel();codes[end-1].labels.Add(target);
+        var miss=generator.DefineLabel();var pop=new CodeInstruction(OpCodes.Pop);pop.labels.Add(miss);
+        var store=stores[0].c;
+        codes.InsertRange(stores[0].i+1,new[]{new CodeInstruction(OpCodes.Ldarg_0),
+            new CodeInstruction(OpCodes.Call,typeof(MobileUI).GetMethod(nameof(Cached),All)!.MakeGenericMethod(type)),
+            new CodeInstruction(OpCodes.Dup),new CodeInstruction(OpCodes.Brfalse,miss),
+            new CodeInstruction(store.opcode,store.operand),new CodeInstruction(OpCodes.Br,target),pop});
+        var load=new CodeInstruction(OpCodes.Ldarg_0);load.labels.AddRange(match.labels);match.labels.Clear();
         codes.InsertRange(codes.IndexOf(match),new[]{load,new CodeInstruction(OpCodes.Call,typeof(MobileUI).GetMethod(nameof(Slice),All)!.MakeGenericMethod(type))});
         return codes;
+    }
+    static IEnumerable<CodeInstruction> OrderingIL(IEnumerable<CodeInstruction> source)
+    {
+        var codes=source.ToList();
+        var fuzzy=codes.Where(c=>c.operand is MethodInfo m&&m.DeclaringType?.FullName==N+"Utilities.FuzzyMatcher"&&m.Name=="FuzzyMatch"&&m.ReturnType==typeof(bool)&&
+            m.GetParameters().Select(p=>p.ParameterType).SequenceEqual(new[]{typeof(ReadOnlySpan<char>),typeof(ReadOnlySpan<char>),typeof(int).MakeByRefType()})).ToArray();
+        var sorts=codes.Where(c=>c.operand is MethodInfo m&&m.Name=="Sort"&&m.DeclaringType is Type t&&t.IsGenericType&&t.GetGenericTypeDefinition()==typeof(List<>)&&
+            t.GetGenericArguments()[0] is Type item&&item.IsGenericType&&item.GetGenericTypeDefinition()==typeof(ValueTuple<,,>)&&item.GetGenericArguments()[1].FullName==N+"Models.RegisteredMod"&&m.GetParameters().Length==1&&
+            m.GetParameters()[0].ParameterType==typeof(Comparison<>).MakeGenericType(item)).ToArray();
+        if(fuzzy.Length!=3||sorts.Length!=3||sorts.Any(c=>c.blocks.Count!=0))
+            throw new InvalidOperationException("Exact sidebar fuzzy/sort call sites changed");
+        foreach(var c in fuzzy){c.opcode=OpCodes.Call;c.operand=typeof(OrderingCache).GetMethod(nameof(OrderingCache.Match),All)!;}
+        for(int n=0;n<sorts.Length;n++)
+        {
+            var c=sorts[n];var type=((MethodInfo)c.operand).DeclaringType!.GetGenericArguments()[0];
+            var load=new CodeInstruction(OpCodes.Ldarg_0);load.labels.AddRange(c.labels);c.labels.Clear();
+            codes.InsertRange(codes.IndexOf(c),new[]{load,new CodeInstruction(OpCodes.Ldc_I4,n)});
+            c.opcode=OpCodes.Call;c.operand=typeof(OrderingCache).GetMethod(nameof(OrderingCache.Sort),All)!.MakeGenericMethod(type);
+        }
+        return codes;
+    }
+    static bool SnapshotMatches(object menu,State s)
+    {
+        var mods=G(menu,"Mods");
+        return ReferenceEquals(s.SnapshotLayout,G(menu,"ModListLayout"))&&ReferenceEquals(s.SnapshotMods,mods)&&
+            s.SnapshotModCount==I(mods,"Count")&&s.SnapshotSearch==(G(menu,"IsSearchActive") is true)&&
+            s.SnapshotQuery==(G(menu,"SearchQuery") as string)&&s.SnapshotCategory==(G(menu,"SelectedCategory") as string)&&
+            Equals(s.SnapshotSort,G(G(menu,"Config"),"ModSortOrder"));
+    }
+    static List<T>? Cached<T>(object menu)
+    {
+        var s=S(menu);
+        if(!s.Recycling||s.VirtualFailed||!SnapshotMatches(menu,s)||s.Snapshot is not List<T> list)return null;
+        snapshotHits++;return list;
+    }
+    static void PublishSnapshot<T>(List<T> list,object menu,State s)
+    {
+        if(ReferenceEquals(list,s.Snapshot))return;
+        s.Snapshot=list;s.SnapshotLayout=G(menu,"ModListLayout");s.SnapshotMods=G(menu,"Mods");s.SnapshotModCount=I(s.SnapshotMods,"Count");
+        s.SnapshotQuery=G(menu,"SearchQuery") as string;s.SnapshotCategory=G(menu,"SelectedCategory") as string;
+        s.SnapshotSearch=G(menu,"IsSearchActive") is true;s.SnapshotSort=G(G(menu,"Config"),"ModSortOrder");
+        s.PositionByTag.Clear();s.Tags=new int[list.Count];
+        for(int i=0;i<list.Count;i++)
+        {
+            if(list[i] is not ITuple tuple||tuple[0] is not int tag)throw new InvalidOperationException("Sidebar item identity missing");
+            s.Tags[i]=tag;s.PositionByTag.Add(tag,i);
+        }
+        snapshotBuilds++;
     }
     internal static (int First,int Count) Range(int total,int offset,int height,int stride)
     {
@@ -98,11 +180,11 @@ internal static class MobileUI
     }
     static List<T> Slice<T>(List<T> list,object menu)
     {
-        var s=S(menu);s.Layout=G(menu,"ModListLayout");s.Total=list.Count;
+        var s=S(menu);s.Layout=G(menu,"ModListLayout");s.Total=list.Count;PublishSnapshot(list,menu,s);
         s.Stride=44+Math.Max(0,I(s.Layout,"Spacing",4));
         var view=G(menu,"ModScrollView");
         int offset=G(menu,"IsRebuildingUI") is true?I(menu,"LastSidebarScrollOffset",I(view,"ScrollOffset")):I(view,"ScrollOffset");
-        (s.First,s.Count)=!virtualReady||s.VirtualFailed||s.ForceFull||G(menu,"IsGamepadNavigationActive") is true?(0,list.Count):Range(list.Count,offset,ViewHeight(menu,s),s.Stride);
+        (s.First,s.Count)=!virtualReady||s.VirtualFailed?(0,list.Count):Range(list.Count,offset,ViewHeight(menu,s),s.Stride);
         windows++;rowsBuilt+=s.Count;
         return s.Count==list.Count?list:list.GetRange(s.First,s.Count);
     }
@@ -143,6 +225,8 @@ internal static class MobileUI
         try
         {
             var router=G(menu,"InputRouter");
+            var oldSelected=G(menu,"GamepadSelectedElement");
+            int? tag=Descendant(oldSelected,s.Layout)&&G(oldSelected,"Tag") is int n?n:null;
             // Stock rows are replaced; clear only router targets within that list.
             foreach(string name in new[]{"HoveredElement","FocusedElement","PendingTouchTarget"})
             {
@@ -151,19 +235,78 @@ internal static class MobileUI
                 {if(name=="FocusedElement")W(target,"IsFocused",false);W(router,name,null);}
             }
             sidebarBuild.Invoke(menu,null);Resolve(G(menu,"RootWindow"));
+            if(tag.HasValue)
+            {
+                var replacement=Row(s,tag.Value);
+                W(menu,"GamepadSelectedElement",replacement);
+                if(replacement!=null&&G(menu,"IsGamepadNavigationActive") is true)V(router,"SetGamepadHoverTarget",replacement);
+            }
         }
         finally{s.Recycling=false;}
     }
     static bool Descendant(object? child,object? parent)
     {if(parent==null)return false;for(int n=0;n<64&&child!=null;n++,child=G(child,"Parent"))if(ReferenceEquals(child,parent))return true;return false;}
-    static void Gamepad(object __instance)
+    static object? Row(State s,int tag)
     {
+        if(G(s.Layout,"Children") is not IList rows)return null;
+        foreach(var row in rows)if(G(row,"Tag") is int n&&n==tag)return row;
+        return null;
+    }
+    internal static int NextPosition(int current,int direction,int total)
+    {if(current<0||current>=total||direction==0)return -1;int next=current+Math.Sign(direction);return next>=0&&next<total?next:-1;}
+    internal static int RevealOffset(int position,int stride,int height,int current,int maximum)
+    {
+        int top=position*stride+2,bottom=top+44;int target=current;
+        if(top<current+12)target=top-12;
+        else if(bottom>current+height-12)target=bottom-height+12;
+        return Math.Clamp(target,0,Math.Max(0,maximum));
+    }
+    static bool FocusAt(object menu,State s,int position,bool sound)
+    {
+        if(position<0||position>=s.Tags.Length||G(menu,"ModScrollView") is not object view)return false;
+        int tag=s.Tags[position];
+        int offset=I(view,"ScrollOffset"),height=I(view,"Height",480);
+        int target=RevealOffset(position,s.Stride,height,offset,I(view,"MaxScrollOffset"));
+        if(target!=offset){W(view,"ScrollOffset",target);Resolve(G(menu,"RootWindow"));}
+        if(position<s.First||position>=s.First+s.Count)Recycle(menu,s);
+        object? row=Row(s,tag);if(row==null)return false;
+        s.Snapping=true;
+        try{V(menu,"SnapCursorToElement",row,sound);padMoves++;return true;}
+        finally{s.Snapping=false;}
+    }
+    static bool Gamepad(object __instance,int __0,int __1,ref bool __result)
+    {
+        if(!virtualReady||G(__instance,"ActiveModal")!=null||G(__instance,"ActiveDropdownOverlay")!=null)return true;
         try
         {
-            var s=S(__instance);s.ForceFull=true;
+            var s=S(__instance);if(s.VirtualFailed)return true;
             if(s.Collapsed&&s.Initialized){s.Collapsed=false;ApplyNav(__instance,s);}
-            if(s.Count<s.Total)Recycle(__instance,s);
-        }catch(Exception e){Bootstrap.Warn("Controller sidebar fallback: "+e.GetBaseException().Message);}
+            var selected=G(__instance,"GamepadSelectedElement");
+            // Vertical movement in the sidebar follows sorted logical positions, not
+            // the currently allocated buttons. All other spatial/control paths stay stock.
+            if(__0==0&&__1!=0&&Descendant(selected,s.Layout)&&G(selected,"Tag") is int tag&&s.PositionByTag.TryGetValue(tag,out int current))
+            {
+                int next=NextPosition(current,__1,s.Total);
+                if(next>=0&&FocusAt(__instance,s,next,true)){__result=true;return false;}
+            }
+        }catch(Exception e){Bootstrap.Warn("Virtual controller navigation: "+e.GetBaseException().Message);}
+        return true;
+    }
+    static bool Snap(object __instance,object __0,bool __1)
+    {
+        // Stock spatial movement from the settings area may select a visible fallback
+        // row when the selected mod is far outside the viewport. Restore the logical
+        // selected mod only when stock has actually chosen to enter the sidebar.
+        if(!virtualReady||G(__instance,"ActiveModal")!=null||G(__instance,"ActiveDropdownOverlay")!=null)return true;
+        try
+        {
+            var s=S(__instance);if(s.Snapping||s.VirtualFailed)return true;
+            var prior=G(__instance,"GamepadSelectedElement");
+            if(Descendant(prior,s.Main)&&Descendant(__0,s.Layout)&&G(__0,"Tag") is int candidate&&
+                G(__instance,"SelectedIndex") is int selected&&selected!=candidate&&s.PositionByTag.TryGetValue(selected,out int pos))
+                return !FocusAt(__instance,s,pos,__1);
+        }catch(Exception e){Bootstrap.Warn("Virtual controller snap: "+e.GetBaseException().Message);}
+        return true;
     }
     static void Rebuilt(object __instance)
     {
@@ -216,13 +359,10 @@ internal static class MobileUI
             var s=S(menu);
             if(virtualReady&&!s.VirtualFailed&&!s.Collapsed&&s.Total>0&&s.Layout!=null&&!s.Recycling)
             {
-                bool gamepad=G(menu,"IsGamepadNavigationActive") is true;
-                if(!gamepad&&!touchWaiting)s.ForceFull=false;
                 var view=G(menu,"ModScrollView");int offset=I(view,"ScrollOffset"),height=I(view,"Height",480);
                 var desired=Range(s.Total,offset,height,s.Stride);
                 int visibleFirst=Math.Max(0,offset/s.Stride),visibleLast=visibleFirst+(int)Math.Ceiling(height/(double)s.Stride)+1;
-                bool needs=s.ForceFull||gamepad?s.Count!=s.Total:
-                    s.Count==s.Total&&desired.Count<s.Total||visibleFirst<s.First||visibleLast>s.First+s.Count&&s.First+s.Count<s.Total;
+                bool needs=s.Count==s.Total&&desired.Count<s.Total||visibleFirst<s.First||visibleLast>s.First+s.Count&&s.First+s.Count<s.Total;
                 // Keep a pending tap target stable. A real drag has already canceled the stock click.
                 if(needs&&!touchWaiting&&(!touchDown||G(view,"IsTouchDragging") is true))Recycle(menu,s);
             }
@@ -278,37 +418,25 @@ internal static class MobileUI
     internal static void CancelTip(object? menu){if(menu!=null&&states.TryGetValue(menu,out var s))s.TipTarget=null;}
     internal static int Gesture(double elapsed,int dx,int dy,double scale,bool ended)
     {if(Math.Max(Math.Abs(dx),Math.Abs(dy))>12*Math.Max(.1,scale))return 1;if(elapsed>=550)return 2;return ended?1:0;}
-    static Type? Find(string n)=>AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType(n,false)).FirstOrDefault(t=>t!=null);
-    static int RawViewport()=>I(G(G(G(game,"graphics"),"GraphicsDevice"),"Viewport"),"Height");
-    // Android Java/Xamarin bridge is optional; only query a live Activity, never launch one.
-    static int NativeImeHeight()
-    {
-        foreach(var name in new[]{"Microsoft.Xna.Framework.Game","Microsoft.Xna.Framework.AndroidGameActivity","Microsoft.Maui.ApplicationModel.Platform","Xamarin.Essentials.Platform"})
-        {
-            try
-            {
-                var t=Find(name);if(t==null)continue;
-                var activity=G(t,"Activity")??G(t,"CurrentActivity")??G(t,"Instance");
-                var decor=G(G(activity,"Window"),"DecorView");if(decor==null)continue;
-                var insets=G(decor,"RootWindowInsets");var type=Find("Android.Views.WindowInsets+Type");
-                var mask=V(type,"Ime");if(mask!=null&&V(insets,"IsVisible",mask) is true)
-                    return I(V(insets,"GetInsets",mask),"Bottom");
-                var rectType=Find("Android.Graphics.Rect");
-                if(rectType!=null&&Activator.CreateInstance(rectType) is object rect)
-                {V(decor,"GetWindowVisibleDisplayFrame",rect);int h=I(decor,"Height");int bottom=I(rect,"Bottom");if(h>0&&bottom>0&&h-bottom>h/5)return h-bottom;}
-            }catch{/* unsupported platform member: try next activity ABI */}
-        }
-        return 0;
-    }
+    static object? RawViewport()=>G(G(G(game,"graphics"),"GraphicsDevice"),"Viewport");
     internal static int KeyboardShift(int viewport,int before,int ime,double scale,int bottom)
     {
         if(viewport<=0||before<=0||scale<=0)return 0;
-        int resized=Math.Max(0,before-viewport);
-        int obstruction=Math.Max(0,ime-resized);
-        if(obstruction==0&&resized<before/8)return 0;
-        int safe=(int)((viewport-obstruction)/scale)-16;
+        int safe=ime>0?viewport-Math.Max(0,ime-Math.Max(0,before-viewport)):viewport;
+        return ShiftAbove(safe,scale,bottom);
+    }
+    internal static int ShiftAbove(int safeRaw,double scale,int bottom)
+    {
+        if(safeRaw<=0||scale<=0||!double.IsFinite(scale))return Math.Max(0,bottom-48);
+        int safe=(int)(safeRaw/scale)-16;
         return Math.Clamp(bottom-safe,0,Math.Max(0,bottom-48));
     }
+    internal static void KeyboardOpening(object? menu)
+    {
+        PlatformIme.Begin();
+        if(menu!=null){var s=S(menu);s.ViewportBefore=I(RawViewport(),"Height",s.ViewportBefore);}
+    }
+    internal static void KeyboardClosed()=>PlatformIme.End();
     static object? FindBox(object? root,object target,int depth=0)
     {
         if(root==null||depth>32)return null;if(ReferenceEquals(G(root,"InnerTextBox"),target))return root;
@@ -317,10 +445,11 @@ internal static class MobileUI
     }
     static void Insets(object menu,State s,object? box)
     {
-        var root=G(menu,"RootWindow");if(root==null)return;int vp=RawViewport();
+        var root=G(menu,"RootWindow");if(root==null)return;var viewport=RawViewport();int vp=I(viewport,"Height");
         if(!ReferenceEquals(root,s.ImeRoot)){s.ImeRoot=root;s.BaseOffset=G(root,"LocalOffset");s.Shift=0;}
         if(box==null)
         {
+            s.ImeSource=null;
             if(s.Shift!=0&&s.BaseOffset!=null){W(root,"LocalOffset",s.BaseOffset);s.Shift=0;Resolve(root);imeChanges++;}
             if(vp>0)s.ViewportBefore=vp;return;
         }
@@ -330,7 +459,10 @@ internal static class MobileUI
         if(!double.IsFinite(scale)||scale<.1)return;
         var b=G(field,"Bounds");int bottom=I(b,"Y")+I(b,"Height")+s.Shift;
         int before=s.ViewportBefore>0?s.ViewportBefore:vp;
-        int shift=KeyboardShift(vp,before,NativeImeHeight(),scale,bottom);
+        var sample=PlatformIme.Poll();
+        var safe=PlatformIme.SafeHeight(vp,before,I(viewport,"Width",vp),sample?.Bottom??0,sample?.DisplayHeight??0);
+        if(s.ImeSource!=safe.Source){s.ImeSource=safe.Source;imeSource=safe.Source;imeSamples++;}
+        int shift=ShiftAbove(safe.Safe,scale,bottom);
         if(shift==s.Shift)return;
         Offset(root,I(s.BaseOffset,"X"),I(s.BaseOffset,"Y")-shift);s.Shift=shift;Resolve(root);imeChanges++;
     }
@@ -372,5 +504,5 @@ internal static class MobileUI
                 all.Select(item=>(Action)(()=>Method(item.System.GetType(),"Reset",0)!.Invoke(item.System,null))).ToArray(),unique);
         }catch(Exception e){Bootstrap.Warn("Owned font atlas eviction: "+e.GetBaseException().Message);}
     }
-    internal static void Status()=>Bootstrap.Log($"Sidebar virtualization={virtualReady}, windows={windows}, constructed rows={rowsBuilt}; responsive navigation={navReady}, toggles={navChanges}; keyboard inset changes={imeChanges}; long presses={longPresses}; evicted atlas pages={atlasPages}, bytes={atlasBytes}.");
+    internal static void Status(){OrderingCache.Status();Bootstrap.Log($"Sidebar virtualization={virtualReady}, windows={windows}, constructed rows={rowsBuilt}, ordered builds={snapshotBuilds}, cache hits={snapshotHits}, controller moves={padMoves}; responsive navigation={navReady}, toggles={navChanges}; keyboard inset changes={imeChanges}, source={imeSource}, source changes={imeSamples}; long presses={longPresses}; evicted atlas pages={atlasPages}, bytes={atlasBytes}.");}
 }

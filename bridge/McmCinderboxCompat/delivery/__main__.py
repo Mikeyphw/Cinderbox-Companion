@@ -4,8 +4,10 @@ from pathlib import Path
 from patch import patch,sha,EXPECTED,MVID,HELPER
 PATCHED="d229100b631a2be8dba11dc634ef212b22e86555b8dfd49c86e3c50a1e1f1086"
 HELPER_FILE=HELPER+".dll"
-PREVIOUS_HELPER="b49e1a4003d94b717f0d2d622ce01e0ad5b8c698d60f7a31902c1f5ad28ac5fd"
-PREVIOUS_RELEASE="MCM-CB-1.0.0-candidate"
+PREVIOUS={
+    "MCM-CB-1.0.0-candidate":"b49e1a4003d94b717f0d2d622ce01e0ad5b8c698d60f7a31902c1f5ad28ac5fd",
+    "MCM-CB-1.1.0-candidate":"f1db19a7d6bc6942c29f39dd41f1bd464827cc8368278f1409cd9608c47138fa",
+}
 UID="palmhacker13.ModernConfigMenu"
 def resource(name):
     with zipfile.ZipFile(sys.argv[0]) as z:return z.read(name)
@@ -84,12 +86,12 @@ def main():
             print("Already installed.");return
         if current not in (EXPECTED,PATCHED):raise ValueError("unexpected DLL; no changes")
         state={"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":expected_helper,"release":manifest["release"]}
-        previous={**state,"helper":PREVIOUS_HELPER,"release":PREVIOUS_RELEASE}
+        previous=[{**state,"helper":digest,"release":release} for release,digest in PREVIOUS.items()]
         prior=json.loads(journal.read_text()) if journal.exists() else None
         existing=sha(helper.read_bytes()) if helper.exists() else None
-        if prior is not None and prior not in (previous,state):raise ValueError("previous release journal conflict")
-        if existing not in (None,expected_helper,PREVIOUS_HELPER):raise ValueError("conflicting helper DLL")
-        if existing==PREVIOUS_HELPER and prior not in (previous,state):raise ValueError("previous helper lacks verified journal")
+        if prior is not None and prior not in [*previous,state]:raise ValueError("previous release journal conflict")
+        if existing not in (None,expected_helper,*PREVIOUS.values()):raise ValueError("conflicting helper DLL")
+        if existing in PREVIOUS.values() and prior not in [*previous,state]:raise ValueError("previous helper lacks verified journal")
         if current==PATCHED and (prior is None or not backup.exists() or existing is None):
             raise ValueError("patched installation lacks verified backup/journal/helper")
         if prior is not None and not backup.exists():raise ValueError("journal lacks original backup")
@@ -112,9 +114,9 @@ def main():
         if current not in (EXPECTED,PATCHED):raise ValueError("installed DLL changed; refusing rollback")
         valid_states=(
             {"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":expected_helper,"release":manifest["release"]},
-            {"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":PREVIOUS_HELPER,"release":PREVIOUS_RELEASE})
+            *({"target":str(target),"original":EXPECTED,"patched":PATCHED,"helper":digest,"release":release} for release,digest in PREVIOUS.items()))
         if state not in valid_states:raise ValueError("unrecognized rollback journal")
-        if helper.exists() and sha(helper.read_bytes()) not in (state["helper"],PREVIOUS_HELPER):raise ValueError("helper changed; refusing rollback")
+        if helper.exists() and sha(helper.read_bytes()) not in (state["helper"],*PREVIOUS.values()):raise ValueError("helper changed; refusing rollback")
         if current==PATCHED:atomic(dll,backup.read_bytes(),dll.stat().st_mode)
         if helper.exists():helper.unlink()
         print("Original DLL restored; rollback evidence retained.")

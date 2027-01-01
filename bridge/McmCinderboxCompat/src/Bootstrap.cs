@@ -487,7 +487,7 @@ public static class Bootstrap
                 if(!keyboardTask.IsCompleted)return false;
                 var task=keyboardTask;
                 var same=ReferenceEquals(keyboardMenu,Menu());
-                keyboardTask=null;keyboardBox=null;keyboardMenu=null;
+                MobileUI.KeyboardClosed();keyboardTask=null;keyboardBox=null;keyboardMenu=null;
                 Set(__instance,"IsEditingInVirtualKeyboard",false);
                 if(same&&task.Status==TaskStatus.RanToCompletion&&task.Result!=null)
                 {
@@ -502,8 +502,9 @@ public static class Bootstrap
             if(Get(__instance,"ShowVirtualKeyboard") is not true||!IsMenu(Menu()))return true;
             if(orphanKeyboard!=null&&!orphanKeyboard.IsCompleted)return false;
             keyboardInitial=Get(__instance,"Text") as string??"";
+            MobileUI.KeyboardOpening(Menu());
             keyboardTask=keyboardShow.Invoke(null,new object[]{"Modern Config Menu","Enter text",keyboardInitial,false}) as Task<string>;
-            if(keyboardTask==null){keyboardBroken=true;return true;}
+            if(keyboardTask==null){MobileUI.KeyboardClosed();keyboardBroken=true;return true;}
             keyboardBox=__instance;keyboardMenu=Menu();
             Set(__instance,"ShowVirtualKeyboard",false);Set(__instance,"IsEditingInVirtualKeyboard",true);
             return false;
@@ -523,7 +524,7 @@ public static class Bootstrap
         if(keyboardBox!=null)try{Set(keyboardBox,"IsEditingInVirtualKeyboard",false);}catch{}
         if(keyboardTask!=null&&!keyboardTask.IsCompleted)orphanKeyboard=keyboardTask;
         else if(keyboardTask?.IsFaulted==true)_=keyboardTask.Exception;
-        keyboardBox=keyboardMenu=null;keyboardTask=null;pendingKeyboard=null;keyboardFallback=false;
+        MobileUI.KeyboardClosed();keyboardBox=keyboardMenu=null;keyboardTask=null;pendingKeyboard=null;keyboardFallback=false;
     }
     internal static void Record(string key,long start)
     {
