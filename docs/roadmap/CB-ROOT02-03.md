@@ -87,3 +87,31 @@ are moved to a uniquely named subdirectory, not deleted. Capture is read-only;
 do not rerun init/prepare, reinstall the probe, or clean up the fixture.
 Continue subsequent captures with HF01. No physical access is asserted
 until a correlated managed and root capture succeeds.
+
+## HF02 — controlled link labeling
+
+Physical R2 evidence: both private direct reads passed and both root-owned
+and root-created app-owned relative/absolute links were denied across two
+SMAPI launches. Cinderbox ran with MCS level s0:c13,c257,c512,c768, its
+existing files directory had the same categories, and all root-created
+fixture links had only s0. This is a label mismatch, not proof of causal
+policy until the controlled test completes.
+
+Initialize a **new** session with `init --label-links` in a previously absent
+kit directory. With Cinderbox stopped, prepare the new fixture. The root
+script derives the full context from the existing app-owned files directory
+and requires enforcing mode and an app_data_file context with MCS categories.
+It invokes `chcon -h` only on the five newly created synthetic symlinks,
+never on a directory, real Mods root, package parent or link destination.
+Verify the original labels, changed link labels, unchanged labels of the
+fixture targets and original parent, and fingerprint the labeled fixture.
+Both captures and cleanup verify the five labels again; the offline assessor
+requires their categories to match the actual managed process.
+
+A new probe ZIP is supplied as before; alternatively keep the current
+identical probe installed and run `cb_root02_probe <new token>` once on
+each title screen. Reports for old tokens are ignored. Use the new kit path
+with capture first, capture second, assess. No init/prepare on the old kit.
+HF01 can still clean the earlier fixture using its original receipt after
+Cinderbox stops. If a relabel is denied, retain the partial fixture and stop;
+no global policy changes, recursive relabeling, or fallback chcon without -h.

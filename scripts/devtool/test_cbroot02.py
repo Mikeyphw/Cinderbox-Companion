@@ -86,3 +86,35 @@ class Hf01Recovery(unittest.TestCase):
                 with self.assertRaises(ValueError):runner.preserve_regex_failure(kit,"first",a.phase(phase("prepare"),"prepare"))
                 self.assertTrue((kit/"first.tsv").exists())
         finally:sys.path.pop(0)
+
+class Hf02LabelTests(unittest.TestCase):
+    label="u:object_r:app_data_file:s0:c1,c2"
+    def receipt(self,kind,pid=10,start=100,drift=False):
+        rows=[phase(kind,pid,start),"CB_ROOT02\tlabel_mode\tapp-parent-links","CB_ROOT02\tparent_context\t"+self.label]
+        rows += ["CB_ROOT02\tlabel_"+x+"\t"+("u:object_r:app_data_file:s0" if drift and x=="uid-relative" else self.label) for x in a.LINKS]
+        if kind=="prepare":rows += ["CB_ROOT02\tbefore_"+x+"\tu:object_r:app_data_file:s0" for x in a.LINKS]
+        return "\n".join(rows)
+    def test_verified_label_transition_two_restarts(self):
+        r=a.assess(self.receipt("prepare"),self.receipt("capture"),log(),self.receipt("capture",11,200),log(11,200))
+        self.assertEqual(r["root02"],"PRIVATE_ROOT_CREATED_LINKS_RESTART_PROVEN")
+        self.assertEqual(r["label_mode"],"app-parent-links")
+        self.assertTrue(r["label_evidence"]["changed"])
+        self.assertTrue(r["label_evidence"]["verified_across_restarts"])
+        self.assertFalse(r["native_redirect_proven"])
+        self.assertFalse(r["production_storage_admitted"])
+    def test_drift_or_missing_mode_refused(self):
+        with self.assertRaises(ValueError): a.phase(self.receipt("capture",drift=True),"capture")
+        with self.assertRaises(ValueError): a.same_identity(a.phase(self.receipt("prepare"),"prepare"),a.phase(phase("capture"),"capture"))
+    def test_process_categories_mismatch_refused(self):
+        self.label="u:object_r:app_data_file:s0:c99,c100"
+        cap=a.phase(self.receipt("capture"),"capture")
+        with self.assertRaises(ValueError):a.report(log(),cap)
+    def test_relabel_is_scoped_and_nonrecursive(self):
+        shell=(ROOT/"scripts/cb_root02_device.sh").read_text()
+        self.assertEqual(shell.count('chcon -h "$parent_label" "$path"'),1)
+        self.assertNotIn("chcon -R",shell)
+        label= shell.split("label_new_links() {",1)[1].split("\nemit_labels()",1)[0]
+        self.assertIn('targets_before=$(unchanged_targets)',label)
+        self.assertIn('[ -L "$path" ] || die LINK_REPLACED',label)
+        self.assertIn('fixture_ok || die FIXTURE_CHANGED_AFTER_LABEL',label)
+        self.assertIn('if [ "$label_mode" = app-parent-links ]; then label_new_links; fi',shell)

@@ -16,6 +16,7 @@ def write_new(path,data):
 def state(kit):
     raw=json.loads((kit/"session.json").read_text())
     if not assessor.TOKEN.fullmatch(raw.get("token","")) or type(raw.get("user")) is not int or not 0<=raw["user"]<=99999:raise ValueError("invalid session")
+    if raw.get("label_mode","none") not in {"none","app-parent-links"}:raise ValueError("invalid label mode")
     return raw
 def launch_root(kit, name, phase, s, items, extras=()):
     dest=kit/(name+".tsv")
@@ -26,6 +27,7 @@ def launch_root(kit, name, phase, s, items, extras=()):
         head=("write_embedded_payload() {\n  printf '%s' '"+base64.b64encode(dll).decode()+"' | base64 -d > \"$1/CinderboxRootProbe02.dll\" || return 1\n  printf '%s' '"+base64.b64encode(m).decode()+"' | base64 -d > \"$1/manifest.json\" || return 1\n}\n").encode()
         script=head+script
         extras=(digest(dll),digest(m))
+    if s.get("label_mode")=="app-parent-links":extras=(*extras,"label-links")
     cmd=shlex.join(["/system/bin/sh","-s","--",phase,s["token"],str(s["user"]),*extras])
     # Shell bytes and payload are supplied over stdin, never executed from shared storage by root.
     proc=subprocess.run(["su","-c",cmd],input=script,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
@@ -80,7 +82,7 @@ def assess_kit(kit):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--kit",default=DEFAULT)
     sub=p.add_subparsers(dest="action",required=True)
-    i=sub.add_parser("init");i.add_argument("--user",type=int,default=0)
+    i=sub.add_parser("init");i.add_argument("--user",type=int,default=0);i.add_argument("--label-links",action="store_true",help="qualify labels on only the new synthetic links")
     sub.add_parser("prepare")
     c=sub.add_parser("capture");c.add_argument("stage",choices=["first","second","redirect"]);c.add_argument("--log",default=LOG);c.add_argument("--retry-failed",action="store_true",help="preserve and retry only the known Android grep error")
     sub.add_parser("assess");sub.add_parser("cleanup")
@@ -90,7 +92,7 @@ def main():
         if a.action=="init":
             if not 0<=a.user<=99999:raise ValueError("Android user out of range")
             kit.mkdir(parents=False,exist_ok=False)
-            s={"token":secrets.token_hex(16),"user":a.user}
+            s={"token":secrets.token_hex(16),"user":a.user,"label_mode":"app-parent-links" if a.label_links else "none"}
             write_new(kit/"session.json",(json.dumps(s)+"\n").encode())
             write_new(kit/"run.pyz",pathlib.Path(sys.argv[0]).read_bytes())
             write_new(kit/"README.md",items["README.md"])

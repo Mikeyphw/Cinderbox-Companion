@@ -6,6 +6,14 @@ emit() { printf 'CB_ROOT02\t%s\t%s\n' "$1" "$2"; }
 [ "$(id -u)" = 0 ] || die ROOT_REQUIRED
 [ "$#" -ge 3 ] || die USAGE
 phase=$1 token=$2 user=$3
+label_mode=none
+case "$phase:$#" in
+    prepare:6) [ "$6" = label-links ] || die USAGE; label_mode=app-parent-links;;
+    capture:4) [ "$4" = label-links ] || die USAGE; label_mode=app-parent-links;;
+    cleanup:5) [ "$5" = label-links ] || die USAGE; label_mode=app-parent-links;;
+    prepare:5|capture:3|cleanup:4) ;;
+    *) die USAGE;;
+esac
 [ "${#token}" = 32 ] || die TOKEN
 case "$token" in *[!0123456789abcdef]*) die TOKEN;; esac
 case "$user" in ''|*[!0-9]*) die USER;; esac
@@ -79,6 +87,66 @@ fixture_ok() {
     [ "$(ls -A "$base/active" | wc -l)" -eq 4 ] &&
     [ "$(ls -A "$base/mods" | wc -l)" -eq 1 ]
 }
+# Only labels on five known links in a newly created fixture are changed.
+# Read app-owned parent context, not an operator-supplied arbitrary label.
+object_context() {
+    result=$(ls -ldZ "$1" | awk '{for(i=1;i<=NF;i++) if($i ~ /^u:object_r:app_data_file:s0(:c[0-9]+(,c[0-9]+)*)?$/) { print $i; n++ }} END {if(n!=1) exit 1}') || return 1
+    valid_context "$result" || return 1
+    printf '%s' "$result"
+}
+parent_context() {
+    label=$(object_context "$parent") || die PARENT_LABEL_UNAVAILABLE
+    case "$label" in u:object_r:app_data_file:s0:c*) ;; *) die PARENT_MCS_MISSING;; esac
+    printf '%s' "$label"
+}
+link_contexts() {
+    for entry in root-relative root-absolute uid-relative uid-absolute mods-link; do
+        case "$entry" in mods-link) path="$base/mods/CinderboxRootProbe02";; *) path="$base/active/$entry";; esac
+        [ -L "$path" ] || return 1
+        context=$(object_context "$path") || return 1
+        printf '%s\t%s\n' "$entry" "$context"
+    done
+}
+unchanged_targets() {
+    for path in "$parent" "$base" "$store" "$base/active" "$base/mods" "$store/marker" "$store/CinderboxRootProbe02.dll" "$store/manifest.json" "$store/config.json"; do
+        [ ! -L "$path" ] || return 1
+        context=$(object_context "$path") || return 1
+        printf '%s\n' "$context"
+    done
+}
+label_new_links() {
+    [ "$label_mode" = app-parent-links ] && [ "$selinux" = Enforcing ] || die LABEL_MODE_REQUIRES_ENFORCING
+    fixture_ok || die FIXTURE_INVALID
+    parent_label=$(parent_context) || die PARENT_LABEL
+    prior=$(link_contexts) || die LINK_LABEL_UNAVAILABLE
+    targets_before=$(unchanged_targets) || die TARGET_LABEL_UNAVAILABLE
+    [ -n "$prior" ] && [ -n "$targets_before" ] || die LABEL_EVIDENCE
+    # No -R, no follow, no arbitrary path and no user-supplied context.
+    for path in "$base/active/root-relative" "$base/active/root-absolute" "$base/active/uid-relative" "$base/active/uid-absolute" "$base/mods/CinderboxRootProbe02"; do
+        [ -L "$path" ] || die LINK_REPLACED
+        chcon -h "$parent_label" "$path" || die LINK_RELABEL_REFUSED
+        [ "$(object_context "$path")" = "$parent_label" ] || die LINK_RELABEL_UNVERIFIED
+    done
+    [ "$(unchanged_targets)" = "$targets_before" ] || die TARGET_LABEL_CHANGED
+    [ "$(parent_context)" = "$parent_label" ] || die PARENT_LABEL_CHANGED
+    fixture_ok || die FIXTURE_CHANGED_AFTER_LABEL
+    printf '%s\n' "$prior" | while IFS="$(printf '\t')" read -r entry context; do
+        emit "before_$entry" "$context"
+    done
+}
+emit_labels() {
+    [ "$label_mode" = app-parent-links ] || return 0
+    [ "$selinux" = Enforcing ] || die LABEL_MODE_REQUIRES_ENFORCING
+    parent_label=$(parent_context) || die PARENT_LABEL
+    emit label_mode "$label_mode"
+    emit parent_context "$parent_label"
+    links=$(link_contexts) || die LINK_LABEL_UNAVAILABLE
+    # Keep all five labels in the receipt, and require equality right now.
+    printf '%s\n' "$links" | while IFS="$(printf '\t')" read -r entry context; do
+        [ "$context" = "$parent_label" ] || exit 1
+        emit "label_$entry" "$context"
+    done || die LINK_LABEL_DRIFT
+}
 fingerprint() {
     # lstat identities, exact symlink targets and contents, all bounded names.
     details=$(
@@ -97,10 +165,9 @@ verify_payload() {
     valid_digest "$dllhash" && valid_digest "$manifesthash" || die PAYLOAD_DIGEST
     command -v write_embedded_payload >/dev/null 2>&1 || die USE_VERIFIED_RUNNER
 }
-snapshot() { fixture_ok || die FIXTURE_INVALID; fp=$(fingerprint) || die FINGERPRINT; valid_digest "$fp" || die FINGERPRINT; emit fixture_sha256 "$fp"; }
+snapshot() { fixture_ok || die FIXTURE_INVALID; fp=$(fingerprint) || die FINGERPRINT; valid_digest "$fp" || die FINGERPRINT; emit fixture_sha256 "$fp"; emit_labels; }
 case "$phase" in
     prepare)
-        [ "$#" = 5 ] || die USAGE
         stopped; verify_payload "$4" "$5"
         umask 077
         mkdir "$base" || die FIXTURE_EXISTS_OR_DENIED
@@ -119,10 +186,10 @@ case "$phase" in
         chown -h "$uid:$uid" "$base/active/uid-relative" "$base/active/uid-absolute" "$base/mods/CinderboxRootProbe02"
         chmod 0444 "$store/marker" "$store/CinderboxRootProbe02.dll" "$store/manifest.json" "$store/config.json"
         chmod 0755 "$base" "$store" "$base/active" "$base/mods"
+        if [ "$label_mode" = app-parent-links ]; then label_new_links; fi
         snapshot
         emit result PREPARED ;;
     capture)
-        [ "$#" = 3 ] || die USAGE
         snapshot
         count=0
         for proc in /proc/[0-9]*; do
@@ -144,7 +211,6 @@ case "$phase" in
         fixture_ok && [ "$(fingerprint)" = "$fp" ] || die FIXTURE_CHANGED_DURING_CAPTURE
         emit result CAPTURED ;;
     cleanup)
-        [ "$#" = 4 ] || die USAGE
         stopped
         valid_digest "$4" || die EXPECTED_FINGERPRINT
         snapshot; [ "$fp" = "$4" ] || die FIXTURE_CHANGED

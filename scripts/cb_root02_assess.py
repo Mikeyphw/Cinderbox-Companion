@@ -13,6 +13,9 @@ CTX = re.compile(r"[A-Za-z0-9_:,.-]{1,256}\Z")
 GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 FIELDS = {"protocol","phase","token","package","user","uid","sdk","selinux","boot","fixture_sha256","result"}
 LINKS = ["root-relative","root-absolute","uid-relative","uid-absolute","mods-link"]
+LABEL_FIELDS = {"label_mode","parent_context", *("label_"+x for x in LINKS)}
+BEFORE_FIELDS = {"before_"+x for x in LINKS}
+APP_CONTEXT = re.compile(r"u:object_r:app_data_file:s0(?::c[0-9]+(?:,c[0-9]+)*)?\Z")
 FINDINGS = {"direct", *LINKS, *(x+"-identity" for x in LINKS)}
 STATUS = {"PASS","MISMATCH","DENIED","MISSING","IO_ERROR","UNAVAILABLE","NOT_LINK_OR_UNAVAILABLE"}
 PIN = "d3d336fe-23fc-4443-ac2b-86357d7d7daa"
@@ -37,10 +40,16 @@ def phase(data, expected):
             need(int(pid) not in procs,"duplicate process")
             procs[int(pid)] = (start,ns,ctx)
         else:
-            need(key in FIELDS and key not in values and len(args)==1,"unknown/duplicate phase field")
+            need(key in FIELDS|LABEL_FIELDS|BEFORE_FIELDS and key not in values and len(args)==1,"unknown/duplicate phase field")
             values[key]=args[0]
-    need(set(values)==FIELDS and values["protocol"]=="2" and values["phase"]==expected and values["result"]=={"prepare":"PREPARED","capture":"CAPTURED","cleanup":"CLEANED"}[expected],"incomplete phase")
+    need(set(values) in (FIELDS, FIELDS|LABEL_FIELDS|(BEFORE_FIELDS if expected=="prepare" else set())) and values["protocol"]=="2" and values["phase"]==expected and values["result"]=={"prepare":"PREPARED","capture":"CAPTURED","cleanup":"CLEANED"}[expected],"incomplete phase")
     need(values["package"]=="com.game.cinderbox" and TOKEN.fullmatch(values["token"]) and SHA.fullmatch(values["fixture_sha256"]) and GUID.fullmatch(values["boot"]) and apks,"invalid root phase")
+    if "label_mode" in values:
+        label = values["parent_context"]
+        need(values["label_mode"]=="app-parent-links" and values["selinux"]=="Enforcing" and APP_CONTEXT.fullmatch(label) and ":c" in label
+             and all(values["label_"+x]==label for x in LINKS),"incomplete or mismatched link labeling")
+        if expected=="prepare":
+            need(all(APP_CONTEXT.fullmatch(values["before_"+x]) for x in LINKS),"invalid previous label")
     for k in ("user","uid","sdk"):
         need(re.fullmatch(r"[0-9]{1,10}",values[k]),"invalid integer "+k)
     need(int(values["uid"])>=10000 and int(values["uid"])//100000==int(values["user"]) and values["selinux"] in {"Enforcing","Permissive","Disabled"},"wrong app identity")
@@ -49,7 +58,7 @@ def phase(data, expected):
 
 def same_identity(pre, cap):
     p,pa,_=pre; c,ca,_=cap
-    need(pa==ca and all(p[k]==c[k] for k in FIELDS-{"phase","result"}),"APK, device policy, boot, token or fixture identity changed")
+    need(pa==ca and all(p.get(k)==c.get(k) for k in (FIELDS|LABEL_FIELDS)-{"phase","result"}),"APK, device policy, boot, token or fixture identity changed")
 
 def norm(path):
     if not isinstance(path,str) or not path.startswith("/") or len(path)>2048 or any(ord(c)<32 for c in path): return None
@@ -83,6 +92,8 @@ def report(log, cap):
     for field in ("actual_matches_fixture","probe_from_fixture","redirect_observed","env_override_present","env_matches_fixture","arg_override_present","arg_matches_fixture"):
         need(type(p.get(field)) is bool,"invalid path flag "+field)
     need(p["actual_matches_fixture"]==actual and p["probe_from_fixture"]==loaded and p["redirect_observed"]==(actual and loaded),"path claims not independently corroborated")
+    if v.get("label_mode")=="app-parent-links":
+        need(r["selinux_context"].split(":",3)[-1]==v["parent_context"].split(":",3)[-1],"process MCS and fixture parent label mismatch")
     return r
 
 def assess(pre, first, first_log, second, second_log, redirect=None, redirect_log=None, cleanup=None):
@@ -111,7 +122,14 @@ def assess(pre, first, first_log, second, second_log, redirect=None, redirect_lo
     clean=False
     if cleanup is not None:
         c=phase(cleanup,"cleanup");same_identity(p,c);clean=True
-    return {"protocol":2,"root02":result,"root_owned_links":root,"root_created_uid_owned_links":uid,"linked_mod_fixture_read":link,
+    label_mode=p[0].get("label_mode","none")
+    label_evidence=None
+    if label_mode=="app-parent-links":
+        label_evidence={"parent_context":p[0]["parent_context"],"before":{x:p[0]["before_"+x] for x in LINKS},
+            "after":{x:p[0]["label_"+x] for x in LINKS},
+            "changed":any(p[0]["before_"+x]!=p[0]["label_"+x] for x in LINKS),
+            "verified_across_restarts":True}
+    return {"protocol":2,"root02":result,"label_mode":label_mode,"label_evidence":label_evidence,"root_owned_links":root,"root_created_uid_owned_links":uid,"linked_mod_fixture_read":link,
             "restart_proven":True,"selinux":p[0]["selinux"],"apk_sha256":p[1],"fixture_sha256":p[0]["fixture_sha256"],
             "smapi_reference_match":r1["paths"]["smapi_mvid"].lower()==PIN,"first":r1,"second":r2,"redirect":rr,
             "root03":"NATIVE_LINKED_MOD_LOADING_PROVEN" if redirected else "NATIVE_LAUNCH_REDIRECTION_UNPROVEN",
