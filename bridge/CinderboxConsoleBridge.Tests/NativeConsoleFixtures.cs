@@ -42,6 +42,7 @@ internal static class NativeConsoleFixtures
             && ReferenceEquals(messages[0].Item2[0], batch) && (int)messages[1].Item2[0]! == 2
             && (Keys)messages[2].Item2[0]! == Keys.A, "runtime native subclass dispatch");
         NativeConsoleLifecycleFixtures.Run(check);
+        NativeMobileFixtures.Run(check);
         Console.WriteLine("CB_SC10_NATIVE_CONSOLE_FIXTURES_PASS");
     }
 }

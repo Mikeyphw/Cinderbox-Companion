@@ -95,6 +95,8 @@ namespace StardewValley
 {
     public static class Game1
     {
+        public static FixtureOptions options = new();
+        public sealed class FixtureOptions { public float uiScale = 1; }
         public static Menus.ChatBox? chatBox;
         public static Menus.IClickableMenu? activeClickableMenu;
         public static Microsoft.Xna.Framework.Rectangle uiViewport = new(0,0,800,600);

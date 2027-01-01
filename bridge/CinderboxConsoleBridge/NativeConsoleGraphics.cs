@@ -54,6 +54,28 @@ internal sealed class NativeConsoleGraphics
         return new(0, 0, Number(v, "Width"), Number(v, "Height"));
     }
 
+    internal double UiScale()
+    {
+        try
+        {
+            var options = Get(Member(game, "options"), null);
+            var scale = options == null ? 1 : Convert.ToDouble(Value(options, "uiScale"));
+            return double.IsFinite(scale) && scale > 0 && scale <= 10 ? scale : 1;
+        }
+        catch { return 1; }
+    }
+    internal (int X, int Y) Touch(int x, int y)
+    {
+        double scale = UiScale();
+        return ((int)(x / scale), (int)(y / scale));
+    }
+    internal UiRect RawRect(UiRect box)
+    {
+        double scale = UiScale();
+        return new((int)Math.Floor(box.X * scale), (int)Math.Floor(box.Y * scale),
+            (int)Math.Ceiling(box.W * scale), (int)Math.Ceiling(box.H * scale));
+    }
+
     internal MemberInfo Member(Type type, string name)
     {
         if (!members.TryGetValue((type, name), out var value))

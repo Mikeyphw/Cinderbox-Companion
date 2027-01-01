@@ -20,7 +20,7 @@ internal static class NativeConsoleLifecycleFixtures
         using var execution = new CommandExecution(typeof(SCore).Assembly, manager, queue.Enqueue,
             (_,_,result) => outcomes.Add(result), statuses.Add);
         using var console = new NativeConsoleRuntime(helper, typeof(SCore).Assembly, execution,
-            () => ["help"], () => "ready", statuses.Add);
+            () => ["help"], () => "ready", statuses.Add, false);
         check(console.Ready, "console runtime bound");
 
         var title = new TitleMenu();
