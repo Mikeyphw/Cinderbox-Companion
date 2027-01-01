@@ -8,8 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="StardewModdingAPI" HintPath="$(SmapiReferenceDir)/StardewModdingAPI.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="false" />
   </ItemGroup>
   <Target Name="RequireSmapiReference" BeforeTargets="ResolveReferences">
-    <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll')" Text="Set SmapiReferenceDir to the extracted Cinderbox SMAPI Android release directory." />
+    <Error Condition="!Exists('$(SmapiReferenceDir)/StardewModdingAPI.dll') Or !Exists('$(SmapiReferenceDir)/0Harmony.dll')" Text="Set SmapiReferenceDir to the extracted Cinderbox SMAPI Android release directory." />
   </Target>
 </Project>

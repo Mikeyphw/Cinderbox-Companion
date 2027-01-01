@@ -67,10 +67,24 @@ internal static class AndroidBinder
     internal static string Poll(string request)
     {
         var a = access ??= new Access();
-        using var bundle = (IDisposable)Activator.CreateInstance(a.Bundle)!;
-        a.Put.Invoke(bundle, ["request", request]);
-        using var response = (IDisposable?)a.Call.Invoke(a.Resolver, [a.Uri, "poll_v1", null, bundle]);
-        return (string?)a.Get.Invoke(response ?? throw new BridgeTransportException("provider_unavailable_or_rejected"), ["response"])
-            ?? throw new BridgeTransportException("empty_provider_reply");
+        try
+        {
+            using var bundle = (IDisposable)Activator.CreateInstance(a.Bundle)!;
+            a.Put.Invoke(bundle, ["request", request]);
+            using var response = (IDisposable?)a.Call.Invoke(a.Resolver, [a.Uri, "poll_v1", null, bundle]);
+            return (string?)a.Get.Invoke(response ?? throw new BridgeTransportException("provider_unavailable_or_rejected"), ["response"])
+                ?? throw new BridgeTransportException("empty_provider_reply");
+        }
+        catch (Exception error)
+        {
+            // Resolve a fresh Android context/resolver after a provider process
+            // dies. Do not retry this request inline; its outcome may be unknown.
+            if (FailureCode(error) == "binder_unavailable")
+            {
+                access = null;
+                try { (a.Uri as IDisposable)?.Dispose(); } catch { }
+            }
+            throw;
+        }
     }
 }

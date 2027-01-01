@@ -33,7 +33,7 @@ class BridgeDiagnosticsContract(unittest.TestCase):
         self.assertLess(mod.index('Monitor.Log($"CB_CONSOLE_BRIDGE version='), mod.index('_ = Task.Run(PollLoop);'))
         self.assertIn('ready = enqueue != null', mod)
         self.assertIn('if (getAll != null &&', mod)
-        self.assertIn('catch { manager = null; getAll = null; }', runtime)
+        self.assertIn('catch { getAll = null; }', runtime)
         self.assertIn('ready && diagnostics?.allowsCommands != false', broker)
         self.assertIn('if (!canDeliver || delivered) return null', broker)
         self.assertIn('if (request.has("bridge"))', provider)

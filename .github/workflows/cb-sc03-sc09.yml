@@ -1,0 +1,48 @@
+name: CB-SC03-SC09 managed console qualification
+on:
+  push:
+    branches: ['feature/cb-sc03-sc09']
+    paths:
+      - 'bridge/CinderboxConsoleBridge/**'
+      - 'bridge/CinderboxConsoleBridge.Tests/**'
+      - 'scripts/bridge/package_console_bridge.py'
+      - 'scripts/devtool/test_cbsc*.py'
+      - '.github/workflows/cb-sc03-sc09.yml'
+  pull_request:
+    paths:
+      - 'bridge/CinderboxConsoleBridge/**'
+      - 'bridge/CinderboxConsoleBridge.Tests/**'
+      - 'scripts/bridge/package_console_bridge.py'
+      - 'scripts/devtool/test_cbsc*.py'
+      - '.github/workflows/cb-sc03-sc09.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  managed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Source contracts
+        run: python3 -B -m unittest discover -s scripts/devtool -p 'test_cbsc*.py' -v
+      - name: Build and execute managed Harmony fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-smapi-ref"
+          gh release download 4.5.2.5 --repo Ekyso/SMAPI-For-Cinderbox --pattern '*.zip' --dir "$RUNNER_TEMP/cb-smapi-ref"
+          python3 scripts/bridge/package_console_bridge.py --reference-dir "$RUNNER_TEMP/cb-smapi-ref" --output "$RUNNER_TEMP/console-bridge.zip"
+      - name: Verify standalone archive
+        run: |
+          python3 -c 'import json,os,zipfile; z=zipfile.ZipFile(os.path.join(os.environ["RUNNER_TEMP"],"console-bridge.zip")); assert sorted(z.namelist())==["CinderboxConsoleBridge/CinderboxConsoleBridge.dll","CinderboxConsoleBridge/manifest.json"]; assert z.testzip() is None; assert z.read("CinderboxConsoleBridge/CinderboxConsoleBridge.dll")[:2]==b"MZ"; assert json.loads(z.read("CinderboxConsoleBridge/manifest.json"))["Version"]=="1.2.0"'
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: cinderbox-console-bridge-1.2.0
+          path: ${{ runner.temp }}/console-bridge.zip
+          if-no-files-found: error
