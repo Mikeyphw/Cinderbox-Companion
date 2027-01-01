@@ -67,7 +67,7 @@ internal sealed class CommandExecution : IDisposable
         }
         catch
         {
-            if (active == this) { harmony.UnpatchAll(harmony.Id); active = null; }
+            if (active == this) { try { harmony.UnpatchAll(harmony.Id); } catch { } active = null; }
             status("parser_hook_unavailable");
             return;
         }
@@ -121,7 +121,7 @@ internal sealed class CommandExecution : IDisposable
         __0 = request.Raw;
     }
 
-    private static void ParsePostfix(object[] __args, ref bool __result, Request? __state)
+    private static void ParsePostfix(object?[] __args, ref bool __result, Request? __state)
     {
         if (__state == null || active is not { } self) return;
         if (!__result || __args[3] == null) { self.Finish(__state, "parse_rejected"); return; }
@@ -207,7 +207,7 @@ internal sealed class CommandExecution : IDisposable
     {
         if (active != this) return;
         Ready = false;
-        harmony.UnpatchAll(harmony.Id);
+        try { harmony.UnpatchAll(harmony.Id); } catch { }
         active = null;
         foreach (var request in waiting.Values) Finish(request, "expired");
         waiting.Clear();

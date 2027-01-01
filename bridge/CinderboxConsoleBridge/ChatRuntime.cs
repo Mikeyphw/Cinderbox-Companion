@@ -45,7 +45,7 @@ internal sealed class ChatRuntime : IDisposable
         }
         catch
         {
-            if (active == this) { harmony.UnpatchAll(harmony.Id); active = null; }
+            if (active == this) { try { harmony.UnpatchAll(harmony.Id); } catch { } active = null; }
             status("chat_hook_unavailable");
         }
     }
@@ -107,7 +107,7 @@ internal sealed class ChatRuntime : IDisposable
     {
         if (active != this) return;
         Ready = false;
-        harmony.UnpatchAll(harmony.Id);
+        try { harmony.UnpatchAll(harmony.Id); } catch { }
         active = null;
         history.Clear();
     }

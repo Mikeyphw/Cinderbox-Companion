@@ -26,13 +26,18 @@ def main():
         for archive in archives:
             with zipfile.ZipFile(archive) as source:
                 for name in source.namelist():
-                    if pathlib.PurePosixPath(name).name in candidates:
-                        candidates[pathlib.PurePosixPath(name).name].append(source.read(name))
+                    filename = pathlib.PurePosixPath(name).name
+                    # Thin Harmony uses its sibling runtime dependencies. These
+                    # are host-fixture references only, never packaged in the mod.
+                    if filename.endswith(".dll") and filename.startswith(("Mono.Cecil", "MonoMod.", "Iced")):
+                        candidates.setdefault(filename, [])
+                    if filename in candidates:
+                        candidates[filename].append(source.read(name))
         for name, matches in candidates.items():
             if len(matches) != 1:
                 raise SystemExit(f'Expected exactly one {name} in the pinned release')
             (refs / name).write_bytes(matches[0])
-        # Run isolated reflection/transport classification fixtures before packaging.
+        # Run isolated reflection/transport/Harmony fixtures before packaging.
         # The fixtures do not reference SMAPI or ship inside the bridge archive.
         subprocess.run(['dotnet', 'run', '--project', str(ROOT / 'bridge/CinderboxConsoleBridge.Tests/CinderboxConsoleBridge.Tests.csproj'), '-c', 'Release', f'-p:SmapiReferenceDir={refs}'], check=True)
         out = work / 'build'

@@ -12,5 +12,6 @@
     <Compile Include="../CinderboxConsoleBridge/CommandExecution.cs" Link="CommandExecution.cs" />
     <Compile Include="../CinderboxConsoleBridge/ChatRuntime.cs" Link="ChatRuntime.cs" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
+    <Reference Include="$(SmapiReferenceDir)/Mono.Cecil*.dll;$(SmapiReferenceDir)/MonoMod.*.dll;$(SmapiReferenceDir)/Iced*.dll" Private="true" />
   </ItemGroup>
 </Project>
