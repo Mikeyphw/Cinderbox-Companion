@@ -11,7 +11,7 @@ public sealed class ModEntry : Mod
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly string session = Guid.NewGuid().ToString("N");
-    private const string BridgeVersion = "1.2.0";
+    private const string BridgeVersion = "1.3.0";
     private string queueStatus = "queue_probe_failed";
     private string catalogStatus = "unavailable";
     private string smapiAssembly = "unknown";
@@ -28,6 +28,7 @@ public sealed class ModEntry : Mod
     private readonly Queue<Receipt> receipts = new();
     private CommandExecution? execution;
     private ChatRuntime? chat;
+    private NativeConsoleRuntime? nativeConsole;
     private Pending? pending;
     private string? ackId, ack;
     private readonly HashSet<string> seen = new();
@@ -70,11 +71,19 @@ public sealed class ModEntry : Mod
             }
         }
         catch { enqueue = null; queueStatus = "queue_probe_failed"; }
-        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus} chat={ChatStatus} execution={ExecutionStatus} output={OutputStatus}",
+        try
+        {
+            nativeConsole = new(helper, typeof(Mod).Assembly, execution, () => catalog.Select(c => c.name),
+                () => $"Queue: {queueStatus} | Execution: {ExecutionStatus} | Binder: {transportStatus ?? "pending"}",
+                ReportCapability);
+        }
+        catch { ReportCapability("native_console_unavailable"); }
+        Monitor.Log($"CB_CONSOLE_BRIDGE version={BridgeVersion} smapi_assembly={smapiAssembly} queue={queueStatus} catalog={catalogStatus} chat={ChatStatus} execution={ExecutionStatus} output={OutputStatus} native_console={NativeStatus}",
             enqueue == null ? LogLevel.Warn : LogLevel.Info);
         _ = Task.Run(PollLoop);
     }
 
+    private string NativeStatus => nativeConsole?.Ready == true ? "ready" : "unavailable";
     private string ChatStatus => chat?.Ready == true && execution?.Ready == true ? "ready" : "unavailable";
     private string ExecutionStatus => execution?.Ready == true ? "ready" : "unavailable";
     private string OutputStatus => execution?.OutputReady == true ? "ready" : "unavailable";
@@ -108,7 +117,7 @@ public sealed class ModEntry : Mod
         {
             lastTick = Now;
             execution?.Expire();
-            if (getAll != null && (enabled || chat?.Ready == true) && (Now - lastCatalog > 10_000 || lastCatalog == 0))
+            if (getAll != null && (enabled || chat?.Ready == true || nativeConsole?.IsOpen == true) && (Now - lastCatalog > 10_000 || lastCatalog == 0))
             {
                 try
                 {
@@ -171,7 +180,7 @@ public sealed class ModEntry : Mod
                     sendCatalog = lastCatalogSent == 0 || Now - lastCatalogSent > 5_000;
                     request = JsonSerializer.Serialize(new {
                         version = 1, session, ready = enqueue != null && lastTick != 0 && Now - lastTick < 2_000 && pending == null,
-                        bridge = new { version = BridgeVersion, smapiAssembly, queue = queueStatus, catalog = catalogStatus, chat = ChatStatus, execution = ExecutionStatus, output = OutputStatus },
+                        bridge = new { version = BridgeVersion, smapiAssembly, queue = queueStatus, catalog = catalogStatus, chat = ChatStatus, execution = ExecutionStatus, output = OutputStatus, nativeConsole = NativeStatus },
                         catalog = sendCatalog && catalogStatus == "ready" ? catalog : null, ackId, ack,
                         resultId = sentReceipt?.id, result = sentReceipt?.outcome
                     });
@@ -217,6 +226,7 @@ public sealed class ModEntry : Mod
     {
         if (!disposing) return;
         stop.Cancel();
+        nativeConsole?.Dispose();
         chat?.Dispose();
         execution?.Dispose();
         if (helper != null) helper.Events.GameLoop.UpdateTicked -= OnTick;

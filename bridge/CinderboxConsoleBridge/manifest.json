@@ -1,8 +1,8 @@
 {
   "Name": "Cinderbox Console Bridge",
   "Author": "Mikeyphw",
-  "Version": "1.2.0",
-  "Description": "Local in-game SMAPI chat commands and authenticated Companion transport.",
+  "Version": "1.3.0",
+  "Description": "Native title and in-game console, chat commands, and authenticated Companion transport.",
   "UniqueID": "Mikeyphw.CinderboxConsoleBridge",
   "EntryDll": "CinderboxConsoleBridge.dll",
   "MinimumApiVersion": "4.5.2",

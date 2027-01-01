@@ -22,7 +22,8 @@ internal data class BridgeDiagnostics(
     val smapiAssembly: String?,
     val queue: BridgeQueueStatus,
     val catalog: BridgeCatalogStatus,
-    val chat: String? = null, val execution: String? = null, val output: String? = null
+    val chat: String? = null, val execution: String? = null, val output: String? = null,
+    val nativeConsole: String? = null
 ) {
     val allowsCommands: Boolean get() = version != null && queue == BridgeQueueStatus.READY
     val label: String get() = buildString {
@@ -31,19 +32,20 @@ internal data class BridgeDiagnostics(
         if (chat != null) append(" · Chat ").append(chat)
         if (execution != null) append(" · Execution ").append(execution)
         if (output != null) append(" · Output ").append(output)
+        if (nativeConsole != null) append(" · Native console ").append(nativeConsole)
     }
     val queueMessage: String get() = if (version == null) BridgeQueueStatus.UNKNOWN.explanation else queue.explanation
 
     companion object {
-        const val BUNDLED_VERSION = "1.2.0"
+        const val BUNDLED_VERSION = "1.3.0"
         private val numericVersion = Regex("[0-9]{1,6}(\\.[0-9]{1,6}){1,3}")
         private fun capability(value: String?) = value?.takeIf { it == "ready" || it == "unavailable" }
         fun fromWire(version: String?, assembly: String?, queue: String?, catalog: String?,
-            chat: String? = null, execution: String? = null, output: String? = null): BridgeDiagnostics =
+            chat: String? = null, execution: String? = null, output: String? = null, nativeConsole: String? = null): BridgeDiagnostics =
             BridgeDiagnostics(version?.takeIf { it.length <= 28 && numericVersion.matches(it) },
                 assembly?.takeIf { it.length <= 28 && numericVersion.matches(it) },
                 BridgeQueueStatus.entries.firstOrNull { it.wire == queue } ?: BridgeQueueStatus.UNKNOWN,
                 BridgeCatalogStatus.entries.firstOrNull { it.wire == catalog } ?: BridgeCatalogStatus.UNKNOWN,
-                capability(chat), capability(execution), capability(output))
+                capability(chat), capability(execution), capability(output), capability(nativeConsole))
     }
 }

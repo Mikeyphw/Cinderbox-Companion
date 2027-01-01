@@ -11,6 +11,9 @@
     <Compile Include="../CinderboxConsoleBridge/ChatCommandCore.cs" Link="ChatCommandCore.cs" />
     <Compile Include="../CinderboxConsoleBridge/CommandExecution.cs" Link="CommandExecution.cs" />
     <Compile Include="../CinderboxConsoleBridge/ChatRuntime.cs" Link="ChatRuntime.cs" />
+    <Compile Include="../CinderboxConsoleBridge/NativeConsoleModel.cs" Link="NativeConsoleModel.cs" />
+    <Compile Include="../CinderboxConsoleBridge/NativeMenuFactory.cs" Link="NativeMenuFactory.cs" />
+    <Compile Include="../CinderboxConsoleBridge/NativeConsoleGraphics.cs" Link="NativeConsoleGraphics.cs" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="true" />
     <Reference Include="$(SmapiReferenceDir)/Mono.Cecil*.dll;$(SmapiReferenceDir)/MonoMod.*.dll;$(SmapiReferenceDir)/Iced*.dll" Private="true" />
   </ItemGroup>
