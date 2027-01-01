@@ -15,7 +15,7 @@ class BindReceipt(unittest.TestCase):
         self.prior=r.a.assess(f.receipt('prepare'),f.receipt('capture'),r.log(),f.receipt('capture',11,200),r.log(11,200))
         self.cap=f.receipt('capture',12,300)
         self.before=r.a.phase(self.cap,'capture')
-        self.fields={'boot':self.before[0]['boot'],'namespace':'mnt:[42]','pid':'12','start':'300','uid':'12345','target':b.TARGET,'original':'1:10','store':'2:30','preflight':'PASS','mount_id':'99','mounted_node':'2:20','source_node':'2:20','linked_node':'2:30','restored':'1:10','cleanup':'COMPLETE'}
+        self.fields={'boot':self.before[0]['boot'],'namespace':'mnt:[42]','pid':'12','start':'300','uid':'12345','target':b.TARGET,'original':'1:10','store':'2:30','preflight':'PASS','mount_id':'99','mounted_node':'2:20','source_node':'2:20','linked_node':'2:30','restored':'1:10','cleanup':'COMPLETE','report_wait':'AUTO'}
 
     def receipt(self, **changes):
         fields=dict(self.fields,**changes)
@@ -31,7 +31,7 @@ class BindReceipt(unittest.TestCase):
         self.assertFalse(x['native_redirect_proven'])
 
     def test_failed_guard(self):
-        for changes in ({'cleanup':'UNKNOWN_MOUNT_RETAINED'},{'restored':'1:11'},{'namespace':'mnt:[43]'},{'pid':'11'},{'source_node':'2:21'},{'linked_node':'2:11'},{'target':'/data/local/tmp/Mods'},{'mount_id':'99\t100'},{'preflight':'FAIL'}):
+        for changes in ({'report_wait':'MANUAL'},{'cleanup':'UNKNOWN_MOUNT_RETAINED'},{'restored':'1:11'},{'namespace':'mnt:[43]'},{'pid':'11'},{'source_node':'2:21'},{'linked_node':'2:11'},{'target':'/data/local/tmp/Mods'},{'mount_id':'99\t100'},{'preflight':'FAIL'}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.assess(self.receipt(**changes))
 
@@ -123,6 +123,29 @@ class LauncherRecords(unittest.TestCase):
     def test_full_class_name_accepted(self):
         raw=self.launcher.replace('com.game.cinderbox/.launcher.LauncherActivity','com.game.cinderbox/com.game.cinderbox.launcher.LauncherActivity')
         self.assertEqual(self.run_detector(raw).returncode,0)
+
+
+class AutomaticWait(unittest.TestCase):
+    def test_filters_current_compact_report_not_previous_or_similar_pid(self):
+        import subprocess
+        shell=(r.ROOT/'scripts/cb_root03_bind_device.sh').read_text()
+        detector=shell.split('report_filter() {',1)[1].split('\ncurrent_reports() {',1)[0]
+        def compact(pid,start,token=r.TOKEN,ns='mnt:[42]'):
+            raw=json.loads(r.log(pid,start).split('CB_ROOT02_REPORT ',1)[1])
+            raw.update(token=token,mount_namespace=ns)
+            return 'CB_ROOT02_REPORT '+json.dumps(raw,separators=(',',':'))
+        good=compact(12,300)
+        lines=[compact(11,200),compact(123,300),compact(12,3000),compact(12,300,'b'*32),compact(12,300,ns='mnt:[43]'),good]
+        proc=subprocess.run(['sh','-c','token='+r.TOKEN+'; pid=12; start=300; ns="mnt:[42]"; report_filter() {'+detector+'\nreport_filter'],input='\n'.join(lines)+'\n',text=True,capture_output=True)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        self.assertEqual(proc.stdout.strip(),good)
+
+    def test_no_terminal_read_and_bounded_wait(self):
+        shell=(r.ROOT/'scripts/cb_root03_bind_device.sh').read_text()
+        self.assertNotIn('read -r -t',shell)
+        for guard in ('PREEXISTING_CURRENT_REPORT','PROBE_REPORT_TIMEOUT','deadline=$((deadline+300))','emit report_wait AUTO'):
+            self.assertIn(guard,shell)
+        self.assertIn('stdin=subprocess.DEVNULL',(r.ROOT/'scripts/cb_root03_bind_runner.py').read_text())
 
 
 if __name__=='__main__': unittest.main()

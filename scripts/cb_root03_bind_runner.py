@@ -99,7 +99,7 @@ def gate(data):
 
 def assess_bind(receipt, pre, prior, before):
     f=gate(receipt)
-    r2.need('error' not in f and f.get('preflight') == 'PASS' and f.get('bind') == ['ACTIVE','CAPTURED'] and f.get('cleanup') == 'COMPLETE', 'complete mount/capture/rollback receipt required')
+    r2.need('error' not in f and f.get('preflight') == 'PASS' and f.get('bind') == ['ACTIVE','CAPTURED'] and f.get('cleanup') == 'COMPLETE' and f.get('report_wait') == 'AUTO', 'complete mount/capture/rollback receipt required')
     r2.need(f.get('target') == TARGET and f.get('original') == f.get('restored'), 'original target not restored')
     r2.need(f.get('source_node') == f.get('mounted_node') and f.get('store') == f.get('linked_node') and f.get('original') != f.get('mounted_node'), 'mount or linked identity not corroborated')
     for k in ('source_node','mounted_node','store','linked_node','original','restored'):
@@ -145,10 +145,10 @@ def main():
         nonce=out.name.rsplit('-',1)[1]
         script=items['bind.sh'].decode(); root02=items['root02.sh'].decode()
         cmd=shlex.join(['/system/bin/nsenter','-t',str(pid),'-m','--','/system/bin/sh','-c',script,'--',a.action,str(pid),start,pre[0]['uid'],ns,s['token'],nonce,before[0]['boot'],root02])
-        # No shared-storage script is executed as root. The child inherits the
-        # interactive terminal stdin; stdout is streamed into a new receipt.
+        # No shared-storage script is executed as root. The root child needs
+        # no terminal input; stdout is streamed into a new receipt.
         with (out/'bind.tsv').open('xb') as f:
-            p=subprocess.Popen(['su','-c',cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+            p=subprocess.Popen(['su','-c',cmd],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
             try:
                 for line in iter(p.stdout.readline,b''):
                     f.write(line);f.flush();sys.stdout.write(line.decode(errors='replace'));sys.stdout.flush()

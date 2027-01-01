@@ -3,8 +3,8 @@
 Prerequisite: existing successful labeled user-0 ROOT02 R3 kit, fixture and installed probe. Do not clean up R3 yet. Android root and SELinux Enforcing are required. No modified APK, SMAPI fork, LSPosed hooks, boot scripts, or persistent mounts are installed.
 
 1. Force-stop Cinderbox. Open only its launcher (do not press Play). Return to Termux.
-2. Run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF02.pyz inspect`. This performs a read-only preflight. If refused, send the generated receipts; do not bypass the constraints.
-3. If preflight passes, run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF02.pyz test`. Type TEST. Once the mount is ACTIVE, switch to Cinderbox, press Play, and wait for the game title screen only. Never load a save. Return to Termux and press Enter within five minutes.
+2. Run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF03.pyz inspect`. This performs a read-only preflight. If refused, send the generated receipts; do not bypass the constraints.
+3. If preflight passes, run `python3 /sdcard/Download/CB-ROOT03-BIND01-HF03.pyz test`. Type TEST. Once the mount is ACTIVE, switch to Cinderbox, press Play, and wait for the game title screen only. Never load a save. The root shell auto-detects the current process probe report and closes Cinderbox; no Enter key is needed. Return to Termux after it closes. The deadline is five minutes.
 4. The root command captures the existing managed probe report and R3 fingerprint, force-stops Cinderbox, unmounts its exact temporary bind, verifies the original directory inode, and removes its own synthetic source only. Send the new evidence zip, even on failure. The real Mods directory is never moved, written, or deleted by the test.
 
 If several qualified kits exist, specify `--kit /sdcard/Download/<kit-dir>` before the action. The kit must contain session.json, prepare.tsv, first.tsv, first.log, second.tsv and second.log. The tool does not rerun R3 or extract another probe.
@@ -36,3 +36,17 @@ launcher component for user 0, with its app ProcessRecord bound to the expected
 PID and UID. Any actual additional package activity, absent app record,
 wrong PID/UID, or unrecognized component remains a refusal. The detector
 runs twice before mount and records non-sensitive counts, not full dumps.
+
+## HF03 — terminal-independent probe capture
+
+Physical HF02 evidence proves the isolated FUSE-covered Mods path could be
+bound to the private source, the linked fixture resolved to the expected
+store inode, and rollback restored the original Mods inode. The test stopped
+at mksh read/select EINTR before obtaining the managed report. HF03 removes
+terminal stdin after confirmation and polls the existing probe log for the
+exact token, current PID, start tick and namespace, with a five-minute
+monotonic deadline. A pre-existing current-process report blocks the mount;
+the Python assessor still independently verifies the complete managed report
+and rollback. On success or timeout the root shell stops the package and
+restores the original view. Namespace enumeration now reads namespace IDs
+first to avoid expensive command-line forks for unrelated processes.
