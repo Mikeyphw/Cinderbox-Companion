@@ -64,3 +64,37 @@ to the disposable store. Post-capture validates the immutable clone payload,
 configuration inode/ownership/label, and original R3 fingerprint; then removes
 only the exact synthetic files/directories after rollback. This qualifies
 a writable probe config only, not arbitrary mod writes or production admission.
+
+## Physical HF04 qualification — PASS (2027-01-01)
+
+The operator supplied the completed HF04 before/capture/assessment receipts.
+The assessment was independently reproduced against the previously reviewed
+R3 identity. The device was Android 16, SELinux Enforcing, with unchanged
+installed APK hash and pinned SMAPI 4.5.2.5 MVID. R3's original boot differed
+from the current boot; its fingerprint and all five app MCS link labels
+remained unchanged.
+
+- Launcher activity/PID correlation and isolated non-init namespace: PASS.
+- Non-shared covering FUSE mount and no pre-existing/nested target mounts: PASS.
+- Actual mount, source, linked disposable store and config inode identities: PASS.
+- Exact disposable probe payload before launch and immutable payload after: PASS.
+- SMAPI loaded and initialized the linked probe; the original stock Mods path
+  was retained, and its GameLaunched report correlated PID, start, namespace,
+  UID/EUID, SELinux context and pinned runtime. All 11 R3 findings PASS.
+- Disposable app-owned config compatibility: PASS (Entry completed and
+  GameLaunched report emitted through the linked path).
+- Original R3 fixture and real Mods inode restored/unchanged; cleanup COMPLETE.
+- Result: ISOLATED_BIND_LINKED_MOD_LOADING_PROVEN.
+
+This qualifies the isolated bind + linked probe + writable config on this
+device. It does not qualify a persistent mount, boot integration, general
+mod data writes, multi-profile activation, arbitrary mod compatibility,
+or production deployment. Native Mods-path redirection remains unproven and
+is not necessary for the proven bind route. Keep production admission false.
+
+Next: CB-ROOT04 should specify a versioned root backend protocol, profile
+generation/ownership, app-private library staging/import, immutable mount
+receipts and fail-closed launch/rollback. Qualification must cover arbitrary
+mod write patterns (create, rename, delete and config persistence), profile
+switches across launches, update detection and global namespace isolation before
+any migration of real Mods. The synthetic R3 fixture need not be repeated.
