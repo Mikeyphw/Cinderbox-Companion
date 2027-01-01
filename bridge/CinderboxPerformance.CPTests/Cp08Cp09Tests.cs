@@ -39,6 +39,14 @@ internal static class Cp08Cp09Tests
               root.GetProperty("overflowErrors").GetInt64() == 1, "bounded aggregation and overflow");
         Check(root.GetProperty("rows")[0].GetProperty("calls").GetInt64() == 1000, "concurrent counts exact");
         Check(root.GetProperty("rows")[1].GetProperty("errors").GetInt64() == 1, "exceptions recorded");
+        var fast = new CpProfileMetrics(2, true);
+        Parallel.For(0, 1000, i => fast.Record(new("token-text", "", "", ""), 10, i % 10 == 0));
+        fast.Record(new("condition", "", "", ""), 20, false);
+        fast.Record(new("context-update", "", "", ""), 30, false);
+        using var hot = JsonDocument.Parse(JsonSerializer.Serialize(fast.Report()));
+        Check(hot.RootElement.GetProperty("rows")[0].GetProperty("calls").GetInt64() == 1000 &&
+            hot.RootElement.GetProperty("rows")[0].GetProperty("errors").GetInt64() == 100 &&
+            hot.RootElement.GetProperty("overflowCalls").GetInt64() == 1, "fast lanes preserve counters and global budget");
         var partitioned = new CpProfileMetrics(partitioned: true);
         for (int i = 0; i < 10000; i++)
             partitioned.Record(new("patch-context", "pack", i.ToString(), "asset"), 10, false);

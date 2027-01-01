@@ -24,14 +24,16 @@ internal sealed class CpRuntime
     private readonly bool adaptiveConfigured, adaptiveRequested;
     private long tapeAdmissionTicks, tapeReplayTicks, tapeQualified, tapeParityRefused, tapeFailures;
     private bool hotConfigured;
+    private long scoReplayHits;
     private readonly Type model;
+    private readonly ScoIncludeIdentity? includeIdentity;
     private readonly JsonSerializerSettings expected = JsonHelper.CreateDefaultSettings();
     private readonly JsonSerializerSettings? coreExpected = CreateCoreSettings();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> admissionReasons = new();
 
     // SCore.RunInteractively appends these five stateless converters to the shared
     // Toolkit JsonHelper before constructing content packs. Match exact types/order.
-    private static JsonSerializerSettings? CreateCoreSettings()
+    internal static JsonSerializerSettings? CreateCoreSettings()
     {
         try
         {
@@ -72,6 +74,8 @@ internal sealed class CpRuntime
     private CpRuntime(Type model, Assembly cp, CpTokenCache cache, CpMode mode, MethodBase[] methods, bool hotEnabled, bool adaptiveEnabled)
     {
         this.model = model;
+        includeIdentity = ScoRuntime.NativeTraceRequested ? ScoIncludeIdentity.Create(cp.GetType("ContentPatcher.Framework.Patches.IPatch"),
+            cp.GetType("ContentPatcher.Framework.Patches.IncludePatch")) : null;
         this.cache = cache;
         this.mode = mode;
         this.methods = methods;
@@ -85,6 +89,7 @@ internal sealed class CpRuntime
 
     internal static CpRuntime? Install(IModHelper helper, IMonitor monitor, CpMode mode, bool hotEnabled, bool adaptiveEnabled, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "disabled";
         if (mode == CpMode.Off) return null;
         if (active != null) { reason = "already installed"; return null; }
@@ -158,16 +163,16 @@ internal sealed class CpRuntime
         adaptive.SetEnabled(enabled && mode == CpMode.Replay && adaptiveConfigured);
     }
 
-    private sealed record ScopeFrame(int Previous, int Kind, long Start, CpRuntime Runtime);
+    private sealed record ScopeFrame(int Previous, int Kind, long Start, CpRuntime Runtime, ScoRuntime.IncludeTrace? Trace);
 
-    private static void RootPrefix(out ScopeFrame? __state) => Begin(1, out __state);
-    private static void IncludePrefix(out ScopeFrame? __state) => Begin(2, out __state);
-    private static void Begin(int kind, out ScopeFrame? state)
+    private static void RootPrefix(out ScopeFrame? __state) => Begin(1, null, out __state);
+    private static void IncludePrefix(object __instance, out ScopeFrame? __state) => Begin(2, __instance, out __state);
+    private static void Begin(int kind, object? patch, out ScopeFrame? state)
     {
         state = null;
         var runtime = active;
         if (runtime == null || runtime.mode == CpMode.Off) return;
-        state = new ScopeFrame(scope, kind, Stopwatch.GetTimestamp(), runtime);
+        state = new ScopeFrame(scope, kind, Stopwatch.GetTimestamp(), runtime, kind == 2 && patch != null ? ScoRuntime.EnterInclude(runtime.includeIdentity, patch) : null);
         scope = kind;
     }
 
@@ -176,6 +181,7 @@ internal sealed class CpRuntime
         if (__state != null)
         {
             scope = __state.Previous;
+            ScoRuntime.ExitInclude(__state.Trace);
             long elapsed = Stopwatch.GetTimestamp() - __state.Start;
             if (__state.Kind == 1)
             { Interlocked.Increment(ref __state.Runtime.rootLoads); Interlocked.Add(ref __state.Runtime.rootMsTicks, elapsed); }
@@ -192,16 +198,44 @@ internal sealed class CpRuntime
         internal readonly long Start = Stopwatch.GetTimestamp();
         internal string? Key;
         internal string? Profile;
+        internal string? ScoKey;
         internal bool Replayed;
+        internal bool ScoReplayed;
     }
 
     private static bool JsonPrefix(string value, Type type, JsonSerializerSettings? settings, ref object? __result, out ParseFrame? __state)
     {
         __state = null;
+        ScoRuntime.ObserveJson(value, type);
         var runtime = active;
-        if (runtime == null || scope == 0 || type != runtime.model || runtime.mode == CpMode.Off) return true;
+        if (runtime == null || type != runtime.model ||
+            (scope == 0 && (runtime.mode == CpMode.Replay || !ScoRuntime.CanReplay(type, value)))) return true;
         __state = new ParseFrame(runtime, scope == 2);
-        if (runtime.mode != CpMode.Replay) return true;
+        if (runtime.mode != CpMode.Replay)
+        {
+            // Standalone profiling mode uses the same qualified source key as combined replay.
+            // A matching native serializer and scoped pack read are mandatory.
+            try
+            {
+                if (ScoRuntime.CanReplay(type, value) && !runtime.methods.Any(HasForeignOwner) &&
+                    runtime.SettingsMatch(settings, out string scoProfile) == null)
+                {
+                    string scoIdentity = runtime.identity + "|" + scoProfile + "|" + CultureInfo.CurrentCulture.Name +
+                        "|" + CultureInfo.CurrentUICulture.Name + "|" + TimeZoneInfo.Local.Id;
+                    __state.ScoKey = ScoCompiledReplay.SharedKey(CpTokenCache.Key(scoIdentity, value));
+                    __state.Profile = scoProfile;
+                    if (ScoRuntime.TryReplay(__state.ScoKey, type, settings!, out var compiled))
+                    {
+                        __result = compiled;
+                        __state.Replayed = true;
+                        __state.ScoReplayed = true;
+                        return false;
+                    }
+                }
+            }
+            catch { __state.ScoKey = null; }
+            return true;
+        }
         try
         {
             if (runtime.methods.Any(HasForeignOwner))
@@ -213,11 +247,19 @@ internal sealed class CpRuntime
             string identity = runtime.identity + "|" + profile + "|" + CultureInfo.CurrentCulture.Name + "|" + CultureInfo.CurrentUICulture.Name + "|" + TimeZoneInfo.Local.Id;
             __state.Key = CpTokenCache.Key(identity, value);
             __state.Profile = profile;
+            if (ScoRuntime.CanReplay(type, value))
+                __state.ScoKey = ScoCompiledReplay.SharedKey(__state.Key);
             if (runtime.cache.TryReadRejection(__state.Key, out string rejection))
             {
                 Interlocked.Increment(ref runtime.negativeHits);
                 runtime.Bypass("known-" + rejection);
                 __state.Key = null;
+                // A rejection of the CP token representation does not reject a
+                // separately qualified lexical template of the same native source.
+                if (__state.ScoKey != null && ScoRuntime.TryReplay(__state.ScoKey, type, settings!, out var compact))
+                {
+                    __result = compact; __state.Replayed = true; __state.ScoReplayed = true; return false;
+                }
                 return true;
             }
             // A tape failure falls back to the verified legacy disk path, not a
@@ -245,19 +287,29 @@ internal sealed class CpRuntime
             }
             JToken? token = null;
             bool fromHot = __state.Include && runtime.hot.TryGet(__state.Key, out token);
-            long diskStart = runtime.adaptiveConfigured && runtime.hotConfigured && __state.Include && !fromHot ? Stopwatch.GetTimestamp() : 0;
+            // One representation per read: CP tape/hot tree, SCO template,
+            // CP disk tree, then authoritative parser. No full duplicate scan.
+            if (!fromHot && __state.ScoKey != null &&
+                ScoRuntime.TryReplay(__state.ScoKey, type, settings!, out var compactResult))
+            {
+                __result = compactResult; __state.Replayed = true; __state.ScoReplayed = true; return false;
+            }
+            long diskStart = !fromHot && ((runtime.adaptiveConfigured && runtime.hotConfigured && __state.Include) ||
+                __state.ScoKey != null) ? Stopwatch.GetTimestamp() : 0;
             if (fromHot || runtime.cache.TryRead(__state.Key, out token))
             {
                 long diskTicks = diskStart == 0 ? 0 : Stopwatch.GetTimestamp() - diskStart;
                 // Promote only disk-verified trees; isolate before deserializing.
-                if (!fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!))
-                    Interlocked.Increment(ref runtime.hotPromotions);
+                bool promotedHot = !fromHot && __state.Include && runtime.hot.TryPromote(__state.Key, token!);
+                if (promotedHot) Interlocked.Increment(ref runtime.hotPromotions);
                 // Snapshot only a repeated, validated disk entry, before handing
                 // its tree to any converter. The legacy result remains authoritative.
                 CpReplayTape? candidate = null;
                 long qualificationStart = 0;
+                bool attemptedTape = false;
                 if (!fromHot && __state.Include && runtime.adaptive.ShouldQualify(__state.Key, diskTicks, Interlocked.Read(ref runtime.tapeAdmissionTicks)))
                 {
+                    attemptedTape = true;
                     qualificationStart = Stopwatch.GetTimestamp();
                     try { candidate = CpReplayTape.Create(token!, runtime.adaptive.CandidateBudget); }
                     catch (Exception) { Interlocked.Increment(ref runtime.tapeFailures); }
@@ -270,6 +322,7 @@ internal sealed class CpRuntime
                 }
                 long qualificationBuildTicks = qualificationStart == 0 ? 0 : Stopwatch.GetTimestamp() - qualificationStart;
                 object? result;
+                long modelStart = Stopwatch.GetTimestamp();
                 try { result = Replay(token!, type, settings!); }
                 catch
                 {
@@ -280,6 +333,7 @@ internal sealed class CpRuntime
                     }
                     throw;
                 }
+                long modelTicks = Stopwatch.GetTimestamp() - modelStart;
                 if (candidate != null)
                 {
                     // Do not include baseline replay in admission overhead.
@@ -288,6 +342,12 @@ internal sealed class CpRuntime
                 }
                 if (result != null)
                 {
+                    // Do not double-qualify an adaptive tape and a SCO template.
+                    // The verified CP disk model is transitively native-qualified
+                    // for the identical runtime/settings/source key.
+                    if (!fromHot && !promotedHot && !attemptedTape && __state.ScoKey != null &&
+                        diskTicks >= Stopwatch.Frequency / 500)
+                        ScoRuntime.Qualify(__state.ScoKey, value, type, settings!, result, diskTicks + modelTicks);
                     __result = result;
                     __state.Replayed = true;
                     Interlocked.Increment(ref runtime.hits);
@@ -314,12 +374,24 @@ internal sealed class CpRuntime
         if (__state == null) return;
         var runtime = __state.Runtime;
         Interlocked.Increment(ref runtime.parseCalls);
+        if (__state.ScoReplayed) Interlocked.Increment(ref runtime.scoReplayHits);
         long elapsed = Stopwatch.GetTimestamp() - __state.Start;
         Interlocked.Add(ref runtime.parseTicks, elapsed);
         if (__state.Include)
         {
             Interlocked.Increment(ref runtime.includeParseCalls);
             Interlocked.Add(ref runtime.includeParseTicks, elapsed);
+        }
+        if (__state.ScoKey != null && !__state.Replayed && __result != null && settings != null &&
+            (runtime.mode != CpMode.Replay || __state.Key == null))
+        {
+            try
+            {
+                if (runtime.SettingsMatch(settings, out string scoProfile) == null &&
+                    scoProfile == __state.Profile && !runtime.methods.Any(HasForeignOwner))
+                    ScoRuntime.Qualify(__state.ScoKey, value, type, settings, __result);
+            }
+            catch { /* authoritative native result preserved */ }
         }
         if (runtime.mode != CpMode.Replay || __state.Replayed || __state.Key == null || __result == null || settings == null) return;
         long now = Stopwatch.GetTimestamp();
@@ -330,7 +402,9 @@ internal sealed class CpRuntime
             // Cold misses remain authoritative. Only admit token trees that reproduce the
             // actual SMAPI model's serialized representation with the same settings.
             if (!CpTokenCache.TryParse(value, out JToken? token))
-            { runtime.Reject(__state.Key, "token-parse"); return; }
+            { runtime.Reject(__state.Key, "token-parse");
+                if (__state.ScoKey != null) ScoRuntime.Qualify(__state.ScoKey, value, type, settings, __result);
+                return; }
             object? replay = Replay(token!, type, settings);
             string authoritative = JsonConvert.SerializeObject(__result, type, settings);
             string? candidate = replay == null ? null : JsonConvert.SerializeObject(replay, type, settings);
@@ -341,6 +415,7 @@ internal sealed class CpRuntime
                 if (Interlocked.Increment(ref runtime.paritySamples) <= 64)
                     runtime.admissionReasons.AddOrUpdate("parity-shape:" + CpJsonAdmission.Difference(authoritative, candidate), 1, (_, n) => n + 1);
                 runtime.Reject(__state.Key, "model-parity");
+                if (__state.ScoKey != null) ScoRuntime.Qualify(__state.ScoKey, value, type, settings, __result);
                 return;
             }
             if (runtime.cache.TryWrite(__state.Key, token!)) Interlocked.Increment(ref runtime.writes);
@@ -418,7 +493,7 @@ internal sealed class CpRuntime
             mode = mode.ToString(), reason, ownership = inspectOwnership ? CpHookOwnership.Describe(methods, Owner) : null, rootLoads, includeLoads, rootMs = Ms(rootMsTicks), includeMs = Ms(includeMsTicks),
             parseCalls, parseMs = Ms(parseTicks), admissionMs = Ms(admissionTicks), hits, misses, writes, bypasses, failures,
             coreSettingsQualified = coreExpected != null, admissionReasons = admissionReasons.ToArray().ToDictionary(p => p.Key, p => p.Value),
-            includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, hotPromotions, negativeHits, negativeWrites, paritySamples, persistentCache = cache.Report(),
+            includeParseCalls, includeParseMs = Ms(includeParseTicks), hotHits, diskHits, scoReplayHits, hotPromotions, negativeHits, negativeWrites, paritySamples, persistentCache = cache.Report(),
             adaptiveRequested, adaptiveReplay = adaptiveConfigured && ram.Enabled, adaptiveMetrics = adaptive.Report(),
             tapeQualified, tapeParityRefused, tapeFailures, tapeAdmissionMs = Ms(tapeAdmissionTicks), tapeReplayMs = Ms(tapeReplayTicks),
             hotEnabled = ram.Enabled, hotEntries = ram.Count, hotEstimatedBytes = ram.EstimatedBytes, hotEvictions = ram.Evictions

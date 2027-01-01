@@ -10,6 +10,7 @@ public static class Compatibility
     private static readonly AdapterTarget[] Targets =
     [
         new("content-patcher", ["Pathoschild.ContentPatcher"], ["ultrasmooth", "purebinarysave"]),
+        new("stardew-g-core", ["K4rthus.StardewGCore"], ["ultrasmooth"]),
         new("spacecore", ["spacechase0.SpaceCore"], ["ultrasmooth", "purebinarysave"]),
         new("alternative-textures", ["PeacefulEnd.AlternativeTextures"], ["ultrasmooth"]),
         new("farm-type-manager", ["Esca.FarmTypeManager"], ["ultrasmooth"]),
@@ -37,3 +38,4 @@ public static class Compatibility
         }).ToArray();
     }
 }
+

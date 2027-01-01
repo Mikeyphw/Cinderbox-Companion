@@ -12,7 +12,7 @@ internal static class FixtureInstructions
         .Where(f => f.FieldType == typeof(OpCode)).Select(f => (OpCode)f.GetValue(null)!)
         .GroupBy(c => unchecked((ushort)c.Value)).ToDictionary(g => g.Key, g => g.First());
 
-    internal static List<CodeInstruction> Read(MethodInfo method)
+    internal static List<CodeInstruction> Read(MethodBase method)
     {
         var body = method.GetMethodBody()!;
         byte[] bytes = body.GetILAsByteArray()!;
@@ -52,7 +52,7 @@ internal static class FixtureInstructions
                 OperandType.InlineVar => U2(),
                 OperandType.InlineString => method.Module.ResolveString(I4()),
                 OperandType.InlineField or OperandType.InlineMethod or OperandType.InlineType or OperandType.InlineTok
-                    => method.Module.ResolveMember(I4(), method.DeclaringType?.GetGenericArguments(), method.GetGenericArguments()),
+                    => method.Module.ResolveMember(I4(), method.DeclaringType?.GetGenericArguments(), method is MethodInfo mi ? mi.GetGenericArguments() : Type.EmptyTypes),
                 OperandType.InlineSig => method.Module.ResolveSignature(I4()),
                 OperandType.ShortInlineBrTarget => ShortBranch(),
                 OperandType.InlineBrTarget => LongBranch(),

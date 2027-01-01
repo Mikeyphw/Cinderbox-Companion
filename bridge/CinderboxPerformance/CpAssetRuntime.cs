@@ -60,6 +60,7 @@ internal sealed class CpAssetRuntime
 
     internal static CpAssetRuntime? Install(IModHelper helper, bool enabled, bool finalAssetOverlap, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "asset cache disabled";
         if (!enabled) return null;
         if (finalAssetOverlap) { reason = "asset cache reserved: PureBinarySave final-asset snapshot ownership unverified"; return null; }

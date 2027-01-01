@@ -23,6 +23,7 @@ internal sealed class CpEvaluation
 
     internal static CpEvaluation? Install(IModHelper helper, IMonitor monitor, bool cp03, bool cp04, out string reason)
     {
+        if (CpNativeOwnership.HasNativeFork()) { reason = "native Content Patcher owns optimization"; return null; }
         reason = "evaluation disabled";
         if (!cp03 && !cp04) return null;
         if (active != null) { reason = "evaluation already installed"; return null; }
@@ -115,6 +116,12 @@ internal sealed class CpEvaluation
         }
         catch (Exception ex) { target.State = "refused: " + ex.GetType().Name; return original; }
     }
+
+    internal static bool Owns(MethodBase method, string id) =>
+        active is { } adapter && adapter.targets.TryGetValue(method, out var target) &&
+        target.Id == id && target.State == "installed" && !HasForeignOwner(method);
+
+    internal static bool GroupOwnsPending() => active?.GroupActive("pending-index") == true;
 
     internal bool IsActive => targets.Any(t => t.Value.State == "installed" && !HasForeignOwner(t.Key));
     internal bool GroupActive(params string[] ids) =>

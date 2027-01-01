@@ -97,6 +97,24 @@ internal sealed class CpIncludeOps(int maxEntries = 1024, long maxBytes = 4 * 10
         }
     }
 
+    internal IEnumerable<string> InvalidFieldsCompiled(object content, PropertyInfo[] properties, Func<object, object?>[] getters)
+    {
+        Interlocked.Increment(ref validations);
+        for (int i = 0; i < properties.Length; i++)
+        {
+            object? value = getters[i](content);
+            bool hasValue = value switch
+            {
+                null => false,
+                string text => text.Length != 0,
+                Array array => array.Length != 0,
+                IEnumerable list => list.Cast<object>().Any(),
+                _ => true
+            };
+            if (hasValue) yield return properties[i].Name;
+        }
+    }
+
     private void Remove(LinkedListNode<Entry> node)
     { cache.Remove(node.Value.Key); lru.Remove(node); bytes -= node.Value.Cost; }
     internal void Stop()

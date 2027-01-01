@@ -20,6 +20,157 @@ internal static class CpEvaluationTransforms
     private static void Nop(CodeInstruction code) { code.opcode = OpCodes.Nop; code.operand = null; }
     private static void Call(CodeInstruction code, MethodInfo method) { code.opcode = OpCodes.Call; code.operand = method; }
 
+    internal static bool PatchIndex(List<CodeInstruction> list)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            IsGenericCall(list[i], "Concat", 2, typeof(int)) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, typeof(int)) && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        int at = matches[0];
+        Call(list[at], Op(nameof(CpEvaluationOps.AppendPatchIndex)));
+        Nop(list[at + 1]);
+        return true;
+    }
+
+    internal static bool PatchPathSplits(List<CodeInstruction> list, MethodInfo split, MethodInfo replacement)
+    {
+        var comparer = typeof(StringComparer).GetProperty(nameof(StringComparer.OrdinalIgnoreCase))!.GetMethod;
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 3)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, split) &&
+            list[i + 1].opcode == OpCodes.Call && Equals(list[i + 1].operand, comparer) &&
+            IsGenericCall(list[i + 2], "Distinct", 2, typeof(string)) &&
+            IsGenericCall(list[i + 3], "ToArray", 1, typeof(string)) && Clean(list, i, 4)).ToArray();
+        // Target and FromFile must both match; leave the native iterator intact
+        // if the compiler emits an unfamiliar sequence.
+        if (matches.Length != 2) return false;
+        foreach (int at in matches)
+        { Call(list[at], replacement); Nop(list[at + 1]); Nop(list[at + 2]); Nop(list[at + 3]); }
+        return true;
+    }
+
+    internal static bool PatchActionEnum(List<CodeInstruction> list, Type action, MethodInfo helper)
+    {
+        var matches = Enumerable.Range(0, list.Count).Where(i =>
+            IsCall(list[i], typeof(Enum), "TryParse", 3) && list[i].operand is MethodInfo method &&
+            method.IsGenericMethod && method.GetGenericArguments().SequenceEqual(new[] { action }) &&
+            method.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(string), typeof(bool), action.MakeByRefType() }) &&
+            Clean(list, i, 1)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], helper.MakeGenericMethod(action)); return true;
+    }
+
+    // Bypass precisely the native two-Select/ToArray part assignment,
+    // preserving the original path for a non-qualified scope. The source
+    // and fresh part array have the exact native closed generic types.
+    internal static bool PatchPartConstruction(List<CodeInstruction> list, ILGenerator gen, FieldInfo field, MethodInfo helper)
+    {
+        if (list.Count < 3) return false;
+        var stores = Enumerable.Range(1, list.Count - 1).Where(i => list[i].opcode == OpCodes.Stfld &&
+            Equals(list[i].operand, field) && IsGenericCall(list[i-1], "ToArray", 1, field.FieldType.GetElementType()!)).ToArray();
+        if (stores.Length != 1) return false;
+        int end = stores[0];
+        var selects = Enumerable.Range(0, end).Where(i => IsCall(list[i], typeof(Enumerable), "Select", 2) &&
+            list[i].operand is MethodInfo m && m.IsGenericMethod).ToArray();
+        if (selects.Length != 2 || selects[1] != end - 2 || end + 1 >= list.Count) return false;
+        int start = -1;
+        for (int i = selects[0] - 1; i >= 0; i--)
+            if (list[i].opcode == OpCodes.Ldarg_0 && i + 1 < selects[0] && list[i+1].opcode == OpCodes.Ldarg_1)
+            { start = i; break; }
+        if (start < 0 || list.Skip(start).Take(end-start+1).Any(i => i.blocks.Count != 0)) return false;
+        // The compiler-generated selector cache may branch inside the span.
+        // Keep the entire native path, and don't redirect its original labels.
+        var fallback = gen.DefineLabel(); var finish = gen.DefineLabel();
+        var result = gen.DeclareLocal(field.FieldType);
+        list[end+1].labels.Add(finish);
+        var pop = new CodeInstruction(OpCodes.Pop); pop.labels.Add(fallback);
+        list.InsertRange(start, new CodeInstruction[] {
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2), new(OpCodes.Ldarg_3),
+            new(OpCodes.Call, helper), new(OpCodes.Dup), new(OpCodes.Brfalse, fallback),
+            new(OpCodes.Stloc, result), new(OpCodes.Ldarg_0), new(OpCodes.Ldloc, result),
+            new(OpCodes.Stfld, field), new(OpCodes.Br, finish), pop
+        });
+        return true;
+    }
+
+    internal static bool PatchEnumName(List<CodeInstruction> list, Type enumType, MethodInfo helper)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            list[i].opcode == OpCodes.Constrained && Equals(list[i].operand, enumType) &&
+            list[i + 1].opcode == OpCodes.Callvirt &&
+            list[i + 1].operand is MethodInfo method && method.Name == nameof(object.ToString) &&
+            method.DeclaringType == typeof(object) && method.ReturnType == typeof(string) &&
+            method.GetParameters().Length == 0 && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        int at = matches[0];
+        Nop(list[at]);
+        Call(list[at + 1], helper.MakeGenericMethod(enumType));
+        return true;
+    }
+
+    internal static bool PatchRateEnum(List<CodeInstruction> list, ILGenerator generator, Type rate, MethodInfo helper)
+    {
+        if (list.Count == 0 || list[0].blocks.Count != 0) return false;
+        var native = generator.DefineLabel();
+        list[0].labels.Add(native);
+        list.InsertRange(0, new CodeInstruction[] {
+            new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2), new(OpCodes.Ldarg_3),
+            new(OpCodes.Call, helper.MakeGenericMethod(rate)), new(OpCodes.Brfalse, native),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Ret)
+        });
+        return true;
+    }
+
+    internal static bool PatchLiteralPlan(List<CodeInstruction> list, ILGenerator generator, MethodInfo helper, Type managed)
+    {
+        if (list.Count == 0 || list[0].blocks.Count != 0) return false;
+        // Instance + raw + path + exact out args. The helper never changes
+        // them on refusal. Native method entry remains the branch target.
+        var native = generator.DefineLabel();
+        list[0].labels.Add(native);
+        list.InsertRange(0, new CodeInstruction[] {
+            new(OpCodes.Ldarg_0), new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_3),
+            new(OpCodes.Ldarg_S, (byte)4), new(OpCodes.Ldarg_S, (byte)5),
+            new(OpCodes.Call, helper.MakeGenericMethod(managed)), new(OpCodes.Brfalse, native),
+            new(OpCodes.Ldc_I4_1), new(OpCodes.Ret)
+        });
+        return true;
+    }
+
+    internal static bool PatchFlatPreparation(List<CodeInstruction> list, MethodInfo split, MethodInfo name,
+        Type patch, MethodInfo prepare, MethodInfo complete)
+    {
+        var splits = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, split) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, patch) && Clean(list, i, 2)).ToArray();
+        var names = Enumerable.Range(0, list.Count).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, name) &&
+            Clean(list, i, 1)).ToArray();
+        if (splits.Length != 1 || names.Length != 1 || names[0] <= splits[0] + 1) return false;
+        Call(list[splits[0]], prepare.MakeGenericMethod(patch)); Nop(list[splits[0] + 1]);
+        Call(list[names[0]], complete.MakeGenericMethod(patch)); return true;
+    }
+
+    internal static bool PatchLexicalArray(List<CodeInstruction> list, MethodInfo parse, Type lex, MethodInfo replacement)
+    {
+        var matches = Enumerable.Range(0, Math.Max(0, list.Count - 1)).Where(i =>
+            (list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt) && Equals(list[i].operand, parse) &&
+            IsGenericCall(list[i + 1], "ToArray", 1, lex) && Clean(list, i, 2)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], replacement.MakeGenericMethod(lex)); Nop(list[matches[0] + 1]);
+        return true;
+    }
+
+    internal static bool PatchConditionOrder(List<CodeInstruction> list, MethodInfo replacement)
+    {
+        var matches = Enumerable.Range(0, list.Count).Where(i =>
+            IsCall(list[i], typeof(Enumerable), "OrderBy", 2) && list[i].operand is MethodInfo m &&
+            m.IsGenericMethod && m.GetGenericArguments().SequenceEqual(
+                new[] { typeof(KeyValuePair<string, string>), typeof(int) }) && Clean(list, i, 1)).ToArray();
+        if (matches.Length != 1) return false;
+        Call(list[matches[0]], replacement);
+        return true;
+    }
+
     internal static bool Condition(List<CodeInstruction> list, Type condition)
     {
         var getter = condition.GetProperty("CurrentValues", BindingFlags.Public | BindingFlags.Instance)?.GetMethod;
