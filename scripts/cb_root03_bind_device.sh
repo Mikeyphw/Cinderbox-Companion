@@ -19,8 +19,10 @@ case "$token$nonce" in *[!0123456789abcdef]*) die TOKEN;; esac
 printf '%s\n' "$ns" | grep -Eq '^mnt:\[[0-9]+\]$' || die NAMESPACE
 parent=/data/user/0/$pkg/files
 fixture=$parent/cb-root02-$token
-source=$parent/cb-bind01-$nonce
-store=$fixture/store
+scratch=$parent/cb-bind01-$nonce
+source=$scratch/mods
+store=$scratch/store
+fixture_store=$fixture/store
 link=$source/CinderboxRootProbe02
 proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
 proc_uid() { awk '/^Uid:/ {print $2 ":" $3}' "/proc/$1/status" 2>/dev/null; }
@@ -137,21 +139,21 @@ exclusive || die NAMESPACE_NOT_EXCLUSIVE
 [ -z "$(exact_mount)" ] && [ -z "$(children_mount)" ] || die EXISTING_OR_NESTED_MOUNT
 cover=$(covering_mount) || die COVERING_MOUNT_UNKNOWN
 printf '%s\n' "$cover" | awk '{for(i=7;i<=NF&&$i!="-";i++)if($i~/^shared:/)exit 1}' || die SHARED_PROPAGATION
-[ -d "$fixture/mods" ] && [ -d "$store" ] && [ ! -L "$store" ] || die FIXTURE_MISSING
-[ "$(cat "$store/marker")" = "CB_ROOT02:$token" ] || die FIXTURE_MARKER
+[ -d "$fixture/mods" ] && [ -d "$fixture_store" ] && [ ! -L "$fixture_store" ] || die FIXTURE_MISSING
+[ "$(cat "$fixture_store/marker")" = "CB_ROOT02:$token" ] || die FIXTURE_MARKER
 [ "$(readlink "$fixture/mods/CinderboxRootProbe02")" = ../store ] || die FIXTURE_LINK
 label=$(context "$parent") || die PARENT_CONTEXT
 case "$label" in u:object_r:app_data_file:s0:c*) ;; *) die NO_MCS;; esac
 [ "$(context "$fixture/mods/CinderboxRootProbe02")" = "$label" ] || die LINK_CONTEXT
 [ "$(cat "/proc/$pid/attr/current" | tr -d '\000\n' | cut -d: -f4-)" = "$(printf '%s' "$label" | cut -d: -f4-)" ] || die PROCESS_MCS
 original=$(node "$target") || die TARGET_IDENTITY
-storeid=$(node "$store") || die STORE_IDENTITY
-emit boot "$boot"; emit namespace "$ns"; emit pid "$pid"; emit start "$start"; emit uid "$uid"; emit target "$target"; emit original "$original"; emit store "$storeid"; emit covering_mount "$cover"
+fixtureid=$(node "$fixture_store") || die STORE_IDENTITY
+emit boot "$boot"; emit namespace "$ns"; emit pid "$pid"; emit start "$start"; emit uid "$uid"; emit target "$target"; emit original "$original"; emit fixture_store "$fixtureid"; emit covering_mount "$cover"
 emit preflight PASS
 [ "$phase" = test ] || exit 0
 # Root shell holds the isolated namespace for the whole test. Cleanup is
 # best-effort on interruption and always verifies our exact mount identity.
-created=0; mount_attempt=0; mount_id=; sourceid=
+created=0; source_created=0; store_created=0; mount_attempt=0; mount_id=; sourceid=; storeid=; scratchid=; configid=
 cleanup() {
     rc=$?; trap - EXIT HUP INT TERM
     if [ "$mount_attempt" = 1 ]; then
@@ -180,24 +182,81 @@ cleanup() {
         emit restored "$original"
     fi
     if [ "$created" = 1 ]; then
-        [ -n "$sourceid" ] && [ "$(node "$source" 2>/dev/null || :)" = "$sourceid" ] || { emit cleanup SCRATCH_IDENTITY_UNKNOWN; exit 3; }
-        if [ -L "$link" ] && [ "$(readlink "$link")" = "$store" ]; then rm "$link" || { emit cleanup LINK_REMOVE_FAILED; exit 3; }; fi
-        rmdir "$source" || { emit cleanup SCRATCH_RETAINED; exit 3; }
+        [ -n "$scratchid" ] && [ "$(node "$scratch" 2>/dev/null || :)" = "$scratchid" ] && [ ! -L "$scratch" ] || { emit cleanup SCRATCH_IDENTITY_UNKNOWN; exit 3; }
+        if [ "$source_created" = 1 ]; then
+            [ -n "$sourceid" ] && [ "$(node "$source" 2>/dev/null || :)" = "$sourceid" ] && [ ! -L "$source" ] || { emit cleanup SCRATCH_SOURCE_UNKNOWN; exit 3; }
+            if [ -L "$link" ] && [ "$(readlink "$link")" = "$store" ]; then rm "$link" || { emit cleanup LINK_REMOVE_FAILED; exit 3; }; fi
+            rmdir "$source" || { emit cleanup SCRATCH_SOURCE_RETAINED; exit 3; }
+        fi
+        if [ "$store_created" = 1 ]; then
+            [ -n "$storeid" ] && [ "$(node "$store" 2>/dev/null || :)" = "$storeid" ] && [ ! -L "$store" ] || { emit cleanup SCRATCH_STORE_UNKNOWN; exit 3; }
+            for name in marker CinderboxRootProbe02.dll manifest.json config.json; do
+                file=$store/$name
+                [ ! -L "$file" ] || { emit cleanup SCRATCH_FILE_UNKNOWN; exit 3; }
+                if [ -e "$file" ]; then
+                    [ -f "$file" ] && rm "$file" || { emit cleanup SCRATCH_FILE_RETAINED; exit 3; }
+                fi
+            done
+            rmdir "$store" || { emit cleanup SCRATCH_STORE_RETAINED; exit 3; }
+        fi
+        rmdir "$scratch" || { emit cleanup SCRATCH_RETAINED; exit 3; }
     fi
     emit cleanup COMPLETE
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
-[ ! -e "$source" ] && [ ! -L "$source" ] || die SCRATCH_EXISTS
-mkdir -m 755 "$source" || die SCRATCH_CREATE
+# The R3 fixture is intentionally root-owned and immutable. SMAPI ReadConfig
+# writes JSON back to disk, so deploy a disposable exact copy of four files,
+# with only its config app-owned/writable. Never chmod/chown the R3 originals.
+[ ! -e "$scratch" ] && [ ! -L "$scratch" ] || die SCRATCH_EXISTS
+mkdir -m 755 "$scratch" || die SCRATCH_CREATE
 created=1
-sourceid=$(node "$source") || die SCRATCH_IDENTITY
-chcon "$label" "$source" || die SCRATCH_LABEL
-[ "$(context "$source")" = "$label" ] || die SCRATCH_CONTEXT
+scratchid=$(node "$scratch") || die SCRATCH_IDENTITY
+chcon "$label" "$scratch" || die SCRATCH_LABEL
+mkdir -m 755 "$source" || die SCRATCH_SOURCE_CREATE
+source_created=1
+sourceid=$(node "$source") || die SCRATCH_SOURCE_IDENTITY
+chcon "$label" "$source" || die SCRATCH_SOURCE_LABEL
+mkdir -m 755 "$store" || die SCRATCH_STORE_CREATE
+store_created=1
+storeid=$(node "$store") || die SCRATCH_STORE_IDENTITY
+chcon "$label" "$store" || die SCRATCH_STORE_LABEL
+[ "$storeid" != "$fixtureid" ] && [ "$(context "$scratch")" = "$label" ] &&
+[ "$(context "$source")" = "$label" ] && [ "$(context "$store")" = "$label" ] || die SCRATCH_CONTEXT
+hash_file() { sha256sum "$1" | awk '{print $1}'; }
+clone_equal() {
+    for name in "$@"; do
+        [ -f "$fixture_store/$name" ] && [ ! -L "$fixture_store/$name" ] &&
+        [ -f "$store/$name" ] && [ ! -L "$store/$name" ] || return 1
+        original_hash=$(hash_file "$fixture_store/$name") || return 1
+        copied_hash=$(hash_file "$store/$name") || return 1
+        [ "${#original_hash}" -eq 64 ] && [ "$original_hash" = "$copied_hash" ] || return 1
+    done
+}
+for name in marker CinderboxRootProbe02.dll manifest.json config.json; do
+    [ -f "$fixture_store/$name" ] && [ ! -L "$fixture_store/$name" ] || die FIXTURE_FILE
+    [ ! -e "$store/$name" ] && [ ! -L "$store/$name" ] || die SCRATCH_FILE_EXISTS
+    (umask 077; cat "$fixture_store/$name" > "$store/$name") || die SCRATCH_COPY
+    chcon "$label" "$store/$name" || die SCRATCH_FILE_LABEL
+    chmod 0444 "$store/$name" || die SCRATCH_FILE_MODE
+    [ "$(context "$store/$name")" = "$label" ] || die SCRATCH_FILE_CONTEXT
+done
+clone_equal marker CinderboxRootProbe02.dll manifest.json config.json || die CLONE_CONTENT_MISMATCH
+chown "$uid:$uid" "$store/config.json" || die SCRATCH_CONFIG_OWNER
+chmod 0644 "$store/config.json" || die SCRATCH_CONFIG_MODE
+configid=$(node "$store/config.json") || die SCRATCH_CONFIG_IDENTITY
+config_ready() {
+    [ -f "$store/config.json" ] && [ ! -L "$store/config.json" ] &&
+    [ "$(node "$store/config.json")" = "$configid" ] &&
+    [ "$(stat -c '%u:%g:%a' "$store/config.json")" = "$uid:$uid:644" ] &&
+    [ "$(context "$store/config.json")" = "$label" ]
+}
+config_ready || die SCRATCH_CONFIG_NOT_WRITABLE
 ln -s "$store" "$link" || die SCRATCH_LINK
 chcon -h "$label" "$link" || die SCRATCH_LINK_LABEL
 [ "$(context "$link")" = "$label" ] && [ "$(node "$link")" = "$storeid" ] || die SCRATCH_LINK_IDENTITY
+emit store "$storeid"; emit clone_path "$store"; emit config_node "$configid"; emit clone_payload PASS
 # Repeat guards immediately before the only mount operation.
 identity && launcher_only && exclusive || die PRE_MOUNT_GUARD
 [ -z "$(exact_mount)" ] && [ -z "$(children_mount)" ] && [ "$(node "$target")" = "$original" ] || die TARGET_CHANGED
@@ -209,7 +268,7 @@ mount_attempt=1
 mount --bind "$source" "$target" || die BIND_FAILED
 mount_id=$(exact_mount); num "$mount_id" || die MOUNT_ID
 [ "$(node "$source")" = "$sourceid" ] && [ "$(node "$target")" = "$sourceid" ] && [ "$(node "$target/CinderboxRootProbe02")" = "$storeid" ] &&
-[ "$(readlink "$target/CinderboxRootProbe02")" = "$store" ] && [ "$(ls -A "$target" | wc -l)" -eq 1 ] || die MOUNT_VIEW
+[ "$(readlink "$target/CinderboxRootProbe02")" = "$store" ] && [ "$(node "$target/CinderboxRootProbe02/config.json")" = "$configid" ] && [ "$(ls -A "$target" | wc -l)" -eq 1 ] || die MOUNT_VIEW
 emit mount_id "$mount_id"; emit mounted_node "$(node "$target")"; emit source_node "$(node "$source")"; emit linked_node "$(node "$target/CinderboxRootProbe02")"
 deadline=$(uptime_seconds) || die CLOCK_UNAVAILABLE
 num "$deadline" || die CLOCK_UNAVAILABLE
@@ -231,7 +290,9 @@ identity || die LAUNCH_PROCESS_CHANGED
 [ "$(exact_mount)" = "$mount_id" ] && [ "$(node "$source")" = "$sourceid" ] && [ "$(node "$target")" = "$sourceid" ] && [ "$(node "$target/CinderboxRootProbe02")" = "$storeid" ] || die ACTIVE_VIEW_CHANGED
 [ "$(getenforce)" = Enforcing ] || die SELINUX_CHANGED
 [ "${#report}" -le 16384 ] && [ "$(printf '%s\n' "$report" | wc -l)" -eq 1 ] || die MANAGED_REPORT_AMBIGUOUS
-emit report_wait AUTO
+config_ready && clone_equal marker CinderboxRootProbe02.dll manifest.json || die CLONE_CHANGED
+[ "$(node "$target/CinderboxRootProbe02/config.json")" = "$configid" ] || die CONFIG_VIEW_CHANGED
+emit clone_post PASS; emit report_wait AUTO
 printf '%s\n' "$report"
 # Re-correlate the full R3 fixture fingerprint, labels, APK and live process
 # before its namespace disappears. Only read operations in this embedded command.

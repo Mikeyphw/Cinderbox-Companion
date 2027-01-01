@@ -23,11 +23,11 @@ jobs:
           python3 -m unittest discover -s scripts/devtool -p 'test_cbroot0*.py'
       - name: Build deterministic zipapp
         run: |
-          python3 scripts/bridge/package_root03_bind.py --output dist/CB-ROOT03-BIND01-HF03.pyz
-          python3 dist/CB-ROOT03-BIND01-HF03.pyz --help
+          python3 scripts/bridge/package_root03_bind.py --output dist/CB-ROOT03-BIND01-HF04.pyz
+          python3 dist/CB-ROOT03-BIND01-HF04.pyz --help
           cd dist
-          sha256sum CB-ROOT03-BIND01-HF03.pyz > CB-ROOT03-BIND01-HF03.pyz.sha256
+          sha256sum CB-ROOT03-BIND01-HF04.pyz > CB-ROOT03-BIND01-HF04.pyz.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: CB-ROOT03-BIND01-HF03
-          path: dist/CB-ROOT03-BIND01-HF03.pyz*
+          name: CB-ROOT03-BIND01-HF04
+          path: dist/CB-ROOT03-BIND01-HF04.pyz*

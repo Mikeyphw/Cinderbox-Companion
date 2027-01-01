@@ -99,10 +99,10 @@ def gate(data):
 
 def assess_bind(receipt, pre, prior, before):
     f=gate(receipt)
-    r2.need('error' not in f and f.get('preflight') == 'PASS' and f.get('bind') == ['ACTIVE','CAPTURED'] and f.get('cleanup') == 'COMPLETE' and f.get('report_wait') == 'AUTO', 'complete mount/capture/rollback receipt required')
+    r2.need('error' not in f and f.get('preflight') == 'PASS' and f.get('bind') == ['ACTIVE','CAPTURED'] and f.get('cleanup') == 'COMPLETE' and f.get('report_wait') == 'AUTO' and f.get('clone_payload') == 'PASS' and f.get('clone_post') == 'PASS', 'complete mount/capture/rollback receipt required')
     r2.need(f.get('target') == TARGET and f.get('original') == f.get('restored'), 'original target not restored')
     r2.need(f.get('source_node') == f.get('mounted_node') and f.get('store') == f.get('linked_node') and f.get('original') != f.get('mounted_node'), 'mount or linked identity not corroborated')
-    for k in ('source_node','mounted_node','store','linked_node','original','restored'):
+    for k in ('source_node','mounted_node','store','linked_node','original','restored','fixture_store','config_node'):
         r2.need(re.fullmatch(r'[0-9]+:[0-9]+',f.get(k,'')), 'invalid inode receipt')
     r2.need(re.fullmatch(r'[0-9]+',f.get('mount_id','')) and r2.NS.fullmatch(f.get('namespace','')), 'mount ID or namespace absent')
     cap=r2.phase(receipt,'capture')
@@ -116,9 +116,10 @@ def assess_bind(receipt, pre, prior, before):
     r2.need((rebooted or int(report['start']) > int(last['start'])) and paths['smapi_mvid'].lower() == r2.PIN and paths['smapi_identity'] == old['smapi_identity'] and report['selinux_context'] == last['selinux_context'], 'not a new matching runtime')
     r2.need(all(v=='PASS' for v in report['findings'].values()), 'R3 private link access regressed')
     r2.need(r2.norm(paths['actual_mods_path']) == TARGET and r2.norm(paths['android_default_mods_path']) == TARGET, 'stock Mods path not retained')
-    root=f"/data/user/0/com.game.cinderbox/files/cb-root02-{pre[0]['token']}"
-    r2.need(r2.norm(paths['probe_directory']) in {TARGET+'/CinderboxRootProbe02',root+'/store'}, 'linked probe did not load through bound root')
-    return {'root03_bind':'ISOLATED_BIND_LINKED_MOD_LOADING_PROVEN','mount_namespace':f['namespace'],'mount_id':f['mount_id'],'source_inode':f['source_node'],'original_inode_restored':f['restored'],'report':report,'fixture_fingerprint':pre[0]['fixture_sha256'],'historical_boot':pre[0]['boot'],'test_boot':before[0]['boot'],'reboot_since_r3':rebooted,'native_redirect_proven':False,'production_storage_admitted':False,'persistent_bind_backend_admitted':False}
+    clone=f.get('clone_path','')
+    r2.need(re.fullmatch(r'/data/user/0/com\.game\.cinderbox/files/cb-bind01-[0-9a-f]{16}/store',clone) and f['fixture_store'] != f['store'], 'invalid disposable store identity')
+    r2.need(r2.norm(paths['probe_directory']) in {TARGET+'/CinderboxRootProbe02',clone}, 'linked probe did not load through bound root')
+    return {'root03_bind':'ISOLATED_BIND_LINKED_MOD_LOADING_PROVEN','mount_namespace':f['namespace'],'mount_id':f['mount_id'],'source_inode':f['source_node'],'disposable_store_inode':f['store'],'original_fixture_store_inode':f['fixture_store'],'probe_config_inode':f['config_node'],'original_inode_restored':f['restored'],'report':report,'fixture_fingerprint':pre[0]['fixture_sha256'],'historical_boot':pre[0]['boot'],'test_boot':before[0]['boot'],'reboot_since_r3':rebooted,'native_redirect_proven':False,'production_storage_admitted':False,'persistent_bind_backend_admitted':False}
 
 
 def main():

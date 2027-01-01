@@ -15,7 +15,7 @@ class BindReceipt(unittest.TestCase):
         self.prior=r.a.assess(f.receipt('prepare'),f.receipt('capture'),r.log(),f.receipt('capture',11,200),r.log(11,200))
         self.cap=f.receipt('capture',12,300)
         self.before=r.a.phase(self.cap,'capture')
-        self.fields={'boot':self.before[0]['boot'],'namespace':'mnt:[42]','pid':'12','start':'300','uid':'12345','target':b.TARGET,'original':'1:10','store':'2:30','preflight':'PASS','mount_id':'99','mounted_node':'2:20','source_node':'2:20','linked_node':'2:30','restored':'1:10','cleanup':'COMPLETE','report_wait':'AUTO'}
+        self.fields={'boot':self.before[0]['boot'],'namespace':'mnt:[42]','pid':'12','start':'300','uid':'12345','target':b.TARGET,'original':'1:10','store':'2:30','preflight':'PASS','mount_id':'99','mounted_node':'2:20','source_node':'2:20','linked_node':'2:30','restored':'1:10','cleanup':'COMPLETE','report_wait':'AUTO','clone_payload':'PASS','clone_post':'PASS','fixture_store':'2:31','config_node':'2:32','clone_path':'/data/user/0/com.game.cinderbox/files/cb-bind01-0123456789abcdef/store'}
 
     def receipt(self, **changes):
         fields=dict(self.fields,**changes)
@@ -31,7 +31,7 @@ class BindReceipt(unittest.TestCase):
         self.assertFalse(x['native_redirect_proven'])
 
     def test_failed_guard(self):
-        for changes in ({'report_wait':'MANUAL'},{'cleanup':'UNKNOWN_MOUNT_RETAINED'},{'restored':'1:11'},{'namespace':'mnt:[43]'},{'pid':'11'},{'source_node':'2:21'},{'linked_node':'2:11'},{'target':'/data/local/tmp/Mods'},{'mount_id':'99\t100'},{'preflight':'FAIL'}):
+        for changes in ({'clone_post':'FAIL'},{'fixture_store':'2:30'},{'clone_path':'/data/local/tmp/store'},{'report_wait':'MANUAL'},{'cleanup':'UNKNOWN_MOUNT_RETAINED'},{'restored':'1:11'},{'namespace':'mnt:[43]'},{'pid':'11'},{'source_node':'2:21'},{'linked_node':'2:11'},{'target':'/data/local/tmp/Mods'},{'mount_id':'99\t100'},{'preflight':'FAIL'}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.assess(self.receipt(**changes))
 
@@ -42,8 +42,8 @@ class BindReceipt(unittest.TestCase):
 
     def test_actual_store_resolution(self):
         raw=json.loads(r.log(12,300).split('CB_ROOT02_REPORT ',1)[1])
-        raw['paths']['probe_directory']=r.FIX+'/store'
-        raw['paths']['probe_from_fixture']=True
+        raw['paths']['probe_directory']=self.fields['clone_path']
+        raw['paths']['probe_from_fixture']=False
         self.assess(self.receipt().replace(r.log(12,300),'CB_ROOT02_REPORT '+json.dumps(raw)))
 
     def reboot(self):
@@ -72,6 +72,13 @@ class BindReceipt(unittest.TestCase):
     def test_same_boot_stale_process_still_refused(self):
         stale=(self.before[0],self.before[1],{12:('30','mnt:[42]',self.prior['second']['selinux_context'])})
         with self.assertRaisesRegex(ValueError,'fresh launcher'): b.fresh_launcher(self.pre,stale,self.prior)
+
+    def test_original_fixture_not_written(self):
+        s=(r.ROOT/'scripts/cb_root03_bind_device.sh').read_text()
+        self.assertIn('chown "$uid:$uid" "$store/config.json"',s)
+        self.assertIn('clone_equal marker CinderboxRootProbe02.dll manifest.json config.json',s)
+        self.assertNotIn('chmod 0644 "$fixture_store',s)
+        self.assertNotIn('rm "$fixture_store',s)
 
     def test_shell_restricted(self):
         s=(r.ROOT/'scripts/cb_root03_bind_device.sh').read_text()
