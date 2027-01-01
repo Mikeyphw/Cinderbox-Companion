@@ -28,6 +28,7 @@ internal static class NativeConsoleLifecycleFixtures
         Context.IsWorldReady = false;
         helper.Events.Display.Render(new());
         helper.Events.Input.Press(SButton.MouseLeft);
+        helper.Events.Input.Release(SButton.MouseLeft);
         check(console.IsOpen && TitleMenu.subMenu != null && ReferenceEquals(Game1.activeClickableMenu, title)
             && helper.Input.Suppressed == SButton.MouseLeft, "open title through UI hitbox");
         var menu = TitleMenu.subMenu!;
@@ -108,6 +109,8 @@ namespace StardewModdingAPI
     public sealed class FixtureInputEvents
     {
         public event EventHandler<ButtonPressedEventArgs>? ButtonPressed;
+        public event EventHandler<ButtonReleasedEventArgs>? ButtonReleased;
+        public void Release(SButton b) => ButtonReleased?.Invoke(this, new(b));
         public void Press(SButton b) => ButtonPressed?.Invoke(this, new(b));
     }
     public sealed class FixtureLoop
@@ -122,6 +125,7 @@ namespace StardewModdingAPI.Events
 {
     public class RenderedActiveMenuEventArgs(SpriteBatch b) : EventArgs { public SpriteBatch SpriteBatch { get; } = b; }
     public class ButtonPressedEventArgs(SButton b) : EventArgs { public SButton Button { get; } = b; }
+    public class ButtonReleasedEventArgs(SButton b) : EventArgs { public SButton Button { get; } = b; }
     public class UpdateTickedEventArgs : EventArgs { }
     public class ReturnedToTitleEventArgs : EventArgs { }
 }

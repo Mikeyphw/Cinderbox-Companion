@@ -26,14 +26,27 @@ internal static class NativeMobileFixtures
         using var console = new NativeConsoleRuntime(helper, typeof(SCore).Assembly, null, () => ["help"], () => "ready", statuses.Add, true);
         var batch = new SpriteBatch();
         helper.Events.Display.Render(batch);
-        check(batch.LastDraw == "cursor", "entry button draws cursor last");
+        check(batch.LastDraw == "cursor" && batch.SpriteSource == new Rectangle(0,0,81,75), "normal art and cursor last");
+        var hit = (UiRect)Field(console,"openButton")!;
+        check(batch.SpriteDestination == new Rectangle(hit.X,hit.Y,hit.W,hit.H), "hitbox equals sprite destination");
+        // Drag off: cancelled mouse press, no opening.
+        helper.Events.Input.Press(SButton.MouseLeft);
+        Game1.CursorX = 400; helper.Events.Input.Release(SButton.MouseLeft);
+        check(!console.IsOpen, "release outside cancels");
+        Game1.CursorX = 20;
         // A physical mouse must open the button even while DirectTouchEvents is bound.
         helper.Events.Input.Press(SButton.MouseLeft);
+        helper.Events.Display.Render(batch);
+        check(!console.IsOpen && batch.SpriteSource == new Rectangle(81,0,81,75) && batch.LastDraw == "cursor",
+            "physical press draws pressed art before release");
+        helper.Events.Input.Release(SButton.MouseLeft);
         check(console.IsOpen && helper.Input.Suppressed == SButton.MouseLeft, "physical mouse opens title console via UI coordinates");
         helper.Events.Input.Press(SButton.F8);
         helper.Events.Display.Render(batch);
         // Direct touch alone opens the same entry, without a synthetic mouse click.
         DirectTouchEvents.Down(20,20);
+        helper.Events.Display.Render(batch);
+        check(batch.SpriteSource == new Rectangle(81,0,81,75) && batch.LastDraw == "cursor", "direct touch pressed art");
         DirectTouchEvents.Up(20,20);
         var menu = TitleMenu.subMenu!;
         check(console.IsOpen && VirtualJoypad.Zones.Count == 1 && MobileInputHook.Handlers.Count == 1, "direct title opening and isolated input");
@@ -119,7 +132,8 @@ internal static class NativeMobileFixtures
         helper.Events.Display.Render(batch);
         check(batch.LastDraw == "cursor", "pause entry cursor drawn last");
         helper.Events.Input.Press(SButton.MouseLeft);
-        check(console.IsOpen, "physical mouse opens pause console");
+        helper.Events.GameLoop.Tick(); // missing release callback fallback
+        check(console.IsOpen, "physical mouse opens pause console without release event");
         console.Dispose();
         check(DirectTouchEvents.Subscribers == 0 && VirtualJoypad.Zones.Count == 0 && MobileInputHook.Handlers.Count == 0, "dispose removes callbacks");
         Game1.CursorX = Game1.CursorY = 20; Game1.options.uiScale = 1; Game1.uiViewport = new(0,0,800,600); Game1.activeClickableMenu = null;

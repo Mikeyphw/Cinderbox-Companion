@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../CinderboxConsoleBridge/Assets/keybindings-button.png" LogicalName="CinderboxConsoleBridge.Assets.keybindings-button.png" />
     <Compile Include="../CinderboxConsoleBridge/RuntimeCompatibility.cs" Link="RuntimeCompatibility.cs" />
     <Compile Include="../CinderboxConsoleBridge/AndroidBinder.cs" Link="AndroidBinder.cs" />
     <Compile Include="../CinderboxConsoleBridge/ChatCommandCore.cs" Link="ChatCommandCore.cs" />

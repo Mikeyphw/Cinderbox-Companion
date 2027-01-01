@@ -11,7 +11,7 @@ public sealed class ModEntry : Mod
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly string session = Guid.NewGuid().ToString("N");
-    private const string BridgeVersion = "1.4.1";
+    private const string BridgeVersion = "1.4.2";
     private string queueStatus = "queue_probe_failed";
     private string catalogStatus = "unavailable";
     private string smapiAssembly = "unknown";

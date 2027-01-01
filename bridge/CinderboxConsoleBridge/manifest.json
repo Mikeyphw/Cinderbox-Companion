@@ -1,7 +1,7 @@
 {
   "Name": "Cinderbox Console Bridge",
   "Author": "Mikeyphw",
-  "Version": "1.4.1",
+  "Version": "1.4.2",
   "Description": "Native title and in-game console, chat commands, and authenticated Companion transport.",
   "UniqueID": "Mikeyphw.CinderboxConsoleBridge",
   "EntryDll": "CinderboxConsoleBridge.dll",

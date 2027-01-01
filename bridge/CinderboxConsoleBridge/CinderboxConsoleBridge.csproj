@@ -7,6 +7,7 @@
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets/keybindings-button.png" LogicalName="CinderboxConsoleBridge.Assets.keybindings-button.png" />
     <Reference Include="StardewModdingAPI" HintPath="$(SmapiReferenceDir)/StardewModdingAPI.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(SmapiReferenceDir)/0Harmony.dll" Private="false" />
   </ItemGroup>
