@@ -202,6 +202,7 @@ fun ApprovedModsScreen(
         contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (workspaceTab == null)
             item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
+        if (pane == ModsPane.INSTALLED) item { RootProfilesButton(state) }
         item {
             if (pane == ModsPane.INSTALLED) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,

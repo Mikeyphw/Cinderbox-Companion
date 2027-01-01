@@ -1,0 +1,6 @@
+id=cinderbox_companion_root04
+name=Cinderbox Companion - Root Profiles
+version=0.1.0-alpha.1
+versionCode=1
+author=Cinderbox Companion
+description=Explicit root profile launch and private mod library. No boot mounts or SELinux policy changes.
