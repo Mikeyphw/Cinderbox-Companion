@@ -1,0 +1,1 @@
+{"Name":"Cinderbox Private Storage Qualification Probe","Author":"Mikeyphw","Version":"1.0.0","Description":"Opt-in persistent app-private POSIX qualification; no mod deployment.","UniqueID":"Mikeyphw.CinderboxPrivateProbe","EntryDll":"CinderboxPrivateProbe.dll","MinimumApiVersion":"4.5.2","UpdateKeys":[]}

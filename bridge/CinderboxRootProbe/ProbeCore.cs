@@ -17,7 +17,7 @@ internal static class ProbeCore
 
     // Read exactly the tiny public challenge, never follow arbitrary operator paths.
     // This internal fixture helper accepts a temp directory only for the host unit tests.
-    internal static string ReadMarker(string path, string token)
+    internal static string ReadMarker(string path, string token, string prefix = "CB_ROOT01")
     {
         try
         {
@@ -30,7 +30,7 @@ internal static class ProbeCore
                 if (read == 0) break;
                 n += read;
             }
-            var expected = Encoding.ASCII.GetBytes("CB_ROOT01:" + token + "\n");
+            var expected = Encoding.ASCII.GetBytes(prefix + ":" + token + "\n");
             return n == expected.Length && buffer.AsSpan(0, n).SequenceEqual(expected) ? "PASS" : "MISMATCH";
         }
         catch (UnauthorizedAccessException) { return "DENIED"; }
@@ -183,20 +183,26 @@ internal static class ProbeCore
         return new { status = result.status, cleaned = result.cleaned };
     }
 
-    internal static object Run(string token)
+    internal sealed record Identity(int pid, int? uid, int? euid, string? start, string? mount_namespace, string? selinux_context);
+    internal static Identity GetIdentity()
     {
-        var path = BasePath(token);
         var uid = ParseUid(ReadProc("/proc/self/status", 65536));
         var start = ParseStart(ReadProc("/proc/self/stat", 8192));
         var ns = MountNamespace();
         var context = ReadProc("/proc/self/attr/current", 1024)?.TrimEnd('\0', '\r', '\n');
         if (context == null || !Regex.IsMatch(context, @"^[A-Za-z0-9_:,.-]{1,256}$")) context = null;
+        return new Identity(Environment.ProcessId, uid.real, uid.effective, start, ns, context);
+    }
+
+    internal static object Run(string token)
+    {
+        var path = BasePath(token);
+        var identity = GetIdentity();
         // Read from this process, not su, run-as, Binder or another process.
         return new
         {
-            protocol = 1, version = Version, token, pid = Environment.ProcessId,
-            uid = uid.real, euid = uid.effective, start, mount_namespace = ns, selinux_context = context,
-            findings = InspectFixture(path, token), app_cache_scratch = PrivateCache(uid.real, uid.effective, token)
+            protocol = 1, version = Version, token, identity.pid, identity.uid, identity.euid, identity.start, identity.mount_namespace, identity.selinux_context,
+            findings = InspectFixture(path, token), app_cache_scratch = PrivateCache(identity.uid, identity.euid, token)
         };
     }
 }
