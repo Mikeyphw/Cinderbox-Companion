@@ -214,6 +214,62 @@ class Root04(unittest.TestCase):
             self.assertIn('n=split(p,parts,"/")', code)
             self.assertNotIn('while(sub(', code)
 
+    def test_launcher_observation_classifies_absence_and_wrong_activity(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture=Path(d)/'activity'
+            good = (
+                '    * Task{example}\n'
+                '    * Hist #0: ActivityRecord{example u0 com.game.cinderbox/.launcher.LauncherActivity t1}\n'
+                '      app=ProcessRecord{example 123:com.game.cinderbox/u0a269}\n'
+            )
+            def observe(value):
+                fixture.write_text(value)
+                return shell('pid=123; uid=10269; FIXTURE="$1"; dumpsys(){ cat "$FIXTURE"; }; launcher_observation',fixture)
+            self.assertEqual(observe(good).returncode,0)
+            self.assertEqual(observe('').returncode,3)
+            self.assertEqual(observe(good.split('      app=')[0]).returncode,3)
+            self.assertEqual(observe(good.replace('123:', '124:')).returncode,2)
+            self.assertEqual(observe(good.replace('.launcher.LauncherActivity','crc.MainActivity')).returncode,2)
+            self.assertEqual(observe(good + good).returncode,2)
+            self.assertEqual(observe(good + good.replace('.launcher.LauncherActivity','crc.MainActivity')).returncode,2)
+            counter=Path(d)/'counter'
+            counter.write_text('0')
+            fixture.write_text(good)
+            result=shell("""
+                pid=123; uid=10269; fixture="$1"; counter="$2"
+                identity(){ :; }; sleep(){ :; }
+                dumpsys(){
+                    n=$(cat "$counter"); n=$((n+1)); printf '%s' "$n" > "$counter"
+                    if [ "$n" -gt 1 ]; then cat "$fixture"; fi
+                }
+                wait_launcher FINAL
+            """,fixture,counter)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(counter.read_text(),'2')
+            self.assertIn('records=0',result.stdout)
+            self.assertIn('pid_matches=1',result.stdout)
+            fixture.write_text(good.replace('.launcher.LauncherActivity','crc.MainActivity'))
+            counter.write_text('0')
+            result=shell("""
+                pid=123; uid=10269; fixture="$1"; counter="$2"
+                identity(){ :; }; sleep(){ :; }
+                dumpsys(){ n=$(cat "$counter"); printf '%s' "$((n+1))" > "$counter"; cat "$fixture"; }
+                wait_launcher FINAL
+            """,fixture,counter)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(counter.read_text(),'1')
+            self.assertIn('LAUNCH_ACTIVITY_CHANGED_FINAL',result.stdout)
+
+    def test_prebind_guard_keeps_exact_stock_and_mount_checks(self):
+        code=SOURCE.read_text()
+        start=code.index('    wait_launcher FINAL')
+        end=code.index('    mount --bind "$source" "$stock"',start)
+        final=code[start:end]
+        for required in ('identity || die','stock_safe || die','"$(node "$stock")" = "$original"',
+                         'final_cover=$(covering_mount)', '"$final_cover" != "$cover"', 'LAUNCH_COVER_CHANGED'):
+            self.assertIn(required,final)
+        self.assertIn('emit activation_guard PASS',final)
+
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()
         self.assertEqual(code.count('mount --bind "$source" "$stock"'),1)

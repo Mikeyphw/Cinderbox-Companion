@@ -152,8 +152,8 @@ children_mount() { awk -v t="$stock/" 'index($5,t)==1 {print $1}' /proc/self/mou
 covering_mount() {
     awk -v t="$stock" '$5=="/" || index(t,$5 "/")==1 {if(length($5)>best){best=length($5);line=$0}} END{if(best)print line;else exit 1}' /proc/self/mountinfo
 }
-launcher_only() {
-    dump=$(dumpsys activity activities) || return 1
+launcher_observation() {
+    dump=$(dumpsys activity activities) || { printf 'dump_failed'; return 3; }
     printf '%s\n' "$dump" | awk -v package="$pkg" -v expected_pid="$pid" -v expected_uid="u0a$((uid-10000))" '
         /^[[:space:]]*\* Task\{/ { active=0 }
         /^[[:space:]]*\* Hist[[:space:]]+#[0-9]+:/ {
@@ -171,7 +171,33 @@ launcher_only() {
             if($1~/^app=ProcessRecord\{/ && $2==expected_pid ":" package "/" expected_uid "}") matches++
             active=0
         }
-        END{if(count!=1 || bad!=0 || apps!=1 || matches!=1)exit 1}'
+        END {
+            printf "records=%d nonlauncher=%d app_records=%d pid_matches=%d",count,bad,apps,matches
+            # A game Activity, extra records, or mismatched live PID must
+            # never be treated as a transient absence.
+            if(bad!=0 || count>1 || apps>1 || (apps==1 && matches!=1))exit 2
+            if(count!=1 || apps!=1 || matches!=1)exit 3
+        }'
+}
+wait_launcher() {
+    # Android launch/activity records can briefly be incomplete. Only a
+    # missing record can be retried; a different Activity/PID is refused.
+    guard_stage=$1
+    attempt=0
+    while :; do
+        identity || die "LAUNCH_PID_CHANGED_$guard_stage"
+        if observation=$(launcher_observation); then
+            emit launcher_check "$guard_stage $observation"
+            return 0
+        else
+            observation_rc=$?
+            emit launcher_check "$guard_stage $observation"
+            [ "$observation_rc" = 3 ] || die "LAUNCH_ACTIVITY_CHANGED_$guard_stage"
+            attempt=$((attempt+1))
+            [ "$attempt" -lt 3 ] || die "LAUNCH_ACTIVITY_UNAVAILABLE_$guard_stage"
+            sleep 1
+        fi
+    done
 }
 identity() {
     [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] &&
@@ -452,7 +478,7 @@ activate() {
     library_verified || die LIBRARY_IDENTITY_CHANGED
     pid=$1; start=$2; ns=$3; generation=$4
     num "$pid" && num "$start" && ns_valid "$ns" && hex "$generation" 32 || die ACTIVATION_ARGS
-    identity && launcher_only || die LAUNCHER_ONLY
+    wait_launcher INITIAL
     [ "$(readlink /proc/self/ns/mnt)" = "$ns" ] && [ "$ns" != "$(readlink /proc/1/ns/mnt)" ] || die NAMESPACE
     exclusive || die NAMESPACE_NOT_EXCLUSIVE
     stock_safe || die STOCK_VIEW_CHANGED
@@ -468,8 +494,17 @@ activate() {
     [ ! -e "$meta/session" ] && [ ! -L "$meta/session" ] || die JOURNAL_EXISTS
     journal_write
     # Check again immediately before mount; do not proceed if Play already pressed.
-    identity && launcher_only && stock_safe && [ "$(node "$stock")" = "$original" ] &&
-        [ "$(covering_mount)" = "$cover" ] || die LAUNCH_RACE
+    wait_launcher FINAL
+    identity || die LAUNCH_PID_CHANGED_FINAL
+    stock_safe || die LAUNCH_STOCK_VIEW_CHANGED
+    [ "$(node "$stock")" = "$original" ] || die LAUNCH_STOCK_INODE_CHANGED
+    final_cover=$(covering_mount) || die LAUNCH_COVER_UNKNOWN
+    if [ "$final_cover" != "$cover" ]; then
+        emit covering_before "$cover"
+        emit covering_after "$final_cover"
+        die LAUNCH_COVER_CHANGED
+    fi
+    emit activation_guard PASS
     mount --bind "$source" "$stock" || die BIND_FAILED_RECOVER
     mountid=$(exact_mount); num "$mountid" && [ "$(node "$stock")" = "$sourceid" ] || die BIND_UNVERIFIED_RECOVER
     journal_write

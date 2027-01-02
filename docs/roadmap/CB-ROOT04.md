@@ -1,4 +1,4 @@
-# CB-ROOT04 A–F — opt-in private root profile backend (alpha.3)
+# CB-ROOT04 A–F — opt-in private root profile backend (alpha.4)
 
 CB-ROOT03-BIND01-HF04 physically established isolated bind + native symlink
 loading + writable probe config on Android 16, SELinux Enforcing. CB-ROOT04
@@ -9,7 +9,7 @@ previous one-probe proof or host tests as production admission.
 ## A — optional KernelSU module
 
 Build the module with `python3 scripts/bridge/package_root04_module.py --output
-CB-ROOT04-v0.1.0-alpha.3.zip`. Install it explicitly in KernelSU Manager and
+CB-ROOT04-v0.1.0-alpha.4.zip`. Install it explicitly in KernelSU Manager and
 follow the Manager's install/reboot instructions. The module provides only
 root-owned code at `/data/adb/modules/cinderbox_companion_root04/bin/cbroot04`.
 No boot service, auto-grant, SELinux policy, global remount or root shell
@@ -57,6 +57,22 @@ duplicate paths, malformed rows, and ancestor/descendant pairs are still
 rejected (including reversed order). Distinct sibling names and dot-prefixed
 folders remain valid. Module alpha.3 is cumulative and needs no Companion
 APK rebuild. Failed plan attempts do not publish a generation or catalog.
+
+### HF04 — activation guard visibility and transient launcher records
+
+The physical alpha.3 preparation completed and the next launch reported
+28 reused slots, zero imports, then `LAUNCH_RACE` and verified rollback
+`NO_MOUNT`. The old combined guard did not identify the failing predicate.
+Alpha.4 separately reports initial/final launcher record counts and
+PID matches, and explicit errors for changed PID, activity, stock path,
+stock inode, or covering mount. Only an incomplete launcher observation
+can be retried (at most two additional observations, one second apart);
+a non-launcher Activity, duplicate Activity/app records or mismatched PID
+are terminal. Both original stock inode and complete covering mount
+comparison remain mandatory immediately before bind. No root permission
+policy change, automatic Play, global mount, or reimport is introduced.
+A subsequent physical launch is required to prove the exact cause and
+successful activation. Import performance/live progress remains separate.
 
 ## B — private library and permission policy
 
