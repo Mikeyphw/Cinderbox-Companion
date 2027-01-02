@@ -779,6 +779,13 @@ case "$command" in
     native_clear)
         [ "$#" = 0 ] || die COMMAND
         runtime; ensure_meta; acquire; check_idle_journal; native_clear;;
+    native_refresh)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        read_plan
+        [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+        stage_profile refresh; emit status PREPARED;;
     native_launch)
         [ "$#" = 0 ] || die COMMAND
         runtime; native_spec

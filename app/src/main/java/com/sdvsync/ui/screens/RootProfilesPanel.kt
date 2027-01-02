@@ -87,7 +87,7 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
                     Text("Requires an exact Android-qualified fork release. No unverified runtime or bind fallback will be installed.")
                     OutlinedButton(onClick = { model.runRootOperation(RootProfileAction.NATIVE_CLEAR) }, enabled = !busy) { Text("Clear native profile") }
                 }
-                OutlinedButton(onClick = { model.runRootOperation(RootProfileAction.REFRESH) },
+                OutlinedButton(onClick = { model.runRootOperation(if (state.rootWorkspace.nativeActivation) RootProfileAction.NATIVE_REFRESH else RootProfileAction.REFRESH) },
                     enabled = !locked && state.rootProfile != null) { Text("Verify and refresh all selected mods") }
                 OutlinedButton(onClick = { confirmRecovery = true }, enabled = !busy) { Text("Stop / recover root session") }
                 operation.result?.let { Text(it.output.takeLast(8000), style = MaterialTheme.typography.bodySmall) }

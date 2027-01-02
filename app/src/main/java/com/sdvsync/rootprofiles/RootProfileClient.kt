@@ -7,7 +7,7 @@ internal enum class RootProfileAction(val command: String, val needsPlan: Boolea
     STATUS("status", false), PREPARE("prepare", true), REFRESH("refresh", true),
     LAUNCH("launch", true), SYNC_LAUNCH("sync_launch", true), RECOVER("recover", false),
     NATIVE_STATUS("native_status", false), NATIVE_LAUNCH("native_launch", true),
-    NATIVE_CLEAR("native_clear", false), NATIVE_INSTALL_GUARD("native_install_guard", false)
+    NATIVE_CLEAR("native_clear", false), NATIVE_REFRESH("native_refresh", true), NATIVE_INSTALL_GUARD("native_install_guard", false)
 }
 
 internal data class RootProfileResult(val code: Int, val fields: Map<String, String>, val output: String) {
@@ -60,7 +60,7 @@ internal class RootProfileClient {
             require(action.needsPlan == (plan != null))
             require(!action.name.startsWith("NATIVE_") || !com.sdvsync.BuildConfig.CBNX_LAB) { "Native SMAPI is unavailable in the isolated lab" }
             require(action != RootProfileAction.NATIVE_INSTALL_GUARD) { "Interactive native install guard required" }
-            val bytes = if (action == RootProfileAction.SYNC_LAUNCH || action == RootProfileAction.REFRESH || action == RootProfileAction.NATIVE_LAUNCH)
+            val bytes = if (action == RootProfileAction.SYNC_LAUNCH || action == RootProfileAction.REFRESH || action == RootProfileAction.NATIVE_LAUNCH || action == RootProfileAction.NATIVE_REFRESH)
                 requireNotNull(plan).encodeVerified() else plan?.encode() ?: ByteArray(0)
             val process = try {
                 ProcessBuilder(rootProfileCommand(action)).redirectErrorStream(true).start()

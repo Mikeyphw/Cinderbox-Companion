@@ -458,7 +458,8 @@ class GameDownloadManager(
             VerifiedReleaseAsset.verifyCached(cached, release, GitHubReleaseChecker.SMAPI_REPO)
             val activeContext = coroutineContext
             val count = SmapiTransactionalInstaller.install(
-                cached, dest, checkActive = { activeContext.ensureActive() }
+                cached, dest, checkActive = { activeContext.ensureActive() },
+                beforePromote = { requireStockSmapiSetup() }
             ) { name, completed ->
                 _smapiProgress.value = _smapiProgress.value.copy(
                     currentFile = "smapi-internal/$name",
@@ -626,7 +627,8 @@ class GameDownloadManager(
                 val activeContext = coroutineContext
                 val count = SmapiTransactionalInstaller.install(
                     smapiCacheFile, smapiDestDir,
-                    checkActive = { activeContext.ensureActive() }
+                    checkActive = { activeContext.ensureActive() },
+                beforePromote = { requireStockSmapiSetup() }
                 ) { name, completed ->
                     _progress.value = _progress.value.copy(
                         currentFile = "smapi-internal/$name",

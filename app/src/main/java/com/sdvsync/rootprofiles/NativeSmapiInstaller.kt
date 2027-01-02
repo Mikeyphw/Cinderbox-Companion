@@ -101,8 +101,7 @@ internal class NativeSmapiInstaller(private val context: Context) {
             }
             VerifiedReleaseAsset.verifyCached(archive, release, repo)
             val dest = CinderboxInstallationAdapter.location(InstallationLocation.LOADER)
-            // The root proof concerns the real production path, never a test/fixture layout.
-            require(dest.absolutePath == "/storage/emulated/0/StardewValley/smapi-internal")
+            // The production adapter supplies the loader path; isolated lab was refused above.
             val retain = File(dest.parentFile, ".smapi-internal.native-backup-${UUID.randomUUID()}")
             onEvent("phase", "native_installing")
             val activeContext = coroutineContext
