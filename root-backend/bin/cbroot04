@@ -261,10 +261,40 @@ namespace_gone() {
 check_idle_journal() {
     if [ -e "$meta/session" ] || [ -L "$meta/session" ]; then
         journal_read
-        if [ "$jboot" != "$boot" ]; then retire_journal
-        elif namespace_gone; then retire_journal
+        if [ "$jboot" != "$boot" ]; then retire_journal; emit recovery stale_boot
+        elif namespace_gone; then retire_journal; emit recovery stale_namespace
         else die SESSION_ACTIVE_OR_RECOVERY_REQUIRED; fi
     fi
+}
+# A metadata witness is a performance hint, never a new baseline. Only a
+# complete content snapshot can establish/update a baseline. If the platform
+# cannot batch stat, use full verification instead of assuming unchanged.
+stock_stamp() (
+    stamp_root=$1
+    stamp_list=$(mktemp "$work/stamp.XXXXXX") || return 1
+    stamp_rows=$(mktemp "$work/stamp.XXXXXX") || { rm "$stamp_list"; return 1; }
+    trap 'rm -f "$stamp_list" "$stamp_rows"' EXIT
+    timestamps=$(stat -c '%Y:%Z:%y:%z' "$stamp_root") || return 1
+    case "$timestamps" in *%*|*'?'*|'') return 1;; esac
+    find "$stamp_root" -print0 > "$stamp_list" || return 1
+    find "$stamp_root" -exec stat -c '%d:%i:%f:%s:%Y:%Z:%y:%z:%n' {} + > "$stamp_rows" 2>/dev/null || return 1
+    [ -s "$stamp_rows" ] || return 1
+    expected_rows=$(tr -cd '\000' < "$stamp_list" | wc -c | tr -d ' ')
+    observed_rows=$(wc -l < "$stamp_rows" | tr -d ' ')
+    num "$expected_rows" && [ "$expected_rows" = "$observed_rows" ] && [ "$expected_rows" -le 250001 ] || return 1
+    # Include the NUL-delimited name list to avoid ambiguous names in stat.
+    # A changed traversal order causes a conservative rescan, not a false hit.
+    stamp_a=$(digest "$stamp_list") || return 1
+    stamp_b=$(digest "$stamp_rows") || return 1
+    hex "$stamp_a" 64 && hex "$stamp_b" 64 || return 1
+    printf '%s%s' "$stamp_a" "$stamp_b" | sha256sum | awk '{print $1}'
+)
+store_stamp() {
+    hex "$2" 64 || return 0
+    if [ -e "$1" ] || [ -L "$1" ]; then root_file "$1" || die STAMP_PERMISSIONS; fi
+    stamp_tmp=$(mktemp "$work/stamp-publish.XXXXXX") || die STAMP_WRITE
+    printf '%s\n' "$2" > "$stamp_tmp"
+    mv "$stamp_tmp" "$1" || die STAMP_WRITE
 }
 # Snapshot only ordinary files/dirs, reject symlinks, special files, controls,
 # and nested mounts. Each snapshot is root-only; files are never chmod'ed here.
@@ -280,6 +310,7 @@ snapshot() (
         rel=${file#"$snaproot/"}
         safe_relative "$rel" || die UNSAFE_FILE_NAME
         count=$((count+1)); [ "$count" -le 250000 ] || die SNAPSHOT_LIMIT
+        if [ $((count%100)) = 0 ]; then emit files "scan:$count"; fi
         [ ! -L "$file" ] || die LINKED_MOD_ASSET
         if [ -d "$file" ]; then printf 'D\t-\t%s\n' "$rel" >> "$output"
         elif [ -f "$file" ]; then
@@ -316,14 +347,18 @@ merge_plan() {
 copy_slot() (
     destination=$1; upstream=$2; previous=$3; decisions=$4
     new_private_root_dir "$destination" 700 || die SLOT_CREATE
+    copied=0; bytes=0
+    # Resolve each immutable source root once; still check each actual path.
+    upstream_canonical=$(readlink -f "$upstream") || die COPY_SOURCE_LINKED
+    previous_canonical=
+    if [ -n "$previous" ]; then previous_canonical=$(readlink -f "$previous") || die COPY_SOURCE_LINKED; fi
     while IFS="$tab" read -r kind hash where rel; do
         safe_relative "$rel" || die UNSAFE_COPY_PATH
         dest=$destination/$rel
         [ ! -e "$dest" ] && [ ! -L "$dest" ] || die COPY_COLLISION
-        case "$where" in S) incoming_root=$upstream;; L) incoming_root=$previous;; *) die COPY_SOURCE;; esac
+        case "$where" in S) incoming_root=$upstream; canonical_root=$upstream_canonical;; L) incoming_root=$previous; canonical_root=$previous_canonical;; *) die COPY_SOURCE;; esac
         incoming=$incoming_root/$rel
         # Reject an ancestor alias (including a newly inserted symlink).
-        canonical_root=$(readlink -f "$incoming_root") || die COPY_SOURCE_LINKED
         [ ! -L "$incoming_root" ] && [ ! -L "$incoming" ] &&
             [ "$(readlink -f "$incoming")" = "$canonical_root/$rel" ] || die COPY_SOURCE_LINKED
         case "$kind" in
@@ -331,8 +366,10 @@ copy_slot() (
             F) [ -f "$incoming" ] && hex "$hash" 64 || die COPY_FILE
                 cat "$incoming" > "$dest" || die COPY_FILE
                 [ "$(digest "$dest")" = "$hash" ] || die SOURCE_CHANGED
-                bits=$(stat -c %a "$incoming") || die COPY_MODE
-                num "$bits" || die COPY_MODE
+                file_metadata=$(stat -c "%a:%s" "$incoming") || die COPY_MODE
+                bits=${file_metadata%%:*}; size=${file_metadata#*:}
+                num "$bits" && num "$size" || die COPY_MODE
+                bytes=$((bytes+size))
                 mode=600
                 # Owner execute only; not root/suid, not world-writable.
                 case "$bits" in *[1357][0-7][0-7]) mode=700;; esac;;
@@ -340,7 +377,10 @@ copy_slot() (
         esac
         chown "$uid:$uid" "$dest" && chmod "$mode" "$dest" && chcon "$label" "$dest" || die NEW_OBJECT_PERMISSIONS
         [ "$(stat -c '%u:%g:%a' "$dest")" = "$uid:$uid:$mode" ] && [ "$(context "$dest")" = "$label" ] || die NEW_OBJECT_PERMISSIONS
+        copied=$((copied+1))
+        if [ $((copied%100)) = 0 ]; then emit files "copy:$copied:$bytes"; fi
     done < "$decisions"
+    emit files "copy:$copied:$bytes"
     # The root of the new mod becomes app writable only after children finish.
     chown "$uid:$uid" "$destination" && chmod 700 "$destination" && chcon "$label" "$destination" || die NEW_SLOT_PERMISSIONS
     [ "$(stat -c '%u:%g:%a' "$destination")" = "$uid:$uid:700" ] && [ "$(context "$destination")" = "$label" ] || die NEW_SLOT_PERMISSIONS
@@ -352,12 +392,12 @@ read_plan() {
     [ "$(stat -c %s "$work/plan")" -le 2097152 ] || die PLAN_SIZE
     [ "$(tail -c 1 "$work/plan" | od -An -tu1 | tr -d ' \n')" = 10 ] || die PLAN_TERMINATOR
     IFS="$tab" read -r magic version profile extra < "$work/plan" || die PLAN_HEADER
-    [ "$magic" = CBROOT04 ] && [ "$version" = 1 ] && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
+    [ "$magic" = CBROOT04 ] && { [ "$version" = 1 ] || [ "$version" = 2 ]; } && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
     # Use literal component splitting instead of a slash-delimited regex
     # containing a slash inside a character class (Android awk rejects it).
-    awk -F '\t' '
+    awk -F '\t' -v fields="$((version+1))" '
         NR==1 {if(NF!=3)bad=1;next}
-        NF!=2||$1==""||$2==""||NR>10001 {bad=1;next}
+        NF!=fields||$1==""||$2==""||NR>10001 {bad=1;next}
         {duplicateId=seen[$1]++;duplicatePath=paths[$2]++;if(duplicateId||duplicatePath)bad=1}
         END {
             for(p in paths) {
@@ -371,8 +411,9 @@ read_plan() {
             if(bad)exit 2
         }' "$work/plan" || die PLAN_ROWS
     tail -n +2 "$work/plan" > "$work/rows"
-    while IFS="$tab" read -r id rel; do
+    while IFS="$tab" read -r id rel expected_manifest; do
         safe_id "$id" && safe_relative "$rel" || die PLAN_PATH
+        if [ "$version" = 2 ]; then hex "$expected_manifest" 64 || die PLAN_MANIFEST; fi
     done < "$work/rows"
 }
 stage_profile() {
@@ -388,8 +429,12 @@ stage_profile() {
         hex "$k" 64 && hex "$v" 32 && hex "$h" 64 && [ -z "$extra" ] || die CATALOG_FORMAT
     done < "$meta/catalog.tsv"
     : > "$work/changes"
-    imported=0; reused=0
-    while IFS="$tab" read -r id rel; do
+    imported=0; reused=0; completed=0
+    total=$(wc -l < "$work/rows" | tr -d " ")
+    num "$total" || die PLAN_ROWS
+    emit progress "$completed:$total:starting"
+    while IFS="$tab" read -r id rel expected_manifest; do
+        emit progress "$completed:$total:$id"
         # Keys are digest-based, never user-controlled filesystem segments.
         key=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
         hex "$key" 64 || die MOD_KEY
@@ -397,6 +442,7 @@ stage_profile() {
         [ -d "$upstream" ] && [ ! -L "$upstream" ] && [ "$(readlink -f "$upstream")" = "$upstream" ] || die SOURCE_MISSING_OR_ALIAS
         [ -f "$upstream/manifest.json" ] && [ ! -L "$upstream/manifest.json" ] || die SOURCE_MANIFEST
         manifest=$(digest "$upstream/manifest.json"); hex "$manifest" 64 || die SOURCE_MANIFEST
+        if [ "$version" = 2 ]; then [ "$manifest" = "$expected_manifest" ] || die SOURCE_MANIFEST_CHANGED; fi
         entry=$meta/entries/$key
         object=$library/objects/$key
         if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then new_root_dir "$entry" 700 || die ENTRY_CREATE; fi
@@ -412,19 +458,38 @@ stage_profile() {
             [ -d "$previous" ] && [ ! -L "$previous" ] && [ "$(stat -c %u "$previous")" = "$uid" ] &&
             [ "$(context "$previous")" = "$label" ] && root_file "$entry/$slot.tsv" || die ENTRY_IDENTITY
         fi
-        if [ -n "$previous" ] && [ "$mode" != refresh ]; then
+        witness=
+        if [ "$mode" = sync ] || [ "$mode" = refresh ] || [ -z "$previous" ]; then
+            witness=$(stock_stamp "$upstream") || witness=
+            if ! hex "$witness" 64; then witness=; fi
+        fi
+        fast=0
+        if [ -n "$previous" ] && [ "$mode" = prepare ]; then
             [ "$manifest" = "$oldmanifest" ] || { emit update_required "$id"; die REFRESH_REQUIRED; }
+            fast=1
+        elif [ -n "$previous" ] && [ "$mode" = sync ] && [ "$manifest" = "$oldmanifest" ] && [ -n "$witness" ]; then
+            if [ -e "$entry/$slot.stamp" ] || [ -L "$entry/$slot.stamp" ]; then
+                root_file "$entry/$slot.stamp" || die STAMP_PERMISSIONS
+                if [ "$(cat "$entry/$slot.stamp")" = "$witness" ]; then fast=1; fi
+            fi
+        fi
+        if [ "$fast" = 1 ]; then
             [ -f "$previous/manifest.json" ] && [ ! -L "$previous/manifest.json" ] &&
             [ "$(digest "$previous/manifest.json")" = "$oldmanifest" ] || die PRIVATE_MANIFEST_CHANGED
             chosen=$previous; reused=$((reused+1))
         else
-            # Import/refresh only; profile switch does not hash asset trees.
             snapshot "$upstream" "$work/upstream.tsv"
             if [ -n "$previous" ]; then
-                snapshot "$previous" "$work/private.tsv"
                 if cmp -s "$entry/$slot.tsv" "$work/upstream.tsv"; then
+                    [ -f "$previous/manifest.json" ] && [ ! -L "$previous/manifest.json" ] &&
+                        [ "$(digest "$previous/manifest.json")" = "$oldmanifest" ] || die PRIVATE_MANIFEST_CHANGED
                     chosen=$previous; reused=$((reused+1))
+                    # Migration/metadata-only change: content baseline is identical.
+                    if [ -n "$witness" ] && [ "$(stock_stamp "$upstream" || :)" = "$witness" ]; then
+                        store_stamp "$entry/$slot.stamp" "$witness"
+                    fi
                 else
+                    snapshot "$previous" "$work/private.tsv"
                     merge_plan "$entry/$slot.tsv" "$work/private.tsv" "$work/upstream.tsv" > "$work/decisions.raw" || { emit conflict "$id"; die UPDATE_CONFLICT_RETAINED; }
                     chosen=
                 fi
@@ -446,6 +511,9 @@ stage_profile() {
                 # Baseline is the upstream version, not the merged mutable files.
                 cp "$work/upstream.tsv" "$entry/$newslot.tsv" || die BASELINE_WRITE
                 chmod 600 "$entry/$newslot.tsv"
+                if [ -n "$witness" ] && [ "$(stock_stamp "$upstream" || :)" = "$witness" ]; then
+                    store_stamp "$entry/$newslot.stamp" "$witness"
+                fi
                 printf '%s\t%s\t%s\n' "$key" "$newslot" "$manifest" >> "$work/changes"
                 imported=$((imported+1))
             fi
@@ -454,6 +522,7 @@ stage_profile() {
         link=$source/m-$key
         ln -s "$chosen" "$link" && chcon -h "$label" "$link" || die PROFILE_LINK
         [ "$(context "$link")" = "$label" ] && [ "$(node "$link")" = "$(node "$chosen")" ] || die PROFILE_LINK
+        completed=$((completed+1)); emit progress "$completed:$total:$id"
     done < "$work/rows"
     require_stopped
     # Generation is the activation unit. Immutable links reference their exact
@@ -557,6 +626,7 @@ status_inside() {
 [ "$#" -ge 1 ] || die COMMAND
 command=$1; shift
 emit protocol 1
+emit backend root05
 case "$command" in
     status)
         [ "$#" = 0 ] || die COMMAND
@@ -572,13 +642,18 @@ case "$command" in
                 else nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _status; fi
             else emit status RECOVERY_REQUIRED; fi
         else emit status IDLE; fi;;
-    prepare|launch|refresh)
+    prepare|launch|sync_launch|refresh)
         [ "$#" = 0 ] || die COMMAND
         runtime; verify_apk; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
         library_verified || die LIBRARY_IDENTITY_CHANGED
         read_plan
-        if [ "$command" = refresh ]; then stage_profile refresh; else stage_profile prepare; fi
-        if [ "$command" = launch ]; then
+        if [ "$command" = sync_launch ]; then
+            [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+            stage_profile sync
+        elif [ "$command" = refresh ]; then stage_profile refresh
+        else stage_profile prepare; fi
+        if [ "$command" = launch ] || [ "$command" = sync_launch ]; then
+            emit phase activating
             require_stopped
             stock_safe || die STOCK_VIEW_CHANGED
             outside=$(node "$stock") || die STOCK_VIEW_CHANGED

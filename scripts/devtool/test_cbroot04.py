@@ -104,8 +104,11 @@ class Root04(unittest.TestCase):
             (mod/'config.json').write_text('default')
             (mod/'mod.dll').write_text('v1')
             plan = p/'plan'
-            def stage(profile, action):
-                plan.write_text(f'CBROOT04\t1\t{profile}\nfixture.mod\t.mod\n')
+            def stage(profile, action, witness=None):
+                if witness is None:
+                    plan.write_text(f'CBROOT04\t1\t{profile}\nfixture.mod\t.mod\n')
+                else:
+                    plan.write_text(f'CBROOT04\t2\t{profile}\nfixture.mod\t.mod\t{witness}\n')
                 return shell("""
                     meta="$1/meta"; stock="$1/stock"; library="$1/private"
                     uid=$(id -u); gid=$(id -g); label=fixture
@@ -128,18 +131,33 @@ class Root04(unittest.TestCase):
             (first/'cache').mkdir()
             (first/'cache'/'data').write_text('my cache')
             self.assertEqual(first, generation(stage('second', 'prepare')))
+            self.assertEqual(first, generation(stage('second', 'sync')))
+            before = (p/'meta'/'catalog.tsv').read_bytes()
+            wrong = stage('second', 'sync', h('wrong manifest'))
+            self.assertNotEqual(wrong.returncode,0)
+            self.assertIn('SOURCE_MANIFEST_CHANGED',wrong.stdout)
+            self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(),before)
+            manifest_witness = hashlib.sha256((mod/'manifest.json').read_bytes()).hexdigest()
+            self.assertEqual(first,generation(stage('second','sync',manifest_witness)))
             (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod","Version":"2"}')
             (mod/'mod.dll').write_text('v2')
             self.assertNotEqual(stage('second', 'prepare').returncode, 0)
-            second = generation(stage('second', 'refresh'))
+            second = generation(stage('second', 'sync'))
             self.assertNotEqual(first, second)
             self.assertEqual((second/'config.json').read_text(), 'my settings')
             self.assertEqual((second/'cache'/'data').read_text(), 'my cache')
             self.assertEqual((second/'mod.dll').read_text(), 'v2')
             self.assertEqual((first/'mod.dll').read_text(), 'v1')
+            # Same manifest, different asset: automatic sync still sees it.
+            (mod/'mod.dll').write_text('version-three-asset')
+            third = generation(stage('second', 'sync'))
+            self.assertNotEqual(second, third)
+            self.assertEqual((third/'mod.dll').read_text(), 'version-three-asset')
+            self.assertEqual((third/'config.json').read_text(), 'my settings')
+            self.assertEqual(third, generation(stage('second', 'sync')))
             pointer = (p/'meta'/'catalog.tsv').read_bytes()
             (mod/'config.json').write_text('upstream changed')
-            failed = stage('second', 'refresh')
+            failed = stage('second', 'sync')
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn('UPDATE_CONFLICT_RETAINED', failed.stdout)
             self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(), pointer)
@@ -269,6 +287,43 @@ class Root04(unittest.TestCase):
                          'final_cover=$(covering_mount)', '"$final_cover" != "$cover"', 'LAUNCH_COVER_CHANGED'):
             self.assertIn(required,final)
         self.assertIn('emit activation_guard PASS',final)
+
+    def test_root05_verified_manifest_and_metadata_witness(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d); (p/'work').mkdir()
+            stock=p/'stock'; stock.mkdir(); mod=stock/'mod'; mod.mkdir()
+            (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod"}')
+            (mod/'asset').write_text('a')
+            result=shell('work="$1/work"; stock_stamp "$1/stock/mod"',p)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            before=result.stdout.strip()
+            self.assertEqual(len(before),64)
+            (mod/'asset').write_text('different asset')
+            self.assertNotEqual(shell('work="$1/work"; stock_stamp "$1/stock/mod"',p).stdout.strip(),before)
+            plan=p/'plan'
+            def validate(line):
+                plan.write_text('CBROOT04\t2\tdefault\n'+line+'\n')
+                return shell('meta="$1"; new_root_dir(){ mkdir -m "$2" "$1"; }; read_plan < "$1/plan"',p)
+            self.assertEqual(validate('fixture.mod\tmod\t'+h('manifest')).returncode,0)
+            self.assertNotEqual(validate('fixture.mod\tmod').returncode,0)
+            self.assertNotEqual(validate('fixture.mod\tmod\tbad').returncode,0)
+            self.assertIn('[ "$manifest" = "$expected_manifest" ] || die SOURCE_MANIFEST_CHANGED',SOURCE.read_text())
+
+    def test_root05_uses_normal_profile_path_not_physical_worker(self):
+        vm=(ROOT/'app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt').read_text()
+        controls=(ROOT/'app/src/main/java/com/sdvsync/ui/screens/LocalProfileControls.kt').read_text()
+        client=(ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileClient.kt').read_text()
+        service=(ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileOperations.kt').read_text()
+        self.assertIn('RootWorkspacePolicy.edit(root, source, mods, requests)',vm)
+        self.assertIn('else dataStore.stageDeployment',vm)
+        self.assertIn('if (RootWorkspaceStore.observe(context).value.enabled) return',vm)
+        self.assertIn('RootEngineControls(model, state)',controls)
+        self.assertIn('encodeVerified()',client)
+        self.assertIn('onEvent(parts[1], parts[2])',client)
+        self.assertIn('START_NOT_STICKY',service)
+        self.assertIn('OperationNotifications.build',service)
+        self.assertIn('if (result.launched)',service)
+        self.assertIn('android:exported="false" android:foregroundServiceType="dataSync"',(ROOT/'app/src/main/AndroidManifest.xml').read_text())
 
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()

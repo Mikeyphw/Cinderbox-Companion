@@ -168,7 +168,7 @@ fun ApprovedModsScreen(
             reviewOpen = false
     }
 
-    val inventoryBusy = state.inventoryReconciling || state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
+    val inventoryBusy = state.rootOperationBusy || state.inventoryReconciling || state.isLoading || state.projectionPending || state.isPreparingBulkPreview || state.isApplyingBulkSelection || profileBusy || membershipRequest != null || state.profileRecoveryPending || state.profileTransitionActive || state.localModAction != null
     val toggleBlocked = state.inventoryReconciling || state.profileRecoveryPending || state.localModAction != null || state.isLoading ||
         state.isApplyingReview || state.isImportingArchive ||
         (!state.membershipApplying && inventoryBusy)
@@ -202,7 +202,6 @@ fun ApprovedModsScreen(
         contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (workspaceTab == null)
             item { CinderboxBrandTopBar(subtitle = "YOUR MOD LIBRARY", onOpenOperationCenter = onOpenOperationCenter) }
-        if (pane == ModsPane.INSTALLED) item { RootProfilesButton(state) }
         item {
             if (pane == ModsPane.INSTALLED) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("My Mods", color = Dark.Ink, style = MaterialTheme.typography.headlineSmall,

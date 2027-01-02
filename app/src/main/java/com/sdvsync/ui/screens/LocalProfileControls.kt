@@ -29,7 +29,7 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     var edit by remember { mutableStateOf<ProfileNameAction?>(null) }
     var deleting by remember { mutableStateOf<ModProfile?>(null) }
     fun act(action: suspend () -> Unit) {
-        if (busy || state.isApplyingBulkSelection || state.profileTransitionActive || state.inventoryReconciling) return
+        if (busy || state.rootOperationBusy || state.isApplyingBulkSelection || state.profileTransitionActive || state.inventoryReconciling) return
         busy = true; error = null
         scope.launch {
             try { action() }
@@ -39,11 +39,11 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
         }
     }
     androidx.activity.compose.BackHandler(enabled = busy) { /* Keep the reviewed transaction attached until completion. */ }
-    LaunchedEffect(busy, state.isApplyingBulkSelection, state.profileTransitionActive) {
-        onBusyChanged(busy || state.isApplyingBulkSelection || state.profileTransitionActive)
+    LaunchedEffect(busy, state.rootOperationBusy, state.isApplyingBulkSelection, state.profileTransitionActive) {
+        onBusyChanged(busy || state.rootOperationBusy || state.isApplyingBulkSelection || state.profileTransitionActive)
     }
-    LaunchedEffect(request, busy, state.isApplyingBulkSelection, state.profileTransitionActive, state.inventoryReconciling) {
-        if (request != null && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive && !state.inventoryReconciling) {
+    LaunchedEffect(request, busy, state.rootOperationBusy, state.isApplyingBulkSelection, state.profileTransitionActive, state.inventoryReconciling) {
+        if (request != null && !state.rootOperationBusy && !busy && !state.isApplyingBulkSelection && !state.profileTransitionActive && !state.inventoryReconciling) {
             onRequestConsumed()
             model.changeWorkspaceMembership(request.ids, request.enable, onComplete = onApplied)
         }
@@ -51,24 +51,25 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
     Column(Modifier.fillMaxWidth()) {
         if (showSelector) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                TextButton(onClick = { menu = true }, enabled = !busy && !state.inventoryReconciling && (!state.isApplyingBulkSelection || state.membershipApplying) && !state.profileRecoveryPending && (!state.profileTransitionActive || state.membershipApplying),
+                TextButton(onClick = { menu = true }, enabled = !busy && !state.rootOperationBusy && !state.inventoryReconciling && (!state.isApplyingBulkSelection || state.membershipApplying) && !state.profileRecoveryPending && (!state.profileTransitionActive || state.membershipApplying),
                     modifier = Modifier.testTag("cbfinal08.profile.switcher")) {
                     Icon(Icons.Outlined.Layers, "Active profile")
                     Spacer(Modifier.width(8.dp))
-                    Text(state.selectedProfileName, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(state.effectiveProfileName, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Switch profile")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     state.profiles.forEach { profile ->
-                        DropdownMenuItem(text = { Text(profile.name + if (profile.id == state.selectedProfileId) " (selected)" else "") },
+                        DropdownMenuItem(text = { Text(profile.name + if (profile.id == (if (state.rootWorkspace.enabled) state.rootWorkspace.selectedId else state.selectedProfileId)) " (selected)" else "") },
                             onClick = { menu = false; model.selectWorkspaceProfile(profile, onApplied) })
                     }
                     DropdownMenuItem(text = { Text("Manage profiles") }, onClick = { menu = false; manage = true })
                 }
             }
-            IconButton(onClick = { manage = true }, enabled = !busy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
+            IconButton(onClick = { manage = true }, enabled = !busy && !state.rootOperationBusy && !state.isApplyingBulkSelection, modifier = Modifier.testTag("cbfinal08.profile.manage")) { Icon(Icons.Outlined.Settings, "Manage profiles") }
         }
-        if (showSelector || state.deployment != null) {
+        if (showSelector) RootEngineControls(model, state)
+        if (!state.rootWorkspace.enabled && (showSelector || state.deployment != null)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (state.deploymentAutomatic) "Automatic deployment" else "Manual deployment",
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -118,22 +119,22 @@ internal fun LocalProfileControls(model: ModManagerViewModel, onAdvanced: () -> 
                     items(state.profiles, key = { it.id }) { profile ->
                         Text(profile.name + if (profile.id == state.activeProfileId) " · Current" else "",
                             style = MaterialTheme.typography.titleSmall)
-                        Text("${profile.enabledModIds.size} enabled mods", style = MaterialTheme.typography.bodySmall)
+                        Text("${(if (state.rootWorkspace.enabled) state.rootWorkspace.membership[profile.id] ?: profile.enabledModIds else profile.enabledModIds).size} enabled mods", style = MaterialTheme.typography.bodySmall)
                         Row {
                             IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null, onClick = { edit = ProfileNameAction("Duplicate", profile.name.take(70) + " copy", profile, false) }) { Icon(Icons.Outlined.ContentCopy, "Copy ${profile.name}") }
                             IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null && !profile.isProtected, onClick = { edit = ProfileNameAction("Rename", profile.name, profile, true) }) { Icon(Icons.Outlined.Edit, "Rename ${profile.name}") }
-                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null && !profile.isProtected,
+                            IconButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null && !profile.isProtected && (!state.rootWorkspace.enabled || profile.id != state.activeProfileId),
                                 onClick = { deleting = profile }) { Icon(Icons.Outlined.DeleteOutline, "Delete ${profile.name}") }
                         }
                     }
                 }
                 Row {
                     TextButton(enabled = !busy && !state.isApplyingBulkSelection && state.deployment == null, onClick = { edit = ProfileNameAction("New profile", "", null, false) }) { Text("New profile") }
-                    TextButton(enabled = !busy && !state.isApplyingBulkSelection, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
+                    TextButton(enabled = !busy && !state.rootOperationBusy && !state.rootWorkspace.enabled && !state.isApplyingBulkSelection, onClick = { manage = false; onAdvanced() }) { Text("Import / export") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(state.autoEnableNewMods, { value -> act { model.setAutoEnableNewMods(value) } }, enabled = !busy && !state.isApplyingBulkSelection)
-                    Text("Automatically enable newly installed mods")
+                    Text(if (state.rootWorkspace.enabled) "Automatically enable new stock mods" else "Automatically enable newly installed mods")
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

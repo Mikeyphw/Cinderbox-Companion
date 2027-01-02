@@ -5,7 +5,7 @@ import kotlinx.coroutines.withContext
 
 internal enum class RootProfileAction(val command: String, val needsPlan: Boolean) {
     STATUS("status", false), PREPARE("prepare", true), REFRESH("refresh", true),
-    LAUNCH("launch", true), RECOVER("recover", false)
+    LAUNCH("launch", true), SYNC_LAUNCH("sync_launch", true), RECOVER("recover", false)
 }
 
 internal data class RootProfileResult(val code: Int, val fields: Map<String, String>, val output: String) {
@@ -15,13 +15,14 @@ internal data class RootProfileResult(val code: Int, val fields: Map<String, Str
         when (error) {
             "APP_PARENT", "APP_PARENT_ALIAS", "APP_PARENT_MCS" -> "Cinderbox private storage is not accessible or its identity could not be verified in the root mount namespace. No permissions were changed."
             "APK_CHANGED_REQUALIFY" -> "Cinderbox was updated. Root launch is blocked until the new APK is qualified. Your private library is retained."
+            "ROOT05_MODULE_REQUIRED" -> "Update the KernelSU module to CB-ROOT05 before launching."
             "STOP_CINDERBOX_FIRST" -> "Close Cinderbox completely before preparing or launching a root profile."
             "REFRESH_REQUIRED" -> "The stock mod version changed. Use Refresh private library before launching."
             "UPDATE_CONFLICT_RETAINED" -> "Both the private mod and its stock update changed the same file. Both copies are retained; nothing was published."
             "BUSY_OR_FLOCK_UNAVAILABLE" -> "Root backend is busy or kernel locking is unavailable."
             "SESSION_ACTIVE_OR_RECOVERY_REQUIRED" -> "Previous root session still exists. Stop it safely or recover before launching."
             "LIBRARY_IDENTITY_CHANGED", "LIBRARY_PERMISSIONS_CHANGED" -> "Private library ownership, label or identity changed. No files were relabeled."
-            else -> "Root backend refused: $error"
+            else -> "Root backend refused: " + (fields["first_error"] ?: error)
         }
     } ?: if (success) {
         if (launched) "Root profile active. You can press Play in Cinderbox."
@@ -43,10 +44,12 @@ internal fun rootProfileCommand(action: RootProfileAction): List<String> = listO
 /** Explicit calls only. No root access is requested by screen composition or app startup.
  * The module accepts a bounded TSV over stdin, never a command from the UI. */
 internal class RootProfileClient {
-    suspend fun run(action: RootProfileAction, plan: RootProfilePlan? = null): RootProfileResult =
+    suspend fun run(action: RootProfileAction, plan: RootProfilePlan? = null,
+                    onEvent: (String, String) -> Unit = { _, _ -> }): RootProfileResult =
         withContext(Dispatchers.IO) {
             require(action.needsPlan == (plan != null))
-            val bytes = plan?.encode() ?: ByteArray(0)
+            val bytes = if (action == RootProfileAction.SYNC_LAUNCH || action == RootProfileAction.REFRESH)
+                requireNotNull(plan).encodeVerified() else plan?.encode() ?: ByteArray(0)
             val process = try {
                 ProcessBuilder(rootProfileCommand(action)).redirectErrorStream(true).start()
             } catch (e: Exception) {
@@ -68,12 +71,20 @@ internal class RootProfileClient {
                                 // versions fail closed rather than being silently overridden.
                                 if (parts[1] == "protocol" && fields["protocol"] != null && fields["protocol"] != parts[2])
                                     fields["error"] = "PROTOCOL_MISMATCH"
-                                else fields[parts[1]] = parts[2]
+                                else {
+                                    if (parts[1] == "error" && fields["error"] != null)
+                                        fields.putIfAbsent("first_error", fields.getValue("error"))
+                                    fields[parts[1]] = parts[2]
+                                    onEvent(parts[1], parts[2])
+                                }
                             }
                         }
                     }
                 }
-                RootProfileResult(process.waitFor(), fields, buffer.toString())
+                val code = process.waitFor()
+                if (action == RootProfileAction.SYNC_LAUNCH && fields["backend"] != "root05" && fields["error"] == "COMMAND")
+                    fields["error"] = "ROOT05_MODULE_REQUIRED"
+                RootProfileResult(code, fields, buffer.toString())
             } catch (e: Exception) {
                 RootProfileResult(-1, fields, buffer.append(e.message.orEmpty().take(1024)).toString())
             }

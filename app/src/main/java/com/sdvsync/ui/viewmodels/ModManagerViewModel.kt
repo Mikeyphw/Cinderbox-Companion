@@ -9,6 +9,12 @@ import androidx.lifecycle.viewModelScope
 import com.sdvsync.installation.InstallationLayoutEvents
 import com.sdvsync.logging.AppLogger
 import com.sdvsync.mods.WorkspaceDeployment
+import com.sdvsync.rootprofiles.RootWorkspaceSelection
+import com.sdvsync.rootprofiles.RootWorkspaceStore
+import com.sdvsync.rootprofiles.RootWorkspacePolicy
+import com.sdvsync.rootprofiles.RootProfileOperations
+import com.sdvsync.rootprofiles.RootProfileAction
+import com.sdvsync.rootprofiles.RootProfilePlan
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.LocalFolderGrouping
 import com.sdvsync.mods.LocalFolderHierarchy
@@ -195,6 +201,8 @@ data class ModManagerState(
     val activeProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
     val selectedProfileId: String = ProfileWorkspacePolicy.DEFAULT_ID,
     val selectedProfileName: String = "Default",
+    val rootWorkspace: RootWorkspaceSelection = RootWorkspaceSelection(),
+    val rootOperationBusy: Boolean = false,
     val deployment: WorkspaceDeployment? = null,
     val deploymentAutomatic: Boolean = true,
     val deploymentUndoAvailable: Boolean = false,
@@ -209,6 +217,17 @@ data class ModManagerState(
     val profileMessage: String? = null,
     val pendingPortableProfile: PortableProfileReview? = null
 ) {
+    val rootProfile: ModProfile? get() = if (rootWorkspace.enabled) rootWorkspace.profile(profiles) else null
+    val effectiveProfileName: String get() = if (rootWorkspace.enabled) rootProfile?.name ?: "Select root profile" else selectedProfileName
+    fun effectiveEnabled(mod: InstalledMod): Boolean = if (rootWorkspace.enabled)
+        rootProfile?.enabledModIds?.contains(ModSelectionPolicy.normalized(mod.manifest.uniqueID)) == true
+        else pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled
+    internal fun effectiveMembership(): Map<String, Boolean> {
+        if (!rootWorkspace.enabled) return pendingMembership
+        val ids = rootProfile?.enabledModIds.orEmpty()
+        return installedMods.associate { ModSelectionPolicy.normalized(it.manifest.uniqueID).let { id -> id to (id in ids) } }
+    }
+
     internal fun matchesReceipt(receipt: ModReviewQueue.Receipt): Boolean =
         pendingReceiptReady && pendingJobId == receipt.jobId && pendingDigest == receipt.sha256 &&
             pendingModId == receipt.modId && pendingFileId == receipt.fileId &&
@@ -390,6 +409,7 @@ class ModManagerViewModel(
         values.firstOrNull { it.name == listPrefs.getString(key, null) } ?: default
     private val _state = MutableStateFlow(ModManagerState(
         autoEnableNewMods = ProfileInstallPreference.autoEnable(context),
+        rootWorkspace = RootWorkspaceStore.observe(context).value,
         sortOrder = savedEnum("sort", ModSortOrder.entries, ModSortOrder.NAME),
         sortReversed = listPrefs.getBoolean("reverse", false),
         groupBySort = listPrefs.getBoolean("group", false),
@@ -415,6 +435,19 @@ class ModManagerViewModel(
     val state: StateFlow<ModManagerState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            RootWorkspaceStore.observe(context).collect { root ->
+                if (_state.value.rootWorkspace != root) {
+                    _state.update { it.copy(rootWorkspace = root, profileMessage = null) }
+                    updateDisplayedMods()
+                }
+            }
+        }
+        viewModelScope.launch {
+            RootProfileOperations.state.collect { operation ->
+                _state.update { it.copy(rootOperationBusy = operation.busy) }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 dataStore.modMetadata.collect { metadata ->
@@ -441,6 +474,7 @@ class ModManagerViewModel(
                     val active = selected.profiles.single { it.id == selected.activeId }
                     val desired = selected.profiles.single { it.id == selected.desired.profileId }
                     val oldOverlay = _state.value.pendingMembership
+                    val oldRootProfile = _state.value.rootProfile
                     kotlinx.coroutines.withContext(Dispatchers.Default) {
                         _state.update { state -> state.copy(profiles = selected.profiles, activeProfileId = active.id,
                             activeProfileName = active.name, selectedProfileId = desired.id, selectedProfileName = desired.name,
@@ -451,7 +485,7 @@ class ModManagerViewModel(
                             } }.orEmpty(),
                             profileRecoveryPending = selected.pending && !live, profileTransitionActive = live) }
                     }
-                    if (oldOverlay != _state.value.pendingMembership) updateDisplayedMods()
+                    if (oldOverlay != _state.value.pendingMembership || oldRootProfile != _state.value.rootProfile) updateDisplayedMods()
                     if (localInventoryVisible.get() && selected.deployment?.error == null) startDeploymentWorker()
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -2178,6 +2212,7 @@ class ModManagerViewModel(
 
     suspend fun switchAdvancedLoadout(plan: LoadoutPlan, stopped: Boolean, undo: ProfileSwitchReceipt? = null): Int =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
+            check(!RootWorkspaceStore.observe(context).value.enabled) { "Switch to stock storage before physical deployment" }
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_PROFILE)
             try {
                 check(dataStore.profileSelection.first().deployment == null) { "Finish pending profile deployment first" }
@@ -2288,7 +2323,7 @@ class ModManagerViewModel(
         expectedScope: String? = fileManager.verifiedInventoryScope(), expectedFolder: String? = null,
         expectedInstances: Map<String, String>? = null) {
         val state = _state.value
-        if (state.profileRecoveryPending || state.inventoryReconciling || _organization.value.committing ||
+        if (state.rootOperationBusy || RootProfileOperations.state.value.busy || state.profileRecoveryPending || state.inventoryReconciling || _organization.value.committing ||
             (!state.membershipApplying && (state.isApplyingBulkSelection || state.profileTransitionActive || state.isApplyingReview ||
                 state.isImportingArchive)) || state.localModAction != null) { onComplete(); return }
         viewModelScope.launch {
@@ -2312,7 +2347,18 @@ class ModManagerViewModel(
                             }
                             val selected = dataStore.ensureDefaultProfile(ProfileWorkspacePolicy.enabled(mods).filter(AdvancedLoadoutPolicy::validId).toSet())
                             check(selected.seeded)
-                            dataStore.stageDeployment(scope, profileId, requests, mods)
+                            if (RootWorkspaceStore.observe(context).value.enabled) {
+                                check(!selected.pending && selected.deployment == null && !RootProfileOperations.state.value.busy) {
+                                    "Finish the current storage operation first"
+                                }
+                                RootWorkspaceStore.update(context) { root ->
+                                    check(root.enabled)
+                                    val source = selected.profiles.singleOrNull { it.id == (profileId ?: root.selectedId) }
+                                        ?: error("Select an existing root profile")
+                                    if (profileId != null) RootWorkspacePolicy.select(root, source, mods)
+                                    else RootWorkspacePolicy.edit(root, source, mods, requests)
+                                }
+                            } else dataStore.stageDeployment(scope, profileId, requests, mods)
                             _state.update { it.copy(membershipErrors = it.membershipErrors - requests.keys, profileMessage = null) }
                         }
                     }
@@ -2335,6 +2381,60 @@ class ModManagerViewModel(
         stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, {}, scope)
     }
 
+    fun setRootEngine(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                deploymentGestures.withLock {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val current = _state.value
+                        check(!RootProfileOperations.state.value.busy && !current.profileRecoveryPending &&
+                            !current.profileTransitionActive && !current.isApplyingBulkSelection &&
+                            !current.isApplyingReview && !current.isImportingArchive &&
+                            current.deployment == null && !_organization.value.committing) { "Finish the current operation first" }
+                        val selected = dataStore.profileSelection.first()
+                        check(!selected.pending && selected.deployment == null)
+                        RootWorkspaceStore.update(context) { root ->
+                            if (!enabled) root.copy(enabled = false)
+                            else {
+                                val previous = root.selectedId ?: context.getSharedPreferences("root_profiles", Context.MODE_PRIVATE)
+                                    .getString("profile", null)
+                                val p = selected.profiles.singleOrNull { it.id == previous }
+                                    ?: selected.profiles.single { it.id == selected.desired.profileId }
+                                RootWorkspacePolicy.select(root.copy(enabled = true), p, current.installedMods)
+                            }
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { _state.update { it.copy(profileMessage = e.message ?: "Storage engine change refused") } }
+        }
+    }
+
+    internal fun runRootOperation(action: RootProfileAction) {
+        viewModelScope.launch {
+            try {
+                deploymentGestures.withLock {
+                    val current = _state.value
+                    check(current.rootWorkspace.enabled && !RootProfileOperations.state.value.busy) { "Root engine not ready" }
+                    val plan = if (action.needsPlan) kotlinx.coroutines.withContext(Dispatchers.Default) {
+                        check(!current.isLoading && !current.inventoryReconciling && current.error == null &&
+                            !current.profileTransitionActive && !current.profileRecoveryPending &&
+                            !current.isApplyingBulkSelection && !current.isApplyingReview && !current.isImportingArchive &&
+                            current.deployment == null && current.localModAction == null && !_organization.value.committing) {
+                            "Wait for verified inventory and current operations"
+                        }
+                        check(current.folderScope != null && current.folderScope == fileManager.verifiedInventoryScope()) {
+                            "Refresh local Mods before launching"
+                        }
+                        RootProfilePlan.from(requireNotNull(RootWorkspaceStore.observe(context).value.profile(current.profiles)) { "Select a root profile" }, current.installedMods)
+                    } else null
+                    check(RootProfileOperations.start(context, action, plan)) { "Could not start root operation" }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { _state.update { it.copy(profileMessage = e.message ?: "Root operation refused") } }
+        }
+    }
+
     fun setAutomaticDeployment(value: Boolean) = deploymentAction { dataStore.setDeploymentAutomatic(value) }
     fun applyPendingDeployment() = deploymentAction { dataStore.requestDeployment() }
     fun discardPendingDeployment() = deploymentAction { dataStore.discardDeployment() }
@@ -2343,6 +2443,7 @@ class ModManagerViewModel(
     }
 
     private fun deploymentAction(action: suspend () -> Unit) {
+        if (RootWorkspaceStore.observe(context).value.enabled) return
         viewModelScope.launch {
             try {
                 deploymentGestures.withLock { action() }
@@ -2353,6 +2454,7 @@ class ModManagerViewModel(
     }
 
     private fun startDeploymentWorker() {
+        if (RootWorkspaceStore.observe(context).value.enabled) return
         if (deploymentWorker?.isActive == true) return
         deploymentWorker = viewModelScope.launch {
             try {
@@ -2361,6 +2463,7 @@ class ModManagerViewModel(
                 while (true) {
                     val selected = dataStore.profileSelection.first()
                     val draft = selected.deployment ?: break
+                    if (RootWorkspaceStore.observe(context).value.enabled) break
                     val state = _state.value
                     if (!draft.applyRequested || selected.pending || state.inventoryReconciling || state.isLoading ||
                         state.isApplyingReview || state.isImportingArchive || state.localModAction != null ||
@@ -2440,6 +2543,7 @@ class ModManagerViewModel(
 
     suspend fun applyWorkspaceProfile(review: WorkspaceProfileReview, stopped: Boolean): Int =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
+            check(!RootWorkspaceStore.observe(context).value.enabled) { "Switch to stock storage before physical deployment" }
             workspaceProfileLock.withLock {
                 workspaceProfileActive.value = true
                 try {
@@ -2487,7 +2591,9 @@ class ModManagerViewModel(
 
     suspend fun createWorkspaceProfile(name: String, copyFrom: ModProfile? = null): ModProfile =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            val profile = ModProfile(PortableProfileCodec.checkedName(name), copyFrom?.enabledModIds.orEmpty())
+            val root = RootWorkspaceStore.observe(context).value
+            val ids = copyFrom?.let { if (root.enabled) root.membership[it.id] ?: it.enabledModIds else it.enabledModIds }.orEmpty()
+            val profile = ModProfile(PortableProfileCodec.checkedName(name), ids)
             if (copyFrom == null) dataStore.saveProfile(profile)
             else dataStore.duplicateProfile(copyFrom, profile)
             profile
@@ -2496,6 +2602,7 @@ class ModManagerViewModel(
     suspend fun deleteWorkspaceProfile(profile: ModProfile) {
         val selected = dataStore.profileSelection.first()
         if (selected.activeId == profile.id) {
+            check(!RootWorkspaceStore.observe(context).value.enabled) { "Switch to stock storage before deleting its active profile" }
             val scope = requireNotNull(fileManager.verifiedInventoryScope()) { "Refresh local inventory first" }
             dataStore.stageActiveProfileDeletion(profile, scope)
             startDeploymentWorker()
@@ -2632,6 +2739,7 @@ class ModManagerViewModel(
         ModCompatibility.preview(_state.value.installedMods, profile)
 
     fun applyProfile(profile: ModProfile, plan: LoadoutPlan, stopped: Boolean) {
+        if (RootWorkspaceStore.observe(context).value.enabled) { _state.update { it.copy(profileMessage = "Switch to stock storage before physical deployment") }; return }
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isApplyingProfile = true) }
             try {
@@ -2664,7 +2772,7 @@ class ModManagerViewModel(
     }
 
     private fun projectionInputs(state: ModManagerState) = listOf(
-        state.installedMods, state.pendingMembership, state.updates, state.compatibilityIssues, state.filter,
+        state.installedMods, state.pendingMembership, state.rootWorkspace, state.rootProfile, state.updates, state.compatibilityIssues, state.filter,
         state.folderGrouping, state.folderScope, state.physicalCategories, state.folderExpansion,
         state.searchQuery, state.searchFields, state.updatableOnly, state.groupMode, state.sortOrder, state.sortReversed, state.groupBySort,
         state.recordedInstallDates.takeIf { state.sortOrder == ModSortOrder.INSTALLED }, state.error

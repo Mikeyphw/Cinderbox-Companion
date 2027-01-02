@@ -12,13 +12,14 @@ internal object LocalLibraryProjection {
     fun project(state: ModManagerState, checkpoint: () -> Unit = {}): Result {
         checkpoint()
         var mods = state.installedMods
+        val membership = state.effectiveMembership()
 
         val attention = state.updates.keys.map(ModSelectionPolicy::normalized).toSet()
         // Filter
         mods = when (state.filter) {
             ModFilter.ALL -> mods
-            ModFilter.ENABLED -> mods.filter { state.pendingMembership[ModSelectionPolicy.normalized(it.manifest.uniqueID)] ?: it.enabled }
-            ModFilter.DISABLED -> mods.filter { !(state.pendingMembership[ModSelectionPolicy.normalized(it.manifest.uniqueID)] ?: it.enabled) }
+            ModFilter.ENABLED -> mods.filter { membership[ModSelectionPolicy.normalized(it.manifest.uniqueID)] ?: it.enabled }
+            ModFilter.DISABLED -> mods.filter { !(membership[ModSelectionPolicy.normalized(it.manifest.uniqueID)] ?: it.enabled) }
             ModFilter.HAS_UPDATE -> mods.filter { mod -> ModSelectionPolicy.normalized(mod.manifest.uniqueID) in attention }
             ModFilter.HAS_CONFIG -> mods.filter { it.hasConfig == true }
         }
@@ -49,7 +50,7 @@ internal object LocalLibraryProjection {
         } else null
         checkpoint()
         val folderProjection = LocalFolderHierarchy.project(fullSort?.mods ?: state.installedMods, mods,
-            state.physicalCategories, state.folderGrouping, state.pendingMembership, attention,
+            state.physicalCategories, state.folderGrouping, membership, attention,
             fullSort?.sectionStarts ?: result.sectionStarts, state.folderExpansion, state.searchQuery.isNotBlank(),
             state.searchQuery.isBlank() && state.filter == ModFilter.ALL && !state.updatableOnly && state.groupMode == ModGroupMode.ALL)
         checkpoint()
