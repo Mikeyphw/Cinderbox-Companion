@@ -52,7 +52,8 @@ class CompactSelection(unittest.TestCase):
         self.assertIn("presentation.desired", body)
         self.assertIn("contentPackHostName ?: host.uniqueID", body)
         scroll = read("ui/screens/LocalLibraryScroll.kt")
-        self.assertIn("currentKeys[saved.key]", scroll)
+        self.assertIn("capturedRows.indexOfFirst", scroll)
+        self.assertIn("withContext(Dispatchers.Default)", scroll)
         self.assertIn("scroll.isScrollInProgress", scroll)
         self.assertIn("model.saveLocalViewport(scope, surface, position)", scroll)
 

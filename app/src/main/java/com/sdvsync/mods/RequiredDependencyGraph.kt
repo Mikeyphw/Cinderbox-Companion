@@ -20,7 +20,8 @@ internal class RequiredDependencyGraph(private val mods: List<InstalledMod>) {
         .groupBy({ it.first }, { it.second })
 
     data class Result(val changes: Map<String, Boolean>, val errors: Map<String, String>,
-                      val unchangedPrerequisites: Set<String>, val warnings: List<String>)
+                      val unchangedPrerequisites: Set<String>, val warnings: List<String>,
+                      val resolvedEnabled: Set<String> = emptySet())
 
     /** Stable topological walk; residual nodes represent a cycle or dependence on one. */
     internal fun order(nodes: Set<String>): Pair<List<String>, Set<String>> {
@@ -65,9 +66,35 @@ internal class RequiredDependencyGraph(private val mods: List<InstalledMod>) {
         return null
     }
 
+    private fun enableProblem(id: String, disabled: Set<String>, normalized: Map<String, Boolean>): String? =
+        problem(id) ?: pathProblem(id, true) ?: if (id in disabled || normalized[id] == false)
+            "Required mod is being disabled: $id" else forward[id].orEmpty().entries.firstNotNullOfOrNull { (dep, declarations) ->
+                val provider = groups[dep]?.singleOrNull()
+                if (provider == null) problem(dep) else declarations.firstNotNullOfOrNull { edge ->
+                    edge.minimumVersion?.let { minimum ->
+                        if (ModCompatibility.atLeast(provider.manifest.version, minimum) != true)
+                            "$id requires $dep ≥ $minimum (installed ${provider.manifest.version})" else null
+                    }
+                }
+            }
+
+    /** A valid whole-profile target has one closure, one ordering, and at most
+     * one compatibility audit. Invalid targets retain the original per-root
+     * diagnostics and partial-resolution semantics. */
+    private fun resolveValidTarget(normalized: Map<String, Boolean>): Result? {
+        val nodes = prerequisiteClosure(normalized.keys)
+        if (nodes.any { enableProblem(it, emptySet(), normalized) != null }) return null
+        val (ordered, cycles) = order(nodes)
+        if (cycles.isNotEmpty()) return null
+        if (nodes.any { it in optionalParticipants } && ModCompatibility.audit(mods, nodes).any { it.blocking }) return null
+        val changes = ordered.filter { groups[it]?.singleOrNull()?.enabled == false }.associateWith { true }
+        return Result(changes, emptyMap(), nodes - changes.keys, emptyList(), nodes)
+    }
+
     fun resolve(requests: Map<String, Boolean>, targetOnly: Boolean = false): Result {
         val normalized = requests.entries.groupBy { AdvancedLoadoutPolicy.key(it.key) }
             .mapValues { (_, entries) -> entries.all { it.value } }
+        if (targetOnly && normalized.values.all { it }) resolveValidTarget(normalized)?.let { return it }
         val changes = linkedMapOf<String, Boolean>()
         val errors = linkedMapOf<String, String>()
         // A disable wins over an enable in the same batch. Later batches may reverse it.
@@ -86,22 +113,12 @@ internal class RequiredDependencyGraph(private val mods: List<InstalledMod>) {
         }
         val enabled = linkedSetOf<String>()
         val actual = if (targetOnly) emptySet() else mods.filter { it.enabled }.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet()
-        val baseline = if (optionalParticipants.isNotEmpty()) ModCompatibility.audit(mods, actual - disabled).filter { it.blocking }.toSet() else emptySet()
+        val baseline = if (optionalParticipants.isNotEmpty() && normalized.values.any { it }) ModCompatibility.audit(mods, actual - disabled).filter { it.blocking }.toSet() else emptySet()
         for ((root, _) in normalized.filterValues { it }.toSortedMap()) {
             if (root in enabled) continue
             val nodes = closure(root) { forward[it].orEmpty().keys }
-            val error = nodes.firstNotNullOfOrNull { id ->
-                problem(id) ?: pathProblem(id, true) ?: if (id in disabled || normalized[id] == false) "Required mod is being disabled: $id" else
-                    forward[id].orEmpty().entries.firstNotNullOfOrNull { (dep, declarations) ->
-                        val provider = groups[dep]?.singleOrNull()
-                        if (provider == null) problem(dep) else declarations.firstNotNullOfOrNull { edge ->
-                            edge.minimumVersion?.let { minimum ->
-                                if (ModCompatibility.atLeast(provider.manifest.version, minimum) != true)
-                                    "$id requires $dep ≥ $minimum (installed ${provider.manifest.version})" else null
-                            }
-                        }
-                    }
-            } ?: if (order(nodes).second.isNotEmpty()) "Required dependency cycle involving $root" else null
+            val error = nodes.firstNotNullOfOrNull { id -> enableProblem(id, disabled, normalized) }
+                ?: if (order(nodes).second.isNotEmpty()) "Required dependency cycle involving $root" else null
             val activeProblem = if (error == null && nodes.any { it in optionalParticipants }) {
                 ModCompatibility.audit(mods, (actual - disabled) + enabled + nodes)
                     .firstOrNull { it.blocking && it !in baseline }
@@ -114,7 +131,7 @@ internal class RequiredDependencyGraph(private val mods: List<InstalledMod>) {
             if (groups[id]?.singleOrNull()?.enabled == false) changes[id] = true
         }
         return Result(changes, errors, enabled - changes.keys,
-            if (disableCycles.isEmpty()) emptyList() else listOf("Required dependency cycle: affected enabled mods are being disabled together"))
+            if (disableCycles.isEmpty()) emptyList() else listOf("Required dependency cycle: affected enabled mods are being disabled together"), enabled)
     }
 
     private fun pathProblem(id: String, enable: Boolean): String? {

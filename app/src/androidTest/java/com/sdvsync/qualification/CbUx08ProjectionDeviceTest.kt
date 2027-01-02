@@ -35,16 +35,17 @@ class CbUx08ProjectionDeviceTest {
                 "projection_collapsed" to state.copy(folderExpansion = FolderExpansion(false)),
                 "projection_pending" to state.copy(pendingMembership = (0..3).associate { CbUx08Fixtures.id(it) to true }, filter = ModFilter.ENABLED)
             )
+            val cache = LocalLibraryProjection.Cache()
             for ((metric, input) in variants) {
                 val expected = LocalLibraryProjection.project(input)
                 if (metric == "projection_warm") assertEquals(size, expected.folderProjection.visibleMods.size)
                 if (metric == "projection_search") assertTrue(expected.mods.isNotEmpty() && expected.mods.size < size)
                 if (metric == "projection_collapsed") assertTrue(expected.folderProjection.visibleMods.isEmpty())
                 if (metric == "projection_pending") assertEquals(size, expected.mods.size)
-                repeat(5) { LocalLibraryProjection.project(input) }
+                repeat(5) { LocalLibraryProjection.project(input, cache) }
                 var result = expected
                 val samples = List(100) {
-                    CbUx08Evidence.elapsedUs { result = LocalLibraryProjection.project(input) }
+                    CbUx08Evidence.elapsedUs { result = LocalLibraryProjection.project(input, cache) }
                 }
                 assertEquals(expected, result)
                 CbUx08Evidence.samples(size, metric, samples, JSONObject()
@@ -64,7 +65,7 @@ class CbUx08ProjectionDeviceTest {
             CbUx08Evidence.samples(size, "dependency_gesture_cpu", gestures, JSONObject().put("closure", closure.size))
             val profiles = List(30) {
                 CbUx08Evidence.elapsedUs {
-                    assertEquals(closure, WorkspaceDeploymentPolicy.difference(rows, desired + closure).changes.keys)
+                    assertEquals(closure, WorkspaceDeploymentPolicy.difference(rows, desired + closure, graph).changes.keys)
                 }
             }
             CbUx08Evidence.samples(size, "profile_difference_cpu", profiles, JSONObject().put("changed", closure.size))

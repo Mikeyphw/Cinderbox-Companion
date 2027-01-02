@@ -23,7 +23,7 @@ class HierarchyContract(unittest.TestCase):
         source = read("mods/LocalFolderHierarchy.kt")
         for forbidden in ("java.io", "listFiles(", "ModFileManager", "dataStore", "android."):
             self.assertNotIn(forbidden, source)
-        self.assertLess(source.index("for (mod in all)"), source.index("for (mod in matching)"))
+        self.assertLess(source.index("for ((index, mod) in all.withIndex())"), source.index("for ((index, mod) in matching.withIndex())"))
         self.assertIn("byId[key]?.size == 1", source)
         self.assertIn("revealMatches || expansion.expanded", source)
         self.assertIn("LocalFolderGrouping.HOST", source)

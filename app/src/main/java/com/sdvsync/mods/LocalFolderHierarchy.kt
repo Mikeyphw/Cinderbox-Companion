@@ -47,8 +47,11 @@ object LocalFolderHierarchy {
     fun project(all: List<InstalledMod>, matching: List<InstalledMod>, physicalCategories: Set<String>,
         grouping: LocalFolderGrouping, pending: Map<String, Boolean>, updates: Set<String>,
         sections: Map<String, String>, expansion: FolderExpansion, revealMatches: Boolean,
-        includeEmpty: Boolean): LocalFolderProjection {
-        if (grouping == LocalFolderGrouping.NONE) return LocalFolderProjection(matching.map { LocalFolderRow.Mod(it, 0) })
+        includeEmpty: Boolean, checkpoint: () -> Unit = {}): LocalFolderProjection {
+        if (grouping == LocalFolderGrouping.NONE) return LocalFolderProjection(matching.mapIndexed { index, mod ->
+            if (index % 128 == 0) checkpoint()
+            LocalFolderRow.Mod(mod, 0)
+        })
         val byId = all.groupBy { id(it.manifest.uniqueID) }
         fun desired(mod: InstalledMod) = if (byId[id(mod.manifest.uniqueID)]?.size == 1)
             pending[id(mod.manifest.uniqueID)] ?: mod.enabled else mod.enabled
@@ -108,7 +111,8 @@ object LocalFolderHierarchy {
         if (grouping == LocalFolderGrouping.PHYSICAL) physicalCategories.forEach { nodes(physical(it)) }
         // SORT receives section starts from the full sorted catalog, not the filter.
         val chains = HashMap<String, List<Node>>(all.size)
-        for (mod in all) {
+        for ((index, mod) in all.withIndex()) {
+            if (index % 128 == 0) checkpoint()
             val key = id(mod.manifest.uniqueID)
             val unique = byId[key]?.size == 1 && AdvancedLoadoutPolicy.validId(key)
             val enabled = desired(mod)
@@ -121,13 +125,15 @@ object LocalFolderHierarchy {
                 if (unique && node.eligible.add(key) && enabled) node.eligibleEnabled++
             }
         }
-        for (mod in matching) {
+        for ((index, mod) in matching.withIndex()) {
+            if (index % 128 == 0) checkpoint()
             val chain = chains[mod.folderName] ?: nodes(path(mod))
             chain.forEach { it.matching++ }
             (chain.lastOrNull() ?: root).mods += mod
         }
         val rows = mutableListOf<LocalFolderRow>()
         fun emit(node: Node) {
+            checkpoint()
             if (node !== root) {
                 if (node.matching == 0 && !(includeEmpty && node.total == 0)) return
                 val expanded = revealMatches || expansion.expanded(node.segment.key)

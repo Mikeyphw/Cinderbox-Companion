@@ -30,29 +30,44 @@ enum class LocalSearchField(val title: String) {
 object LocalModSearch {
     private fun normalize(text: String) = text.replace(" ", "").lowercase(Locale.ROOT)
 
-    /** One inventory index per projection; requirement-name lookup never scans all mods per row. */
-    class Index(all: List<InstalledMod>, query: String, private val fields: Set<LocalSearchField>) {
-        private val q = normalize(query)
-        private val namesById = if (q.isNotBlank() && LocalSearchField.REQUIREMENTS in fields)
-            all.groupBy { it.manifest.uniqueID.lowercase(Locale.ROOT) }
-                .mapValues { (_, mods) -> mods.map { normalize(it.manifest.name) } }
-        else emptyMap()
-
-        fun matches(mod: InstalledMod): Boolean {
-            if (q.isBlank() || fields.isEmpty()) return true
+    /** Query-independent normalized metadata, scoped to one immutable inventory. */
+    class Catalog(all: List<InstalledMod>, checkpoint: () -> Unit = {}) {
+        private val namesById = all.groupBy { it.manifest.uniqueID.lowercase(Locale.ROOT) }
+            .mapValues { (_, mods) -> mods.map { normalize(it.manifest.name) } }
+        private fun document(mod: InstalledMod): Map<LocalSearchField, List<String>> {
             val manifest = mod.manifest
             val group = mod.folderName.substringBeforeLast('/', "")
-            return fields.any { field ->
-                when (field) {
-                    LocalSearchField.AUTHOR -> q in normalize(manifest.author)
-                    LocalSearchField.NAME -> q in normalize(manifest.name)
-                    LocalSearchField.GROUP -> listOf(group, mod.folderName, manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
-                    LocalSearchField.TOP_GROUP -> listOf(group.substringBefore('/'), manifest.contentPackFor?.uniqueID.orEmpty()).any { q in normalize(it) }
-                    LocalSearchField.REQUIREMENTS -> (ModDependencyPolicy.dependencies(manifest).map { it.uniqueID } + listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.uniqueID))
-                        .any { id -> q in normalize(id) || namesById[id.lowercase(Locale.ROOT)].orEmpty().any { q in it } }
+            val requirements = ModDependencyPolicy.dependencies(manifest).map { it.uniqueID } +
+                listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.uniqueID)
+            return mapOf(
+                LocalSearchField.AUTHOR to listOf(normalize(manifest.author)),
+                LocalSearchField.NAME to listOf(normalize(manifest.name)),
+                LocalSearchField.GROUP to listOf(group, mod.folderName, manifest.contentPackFor?.uniqueID.orEmpty()).map(::normalize),
+                LocalSearchField.TOP_GROUP to listOf(group.substringBefore('/'), manifest.contentPackFor?.uniqueID.orEmpty()).map(::normalize),
+                LocalSearchField.REQUIREMENTS to requirements.flatMap { id ->
+                    listOf(normalize(id)) + namesById[id.lowercase(Locale.ROOT)].orEmpty()
+                }
+            )
+        }
+        private val documents = java.util.IdentityHashMap<InstalledMod, Map<LocalSearchField, List<String>>>().apply {
+            all.forEachIndexed { index, mod ->
+                if (index % 128 == 0) checkpoint()
+                put(mod, document(mod))
+            }
+        }
+        fun query(query: String, fields: Set<LocalSearchField>): (InstalledMod) -> Boolean {
+            val q = normalize(query)
+            return { mod ->
+                q.isBlank() || fields.isEmpty() || (documents[mod] ?: document(mod)).let { doc ->
+                    fields.any { field -> doc[field].orEmpty().any { q in it } }
                 }
             }
         }
+    }
+
+    class Index(all: List<InstalledMod>, query: String, fields: Set<LocalSearchField>) {
+        private val predicate = Catalog(all).query(query, fields)
+        fun matches(mod: InstalledMod): Boolean = predicate(mod)
     }
 
     fun matches(mod: InstalledMod, query: String, fields: Set<LocalSearchField>, all: List<InstalledMod>): Boolean =

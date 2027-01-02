@@ -19,7 +19,22 @@ enum class ModSortOrder(val label: String, val first: String, val reverse: Strin
     SIZE("Mod size (cached)", "Largest first", "Smallest first", false)
 }
 
-data class LocalModSortResult(val mods: List<InstalledMod>, val sectionStarts: Map<String, String>)
+data class LocalModSortResult(val mods: List<InstalledMod>, val sectionStarts: Map<String, String>,
+    val groupKeys: Map<String, Pair<String, String>> = emptyMap()) {
+    /** Filtering a full stable sort preserves its comparator order. Derive section
+     * titles from the first surviving row, not the unfiltered group's label. */
+    fun filtered(matches: Set<String>, grouped: Boolean): LocalModSortResult {
+        val selected = mods.filter { it.folderName in matches }
+        val sections = linkedMapOf<String, String>()
+        var previous: String? = null
+        if (grouped) for (mod in selected) {
+            val (identity, title) = groupKeys[mod.folderName] ?: continue
+            if (identity != previous) sections[mod.folderName] = title
+            previous = identity
+        }
+        return LocalModSortResult(selected, sections)
+    }
+}
 
 object LocalModSortPolicy {
     private fun key(value: String) = value.trim().lowercase(Locale.ROOT)
@@ -33,7 +48,7 @@ object LocalModSortPolicy {
     fun project(
         mods: List<InstalledMod>, all: List<InstalledMod>, order: ModSortOrder,
         reversed: Boolean, grouped: Boolean, issues: List<ModCompatibilityIssue>,
-        updateIds: Set<String>, installedDates: Map<String, Long> = emptyMap()
+        updateIds: Set<String>, installedDates: Map<String, Long> = emptyMap(), checkpoint: () -> Unit = {}
     ): LocalModSortResult {
         val severity = if (order == ModSortOrder.COMPATIBILITY)
             issues.mapNotNull { issue -> issue.uniqueId?.let { key(it) to if (issue.blocking) 0L else 1L } }
@@ -50,7 +65,8 @@ object LocalModSortPolicy {
         }
         fun rank(number: Long, title: String, unknown: Boolean = false) =
             SortKey(unknown = unknown, number = number, identity = number.toString(), title = title)
-        val rows = mods.map { mod ->
+        val rows = mods.mapIndexed { index, mod ->
+            if (index % 128 == 0) checkpoint()
             val m = mod.manifest
             val value = when (order) {
                 ModSortOrder.NAME -> textValue(m.name, "Unknown name")
@@ -94,16 +110,20 @@ object LocalModSortPolicy {
         val comparator = compareBy<Row> { it.value.unknown }
             .then(if (reversed) primary.reversed() else primary)
             .thenBy { it.name }.thenBy { it.id }.thenBy { it.mod.folderName }
+        checkpoint()
         val sorted = rows.sortedWith(comparator)
+        checkpoint()
         val sections = linkedMapOf<String, String>()
+        val groupKeys = linkedMapOf<String, Pair<String, String>>()
         if (grouped && order.canGroup) {
             var previous: String? = null
             for (row in sorted) {
                 val current = row.value.identity
+                groupKeys[row.mod.folderName] = current to row.value.title
                 if (current != previous) sections[row.mod.folderName] = row.value.title
                 previous = current
             }
         }
-        return LocalModSortResult(sorted.map { it.mod }, sections)
+        return LocalModSortResult(sorted.map { it.mod }, sections, groupKeys)
     }
 }

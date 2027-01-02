@@ -121,7 +121,9 @@ class ModFileManager(
 
     data class DisplaySnapshot(val revision: Long, val mods: List<InstalledMod>, val categories: Set<String> =
         InventoryIndexPolicy.parentCategories(mods.map { it.folderName })) {
+        internal val profileMods by lazy { mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) } }
         internal val requiredGraph by lazy { RequiredDependencyGraph(mods) }
+        internal val profileGraph by lazy { if (profileMods.size == mods.size) requiredGraph else RequiredDependencyGraph(profileMods) }
     }
     @Volatile private var displaySnapshot: DisplaySnapshot? = null
     @Volatile private var displayBinding: InventoryBinding? = null
@@ -766,10 +768,11 @@ class ModFileManager(
         check(displayBinding?.key == scope && bindingFor(backend) == displayBinding) {
             "Mods storage changed; restore the original scope before retrying"
         }
-        val current = snapshot.mods.filter { AdvancedLoadoutPolicy.validId(AdvancedLoadoutPolicy.key(it.manifest.uniqueID)) }
-        val result = WorkspaceDeploymentPolicy.difference(current, desired)
+        val current = snapshot.profileMods
+        val result = WorkspaceDeploymentPolicy.difference(current, desired, snapshot.profileGraph)
         val plan = RequiredDependencyGraph.plan(source, current, result.changes).copy(
-            membershipErrors = result.errors, issues = result.warnings, membershipGuardIds = result.unchangedPrerequisites)
+            membershipErrors = result.errors, issues = result.warnings, membershipGuardIds = result.unchangedPrerequisites,
+            resolvedDesiredIds = desired + result.resolvedEnabled)
         verifyMembershipGuards(plan, current, backend.id)
         val physical = physicalProfileReview(plan, backend.id, false, current)
         return plan.copy(provider = backend.id, filesystemWitness = physical?.let(::physicalWitness),
