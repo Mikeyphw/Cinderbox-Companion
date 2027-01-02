@@ -744,6 +744,69 @@ native_install_guard() {
     done
     die NATIVE_INSTALL_INTERRUPTED
 }
+# Read-only managed-store inventory. No importing, relabeling, profile
+# publication, pruning or reconciliation of root-owned pointers here.
+inventory_observe() {
+    catalog=$meta/catalog.tsv
+    root_file "$catalog" || die INVENTORY_CATALOG_UNKNOWN
+    root_dir "$meta/entries" 700 || die INVENTORY_CATALOG_UNKNOWN
+    count=$(awk 'END{print NR+0}' "$catalog")
+    num "$count" && [ "$count" -le 10000 ] || die INVENTORY_LIMIT
+    awk -F '\t' 'NF!=3 || seen[$1]++ {bad=1} END{if(bad)exit 1}' "$catalog" || die CATALOG_FORMAT
+    missing=0; changed=0; tracked=0; untracked=0; nodes=0
+    while IFS="$tab" read -r key slot expected extra; do
+        hex "$key" 64 && hex "$slot" 32 && hex "$expected" 64 && [ -z "$extra" ] || die CATALOG_FORMAT
+        tracked=$((tracked+1))
+        object=$library/objects/$key
+        private=$object/$slot
+        file=$private/manifest.json
+        if [ ! -e "$private" ] && [ ! -L "$private" ]; then
+            missing=$((missing+1)); emit inventory_issue "$key:MISSING_SLOT"; continue
+        fi
+        if ! root_dir "$object" 755 || [ "$(context "$object" || :)" != "$label" ] ||
+            [ ! -d "$private" ] || [ -L "$private" ] || [ "$(stat -c %u "$private" || :)" != "$uid" ] ||
+            [ "$(context "$private" || :)" != "$label" ] || ! root_dir "$meta/entries/$key" 700 ||
+            ! root_file "$meta/entries/$key/$slot.tsv"; then
+            changed=$((changed+1)); emit inventory_issue "$key:IDENTITY_CHANGED"; continue
+        fi
+        if [ ! -f "$file" ] || [ -L "$file" ]; then
+            missing=$((missing+1)); emit inventory_issue "$key:MISSING_MANIFEST"; continue
+        fi
+        size=$(stat -c %s "$file") || die INVENTORY_CHANGED
+        num "$size" && [ "$size" -le 262144 ] || die INVENTORY_LIMIT
+        before=$(stat -c '%d:%i:%s:%y:%z' "$file") || die INVENTORY_CHANGED
+        actual=$(digest "$file") || die INVENTORY_CHANGED
+        [ "$(stat -c '%d:%i:%s:%y:%z' "$file")" = "$before" ] || die INVENTORY_CHANGED
+        if [ "$actual" != "$expected" ]; then
+            changed=$((changed+1)); emit inventory_issue "$key:MANIFEST_CHANGED"
+        fi
+    done < "$catalog"
+    [ "$tracked" = "$count" ] || die CATALOG_FORMAT
+    # Inspect the object/slot namespace only. Retained slots with root-owned
+    # baselines are expected, not extra installed mods. Never descend assets,
+    # configs, caches or profile symlinks.
+    for object in "$library/objects/"* "$library/objects/".*; do
+        [ -e "$object" ] || [ -L "$object" ] || continue
+        key=${object##*/}; case "$key" in .|..) continue;; esac
+        nodes=$((nodes+1)); [ "$nodes" -le 30000 ] || die INVENTORY_LIMIT
+        if ! hex "$key" 64 || ! root_dir "$object" 755 ||
+            ! root_dir "$meta/entries/$key" 700; then
+            untracked=$((untracked+1)); continue
+        fi
+        # A retained object with valid baselines can exist after a failed
+        # import/rollback. Only unrecognized entries are reported here.
+        for private in "$object/"* "$object/".*; do
+            [ -e "$private" ] || [ -L "$private" ] || continue
+            slot=${private##*/}; case "$slot" in .|..) continue;; esac
+            nodes=$((nodes+1)); [ "$nodes" -le 30000 ] || die INVENTORY_LIMIT
+            if ! hex "$slot" 32 || [ ! -d "$private" ] || [ -L "$private" ] ||
+                ! root_file "$meta/entries/$key/$slot.tsv"; then untracked=$((untracked+1)); fi
+        done
+    done
+    emit inventory_tracked "$tracked"; emit inventory_missing "$missing"
+    emit inventory_changed "$changed"; emit inventory_untracked "$untracked"
+    emit status INVENTORY_READY
+}
 # --- operational dispatch ---
 [ "$(id -u)" = 0 ] || die ROOT_REQUIRED
 [ "$#" -ge 1 ] || die COMMAND
@@ -766,6 +829,20 @@ case "$command" in
                 else nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _status; fi
             else emit status RECOVERY_REQUIRED; fi
         else emit status IDLE; fi;;
+    root_inventory)
+        [ "$#" = 0 ] || die COMMAND
+        runtime
+        if [ ! -e "$meta" ] && [ ! -L "$meta" ] && [ ! -e "$library" ] && [ ! -L "$library" ]; then
+            emit status INVENTORY_NOT_INITIALIZED; exit 0
+        fi
+        root_dir "$meta" 700 || die META_PERMISSIONS
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        root_file "$meta/operation.lock" || die LOCK_UNVERIFIED
+        # Read-only lock descriptor; no lock owner, directory or receipt writes.
+        exec 9<"$meta/operation.lock"
+        take_flock || die BUSY_OR_FLOCK_UNAVAILABLE
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        inventory_observe;;
     native_status)
         [ "$#" = 0 ] || die COMMAND
         runtime; native_spec

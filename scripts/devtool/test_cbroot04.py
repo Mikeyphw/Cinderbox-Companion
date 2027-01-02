@@ -417,4 +417,40 @@ class Root04(unittest.TestCase):
             self.assertEqual(tag, f'cb-native-{version}-{commit[:12]}')
             self.assertIn(name, ('SMAPI.dll', 'StardewModdingAPI.dll'))
 
+    def test_private_inventory_detects_external_drift_without_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            lib = p / 'library'
+            meta = p / 'meta'
+            key1, key2, slot = 'a'*64, 'b'*64, 'c'*32
+            for key in (key1, key2):
+                (lib/'objects'/key/slot).mkdir(parents=True)
+                (meta/'entries'/key).mkdir(parents=True)
+                (meta/'entries'/key/(slot+'.tsv')).write_text('baseline')
+                (lib/'objects'/key/slot/'manifest.json').write_text('original')
+            (meta/'catalog.tsv').write_text(
+                f'{key1}\t{slot}\t{h("original")}\n{key2}\t{slot}\t{h("original")}\n')
+            command = r'''
+library="$1"; meta="$2"; uid=$(id -u); label=fixture
+root_dir() { [ -d "$1" ] && [ ! -L "$1" ]; }
+root_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+context() { printf fixture; }
+inventory_observe
+'''
+            clean = shell(command, lib, meta)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            self.assertIn('inventory_tracked\t2', clean.stdout)
+            self.assertIn('inventory_changed\t0', clean.stdout)
+            (lib/'objects'/key1/slot/'manifest.json').write_text('external update')
+            (lib/'objects'/key2/slot).rename(lib/'objects'/key2/('d'*32))
+            (lib/'objects'/'external folder').mkdir()
+            before = (meta/'catalog.tsv').read_bytes()
+            drift = shell(command, lib, meta)
+            self.assertEqual(drift.returncode, 0, drift.stdout + drift.stderr)
+            self.assertIn('inventory_changed\t1', drift.stdout)
+            self.assertIn('inventory_missing\t1', drift.stdout)
+            self.assertIn('inventory_untracked\t2', drift.stdout)
+            self.assertEqual(before, (meta/'catalog.tsv').read_bytes())
+            self.assertEqual((lib/'objects'/key1/slot/'manifest.json').read_text(), 'external update')
+
 if __name__=='__main__': unittest.main()

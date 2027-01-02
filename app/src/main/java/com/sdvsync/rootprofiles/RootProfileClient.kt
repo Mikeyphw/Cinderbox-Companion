@@ -4,7 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal enum class RootProfileAction(val command: String, val needsPlan: Boolean) {
-    STATUS("status", false), PREPARE("prepare", true), REFRESH("refresh", true),
+    STATUS("status", false), INVENTORY("root_inventory", false), PREPARE("prepare", true), REFRESH("refresh", true),
     LAUNCH("launch", true), SYNC_LAUNCH("sync_launch", true), RECOVER("recover", false),
     NATIVE_STATUS("native_status", false), NATIVE_LAUNCH("native_launch", true),
     NATIVE_CLEAR("native_clear", false), NATIVE_REFRESH("native_refresh", true), NATIVE_INSTALL_GUARD("native_install_guard", false)
@@ -24,6 +24,7 @@ internal data class RootProfileResult(val code: Int, val fields: Map<String, Str
             "NATIVE_OVERRIDE_ACTIVE" -> "Clear the persistent native profile before using isolated bind mode."
             "NATIVE_MARKER_UNKNOWN" -> "An unrecognized Mods-path file was retained. No profile was overwritten."
             "NATIVE_LAUNCH_FAILED" -> "Profile was published, but Cinderbox did not open. You can retry opening it normally."
+            "MOD24_MODULE_REQUIRED" -> "Update the KernelSU module to the CB-MOD24 inventory version."
             "ROOT05_MODULE_REQUIRED" -> "Update the KernelSU module to CB-ROOT05 before launching."
             "STOP_CINDERBOX_FIRST" -> "Close Cinderbox completely before preparing or launching a root profile."
             "REFRESH_REQUIRED" -> "The stock mod version changed. Use Refresh private library before launching."
@@ -94,6 +95,7 @@ internal class RootProfileClient {
                     }
                 }
                 val code = process.waitFor()
+                if (action == RootProfileAction.INVENTORY && fields["error"] == "COMMAND") fields["error"] = "MOD24_MODULE_REQUIRED"
                 if (action == RootProfileAction.SYNC_LAUNCH && fields["backend"] != "root05" && fields["error"] == "COMMAND")
                     fields["error"] = "ROOT05_MODULE_REQUIRED"
                 if (action.name.startsWith("NATIVE_") && fields["native_protocol"] != "1" && fields["error"] == "COMMAND")
