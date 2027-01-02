@@ -327,7 +327,23 @@ read_plan() {
     [ "$(tail -c 1 "$work/plan" | od -An -tu1 | tr -d ' \n')" = 10 ] || die PLAN_TERMINATOR
     IFS="$tab" read -r magic version profile extra < "$work/plan" || die PLAN_HEADER
     [ "$magic" = CBROOT04 ] && [ "$version" = 1 ] && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
-    awk -F '\t' 'NR==1{if(NF!=3)exit 2;next} NF!=2||$1==""||$2==""||seen[$1]++||paths[$2]++||NR>10001{exit 2} END {for(p in paths){q=p;while(sub(/\/[^/]+$/,"",q))if(q in paths)exit 2}}' "$work/plan" || die PLAN_ROWS
+    # Use literal component splitting instead of a slash-delimited regex
+    # containing a slash inside a character class (Android awk rejects it).
+    awk -F '\t' '
+        NR==1 {if(NF!=3)bad=1;next}
+        NF!=2||$1==""||$2==""||NR>10001 {bad=1;next}
+        {duplicateId=seen[$1]++;duplicatePath=paths[$2]++;if(duplicateId||duplicatePath)bad=1}
+        END {
+            for(p in paths) {
+                n=split(p,parts,"/")
+                q=parts[1]
+                for(i=2;i<=n;i++) {
+                    if(q in paths)bad=1
+                    q=q "/" parts[i]
+                }
+            }
+            if(bad)exit 2
+        }' "$work/plan" || die PLAN_ROWS
     tail -n +2 "$work/plan" > "$work/rows"
     while IFS="$tab" read -r id rel; do
         safe_id "$id" && safe_relative "$rel" || die PLAN_PATH

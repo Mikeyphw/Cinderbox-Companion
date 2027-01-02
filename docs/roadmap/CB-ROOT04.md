@@ -1,4 +1,4 @@
-# CB-ROOT04 A–F — opt-in private root profile backend (alpha.2)
+# CB-ROOT04 A–F — opt-in private root profile backend (alpha.3)
 
 CB-ROOT03-BIND01-HF04 physically established isolated bind + native symlink
 loading + writable probe config on Android 16, SELinux Enforcing. CB-ROOT04
@@ -9,7 +9,7 @@ previous one-probe proof or host tests as production admission.
 ## A — optional KernelSU module
 
 Build the module with `python3 scripts/bridge/package_root04_module.py --output
-CB-ROOT04-v0.1.0-alpha.2.zip`. Install it explicitly in KernelSU Manager and
+CB-ROOT04-v0.1.0-alpha.3.zip`. Install it explicitly in KernelSU Manager and
 follow the Manager's install/reboot instructions. The module provides only
 root-owned code at `/data/adb/modules/cinderbox_companion_root04/bin/cbroot04`.
 No boot service, auto-grant, SELinux policy, global remount or root shell
@@ -47,6 +47,16 @@ before proceeding. No fallback to an unlocked operation or directory lock.
 The module version is alpha.2; update the installed KernelSU module,
 following its Manager activation/reboot instructions. Companion HF01 remains
 compatible without an APK rebuild.
+
+### HF03 — portable Android plan validation
+
+The handset advanced beyond locking but the target Android awk interpreter
+rejected the slash-delimited ancestor-path regex at `PLAN_ROWS`. Replace it
+with literal component splitting and exact prefix membership. Duplicate IDs,
+duplicate paths, malformed rows, and ancestor/descendant pairs are still
+rejected (including reversed order). Distinct sibling names and dot-prefixed
+folders remain valid. Module alpha.3 is cumulative and needs no Companion
+APK rebuild. Failed plan attempts do not publish a generation or catalog.
 
 ## B — private library and permission policy
 

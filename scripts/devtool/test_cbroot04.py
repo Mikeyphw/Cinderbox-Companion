@@ -185,6 +185,35 @@ class Root04(unittest.TestCase):
         self.assertIn('node "/proc/$$/fd/9"', code)
         self.assertIn('take_flock || die LOCK_REQUIRED', code)
 
+    def test_plan_rows_android_portable_ancestor_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d); work = p/'work'; work.mkdir(mode=0o700)
+            def run(rows):
+                plan = p/'plan'
+                plan.write_text('CBROOT04\t1\tdefault\n' + ''.join(f'{a}\t{b}\n' for a,b in rows))
+                return shell("""
+                    meta="$1"; new_root_dir(){ mkdir -m "$2" "$1"; }
+                    read_plan < "$1/plan"
+                """,p)
+            good = [('a','group/.Pack'), ('b','group/Pack2'), ('c','group2'), ('d','group/Pack/sub')]
+            good += [(f'mod{x}',f'mods/subgroup{(x//4)}/mod{x}') for x in range(24)]
+            self.assertEqual(run(good).returncode, 0)
+            for rows in [
+                [('a','group'),('b','group/child')],
+                [('b','group/child'),('a','group')],
+                [('a','deep/group'),('b','deep/group/child/sub')],
+                [('a','group/.hidden'),('b','group/.hidden/sub')],
+                [('a','same'),('b','same')],
+                [('a','first'),('a','second')],
+                [('a','folder'),('b','folder/../other')],
+                [('a','folder'),('b','folder//sub')],
+            ]:
+                with self.subTest(rows=rows):
+                    self.assertNotEqual(run(rows).returncode, 0)
+            code = SOURCE.read_text()
+            self.assertIn('n=split(p,parts,"/")', code)
+            self.assertNotIn('while(sub(', code)
+
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()
         self.assertEqual(code.count('mount --bind "$source" "$stock"'),1)
