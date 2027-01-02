@@ -70,7 +70,7 @@ class EvidenceGate(unittest.TestCase):
         root = Path(__file__).resolve().parents[2] / "app/src/main/java/com/sdvsync"
         vm = (root / "ui/viewmodels/ModManagerViewModel.kt").read_text()
         engine = (root / "ui/viewmodels/LocalLibraryProjection.kt").read_text()
-        for marker in ("projectionJob?.cancel()", "context.ensureActive()", "generation != projectionGeneration.get()", "LocalLibraryProjection.project(state)"):
+        for marker in ("projectionJob?.cancel()", "context.ensureActive()", "generation != projectionGeneration.get()", "LocalLibraryProjection.project(state, projectionCache)"):
             self.assertIn(marker, vm)
         for forbidden in ("fileManager", "java.io", "dataStore", "android.", "http"):
             self.assertNotIn(forbidden, engine)

@@ -12,7 +12,8 @@ data class LoadoutPlan(val source: ModProfile, val target: ModProfile, val inclu
                        val displayRevision: Long? = null,
                        val membershipChanges: Map<String, Boolean>? = null,
                        val membershipErrors: Map<String, String> = emptyMap(),
-                       val membershipGuardIds: Set<String> = emptySet()) {
+                       val membershipGuardIds: Set<String> = emptySet(),
+                       val resolvedDesiredIds: Set<String>? = null) {
     val canSwitch: Boolean get() = preview.blockers.isEmpty()
 }
 

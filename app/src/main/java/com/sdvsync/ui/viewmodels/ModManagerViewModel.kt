@@ -525,6 +525,7 @@ class ModManagerViewModel(
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val autoAttempts = mutableMapOf<ModReviewQueue.Receipt, Pair<Long, Long>>()
+    private val projectionCache = LocalLibraryProjection.Cache()
     private val projectionGeneration = java.util.concurrent.atomic.AtomicLong()
     private var projectionJob: kotlinx.coroutines.Job? = null
     private val listPrefs = context.getSharedPreferences("local_mod_catalog_view_v1", Context.MODE_PRIVATE)
@@ -2651,9 +2652,8 @@ class ModManagerViewModel(
                             if (draft.desired.profileId != selected.activeId && plan.membershipErrors.isNotEmpty()) {
                                 error(plan.membershipErrors.entries.joinToString("; ") { "${it.key}: ${it.value}" })
                             }
-                            val closure = com.sdvsync.mods.RequiredDependencyGraph(current).resolve(desired.associateWith { true }, targetOnly = true)
                             WorkspaceProfileReview(source, plan, selected.activeId, observed = current, deployment = draft,
-                                logicalIds = desired + closure.changes.filterValues { it }.keys + closure.unchangedPrerequisites)
+                                logicalIds = requireNotNull(plan.resolvedDesiredIds))
                         }
                         val count = LocalLibraryTrace.async("CBUX08:physicalDeployment") { applyWorkspaceProfile(review, stopped = true) }
                         kotlinx.coroutines.withContext(Dispatchers.Default) {
@@ -2946,7 +2946,7 @@ class ModManagerViewModel(
             val context = kotlinx.coroutines.currentCoroutineContext()
             val result = try {
                 android.os.Trace.beginSection("CBUX08:libraryProjection")
-                try { LocalLibraryProjection.project(state) { context.ensureActive() } }
+                try { LocalLibraryProjection.project(state, projectionCache) { context.ensureActive() } }
                 finally { android.os.Trace.endSection() }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

@@ -46,4 +46,38 @@ class LocalLibraryProjectionTest {
         assertSame(cancelled, failure)
         assertEquals(3, calls)
     }
+    @Test fun largeLibraryReusesNormalizedSearchAndSortAcrossQueries() {
+        val inventory = (0 until 3000).map { i -> row("fixture.$i", "Group/Mod$i", "Author ${i % 20}", i % 2 == 0) }
+        val input = state.copy(installedMods = inventory, sortOrder = ModSortOrder.AUTHOR,
+            folderGrouping = LocalFolderGrouping.SORT, groupBySort = true)
+        val cache = LocalLibraryProjection.Cache()
+        val entry = cache.inventory(input)
+        val catalog = entry.search {}
+        val sorted = entry.sorted(input, input.sortOrder, emptySet()) {}
+        for (query in listOf("fixture.1", "fixture.29", "author 5", "missing", "")) {
+            val request = input.copy(searchQuery = query)
+            assertEquals(LocalLibraryProjection.project(request), LocalLibraryProjection.project(request, cache))
+            assertSame(catalog, cache.inventory(request).search {})
+            assertSame(sorted, entry.sorted(request, input.sortOrder, emptySet()) {})
+        }
+        assertNotSame(entry, cache.inventory(input.copy(folderScope = "other")))
+        val replaced = inventory.toMutableList().apply {
+            this[0] = this[0].copy(manifest = this[0].manifest.copy(name = "Renamed"))
+        }
+        val changed = input.copy(installedMods = replaced, searchQuery = "renamed", searchFields = setOf(LocalSearchField.NAME))
+        assertEquals(listOf(replaced[0]), LocalLibraryProjection.project(changed, cache).mods)
+        assertNotSame(catalog, cache.inventory(changed).search {})
+    }
+
+    @Test fun cachedSortMatchesDirectFilteredSortForEveryOrder() {
+        val inventory = rows + row("fixture.d", "Other/D", "ALFA", true)
+        val filtered = inventory.filter { it.manifest.uniqueID != "fixture.b" }
+        for (order in ModSortOrder.entries) for (reversed in listOf(false, true)) {
+            val full = LocalModSortPolicy.project(inventory, inventory, order, reversed, true, emptyList(), emptySet())
+            val direct = LocalModSortPolicy.project(filtered, inventory, order, reversed, true, emptyList(), emptySet())
+            val cached = full.filtered(filtered.map { it.folderName }.toSet(), true)
+            assertEquals(direct.mods, cached.mods)
+            assertEquals(direct.sectionStarts, cached.sectionStarts)
+        }
+    }
 }

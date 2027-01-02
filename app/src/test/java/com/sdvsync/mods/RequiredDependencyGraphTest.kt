@@ -92,4 +92,29 @@ class RequiredDependencyGraphTest {
             assertEquals(1024L * 1024 * 1024 + 1, File(folder, "asset.bin").length())
         } finally { root.deleteRecursively() }
     }
+    @Test fun wholeLargeProfileIncludesSharedPrerequisitesAndOptionalParticipants() {
+        val mods = listOf(mod("base", true), mod("optional", true)) + (0 until 3000).map { i ->
+            mod("addon$i", deps = listOf(ModDependency("base"), ModDependency("optional", "1.0", false)))
+        }
+        val graph = RequiredDependencyGraph(mods)
+        val desired = mods.drop(1).map { it.manifest.uniqueID }.toSet()
+        val result = WorkspaceDeploymentPolicy.difference(mods, desired, graph)
+        assertTrue(result.errors.isEmpty())
+        assertEquals(3000, result.changes.size)
+        assertEquals(desired + "base", result.resolvedEnabled)
+        assertTrue(result.unchangedPrerequisites.contains("base"))
+        val enabled = mods.map { it.copy(enabled = true, folderName = it.folderName.removePrefix(".")) }
+        val noChange = WorkspaceDeploymentPolicy.difference(enabled, desired)
+        assertTrue(noChange.changes.isEmpty())
+        assertEquals(desired + "base", noChange.resolvedEnabled)
+    }
+
+    @Test fun invalidWholeTargetRetainsPerRootErrorsAndPartialResolution() {
+        val mods = listOf(mod("good"), mod("bad", deps = listOf(ModDependency("missing"))),
+            mod("a", deps = listOf(ModDependency("b"))), mod("b", deps = listOf(ModDependency("a"))))
+        val result = RequiredDependencyGraph(mods).resolve(mapOf("good" to true, "bad" to true, "a" to true), targetOnly = true)
+        assertEquals(mapOf("good" to true), result.changes)
+        assertEquals(setOf("bad", "a"), result.errors.keys)
+        assertEquals(setOf("good"), result.resolvedEnabled)
+    }
 }
