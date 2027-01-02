@@ -1314,6 +1314,14 @@ class ModManagerViewModel(
         fileManager.observeInstalledModsForUpdate()
     }
 
+    suspend fun freshUpdateInventorySnapshot() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeUpdateInventorySnapshot()
+    }
+
+    suspend fun updateStorageBinding() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeUpdateStorageBinding()
+    }
+
     private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview,
                                      verifyUpdate: Boolean = true) {
         val updateStore = AdvancedUpdateStore(context)

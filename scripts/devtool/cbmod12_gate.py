@@ -21,7 +21,7 @@ def check(root=ROOT):
     assert 'incoming.values.all { it.size == 1 }' in policy and 'change.folder == installed[id]?.singleOrNull()?.folderName' in store
     assert 'fileManager.installRequestedArchive(tmp, item.source, item.modId, item.fileId' in service
     manager = read('mods/ModFileManager.kt')
-    assert 'updates.withRequestedBinding(source, modId, fileId, plan.inventory)' in manager
+    assert 'updates.withRequestedBinding(source, modId, fileId, plan.inventory, preview.storageBinding)' in manager
     assert 'updates.verify(plan.inventory, source, modId, fileId, preview)' in manager
     assert 'updateStore.verify(fileManager.observeInstalledModsForInstallReview(' in vm
     assert 'updateStore.withVerified(' in vm

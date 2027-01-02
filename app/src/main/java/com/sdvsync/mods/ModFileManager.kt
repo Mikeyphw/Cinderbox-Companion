@@ -514,6 +514,16 @@ class ModFileManager(
     @Synchronized fun observeInstalledModsForUpdate(): List<InstalledMod> =
         scanInventoryForReview(emptySet(), archiveBackend() as? PrivilegedArchiveBackend).mods
 
+    @Synchronized fun observeUpdateStorageBinding(): String =
+        ModBatchTransaction(context.filesDir, modsDir, archiveBackend()).storageBinding()
+
+    @Synchronized fun observeUpdateInventorySnapshot(): Pair<List<InstalledMod>, String> {
+        val binding = observeUpdateStorageBinding()
+        val mods = observeInstalledModsForUpdate()
+        check(observeUpdateStorageBinding() == binding) { "Mods storage changed; refresh the update plan" }
+        return mods to binding
+    }
+
     /** Version context is advisory, sourced from the actual last local runtime log. */
     fun offlineBatchMetadata(manifest: com.sdvsync.mods.models.ModManifest) = OfflineBatchCatalog(context).read(manifest)
 
@@ -1524,7 +1534,7 @@ class ModFileManager(
             check(expectedDigest == null || preview.sha256 == expectedDigest) { "Archive checksum changed" }
             val updates = AdvancedUpdateStore(context)
             val dependencies = DependencyQueue(context)
-            return updates.withRequestedBinding(source, modId, fileId, plan.inventory) { exactUpdate, waiting, pins ->
+            return updates.withRequestedBinding(source, modId, fileId, plan.inventory, preview.storageBinding) { exactUpdate, waiting, pins ->
                 if (waiting) return@withRequestedBinding RequestedArchiveOutcome.Deferred("Finish earlier update queue entries first.", true)
                 dependencies.withExactBinding(source, modId, fileId) { dependency, previous ->
                     val block = AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,
@@ -1535,7 +1545,9 @@ class ModFileManager(
                         check(workspaceDeploymentScope() == expectedScope) { "Mods storage changed during install" }
                         beforeCommit()
                         committing = true
-                        RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))
+                        val installed = commitArchivePlan(plan, stopped = false)
+                        updates.recordCommitted(source, modId, fileId, preview, installed)
+                        RequestedArchiveOutcome.Installed(installed)
                     }
                 }
             }

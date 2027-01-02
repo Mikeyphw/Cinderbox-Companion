@@ -5,18 +5,23 @@ import com.sdvsync.util.JsonText
 import android.content.Context
 import com.sdvsync.mods.api.NexusBrowserHandoff
 import com.sdvsync.mods.models.InstalledMod
+import com.sdvsync.mods.models.InstallResult
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Operator plans and pins are local. Exact bindings survive queue clearing and process death. */
-class AdvancedUpdateStore(private val context: Context) {
-    private val prefs = context.getSharedPreferences("advanced-updates-v1", Context.MODE_PRIVATE)
+class AdvancedUpdateStore(private val context: Context, preferencesName: String = "advanced-updates-v1") {
+    private val prefs = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
     companion object {
         private val lock = Any()
         private val positive = Regex("[1-9][0-9]{0,11}")
         private const val PREFIX = "file:"
         private const val PIN = "pin:"
         private const val QUEUE = "queue"
+        private const val SCOPE = "scope:"
+        private const val RECEIPT = "committed:"
+        private val digest = Regex("[0-9a-f]{64}")
     }
     fun pins(): Map<String, String> = synchronized(lock) {
         prefs.all.filterKeys { it.startsWith(PIN) }.mapKeys { it.key.removePrefix(PIN) }
@@ -64,7 +69,29 @@ class AdvancedUpdateStore(private val context: Context) {
             requireNotNull(expected("nexus", pair[0], pair[1]))
         }.also { require(it.map { f -> f.exactKey }.distinct().size == it.size) }
     }
-    fun save(mods: List<InstalledMod>, files: List<UpdateFileSelection>) = synchronized(lock) {
+    private fun checkScope(file: UpdateFileSelection, storageBinding: String, allowLegacyReview: Boolean = false) {
+        val stored = prefs.getString(SCOPE + file.exactKey, null)
+        check(digest.matches(storageBinding) && (stored == storageBinding || (stored == null && allowLegacyReview))) {
+            "Update was planned for another or unverified Mods storage; rebuild the queue"
+        }
+    }
+
+    /** This is a receipt for our own committed transaction, not publisher authentication
+     * or a claim that installed assets have not subsequently changed. */
+    fun completed(mods: List<InstalledMod>, file: UpdateFileSelection, storageBinding: String?): Boolean = synchronized(lock) {
+        if (storageBinding == null || !AdvancedUpdatePolicy.targetPresent(mods, file)) return@synchronized false
+        if (prefs.getString(SCOPE + file.exactKey, null) != storageBinding) return@synchronized false
+        val raw = prefs.getString(RECEIPT + file.exactKey, null) ?: return@synchronized false
+        runCatching {
+            val record = JSONObject(raw)
+            record.getString("scope") == storageBinding && record.getString("selection") == encode(file) &&
+                digest.matches(record.getString("archive")) &&
+                AdvancedUpdatePolicy.sameLogicalFolder(record.getString("folder"), file.folder)
+        }.getOrDefault(false)
+    }
+
+    fun save(mods: List<InstalledMod>, files: List<UpdateFileSelection>, storageBinding: String) = synchronized(lock) {
+        require(digest.matches(storageBinding)) { "Mods storage has not been verified" }
         require(files.size in 1..32) { "Select 1–32 exact files" }
         files.forEach { validate(it); AdvancedUpdatePolicy.validateSource(mods, it, pins()) }
         val ordered = AdvancedUpdatePolicy.order(mods, files)
@@ -77,42 +104,79 @@ class AdvancedUpdateStore(private val context: Context) {
                 check(old == null || (old.uniqueId == file.uniqueId && old.targetVersion == file.targetVersion)) {
                     "Exact file already bound to another manifest identity or version"
                 }
-                if (old != file) check(protected.none { it.source == "nexus" && it.modId == file.modId && it.fileId == file.fileId }) {
+                val oldScope = prefs.getString(SCOPE + file.exactKey, null)
+                if (old != file || oldScope != storageBinding) check(protected.none { it.source == "nexus" && it.modId == file.modId && it.fileId == file.fileId }) {
                     "Finish existing transfer or review before binding this file"
                 }
                 edit.putString(PREFIX + file.exactKey, encode(file))
+                edit.putString(SCOPE + file.exactKey, storageBinding)
+                // A newly planned source is not the previous installed postimage.
+                edit.remove(RECEIPT + file.exactKey)
             }
             edit.putString(QUEUE, JSONArray(ordered.map { it.exactKey }).toString())
             check(edit.commit()) { "Cannot save update queue" }
         }
     }
     fun clear() = synchronized(lock) { check(prefs.edit().remove(QUEUE).commit()) }
-    fun nextUrl(mods: List<InstalledMod>, file: UpdateFileSelection): String = synchronized(lock) {
-        check(active().firstOrNull { !AdvancedUpdatePolicy.completed(mods, it) } == file) { "Finish earlier queue entries first" }
+    fun nextUrl(mods: List<InstalledMod>, file: UpdateFileSelection, storageBinding: String): String = synchronized(lock) {
+        checkScope(file, storageBinding)
+        check(active().firstOrNull { !completed(mods, it, storageBinding) } == file) { "Finish earlier queue entries first" }
         AdvancedUpdatePolicy.validateSource(mods, file, pins())
         requireNotNull(NexusBrowserHandoff.createUrl(file.modId, file.fileId))
     }
+    internal fun validateDispatch(mods: List<InstalledMod>, file: UpdateFileSelection, storageBinding: String) = synchronized(lock) {
+        checkScope(file, storageBinding)
+        check(expected("nexus", file.modId, file.fileId) == file) { "Exact file binding changed" }
+        AdvancedUpdatePolicy.validateSource(mods, file, pins())
+    }
+
     /** Hold the same pin/binding lock from policy classification through exact verification and commit. */
     internal fun <T> withRequestedBinding(source: String, mod: String, file: String,
-        mods: List<InstalledMod>, action: (Boolean, Boolean, Map<String, String>) -> T): T = synchronized(lock) {
+        mods: List<InstalledMod>, storageBinding: String, action: (Boolean, Boolean, Map<String, String>) -> T): T = synchronized(lock) {
         val bound = expected(source, mod, file)
+        if (bound != null) checkScope(bound, storageBinding)
         val queue = if (bound == null) emptyList() else active()
-        val waiting = bound != null && !AdvancedUpdatePolicy.completed(mods, bound) && queue.any { it.exactKey == bound.exactKey } &&
-            queue.firstOrNull { !AdvancedUpdatePolicy.completed(mods, it) } != bound
+        val waiting = bound != null && !completed(mods, bound, storageBinding) && queue.any { it.exactKey == bound.exactKey } &&
+            queue.firstOrNull { !completed(mods, it, storageBinding) } != bound
         action(bound != null, waiting, pins())
     }
 
-    fun <T> withVerified(mods: List<InstalledMod>, source: String, mod: String, file: String,
-                         preview: ModArchivePreview, action: () -> T): T = synchronized(lock) {
+    fun withVerified(mods: List<InstalledMod>, source: String, mod: String, file: String,
+                         preview: ModArchivePreview, action: () -> InstallResult): InstallResult = synchronized(lock) {
         verify(mods, source, mod, file, preview)
-        action()
+        // Old plans lacked storage identity. Only a newly approved archive review
+        // may bind an existing legacy selection, never automatic install or dispatch.
+        expected(source, mod, file)?.let { bound ->
+            if (!prefs.contains(SCOPE + bound.exactKey)) {
+                check(prefs.edit().putString(SCOPE + bound.exactKey, preview.storageBinding).commit())
+            }
+        }
+        action().also { if (it is InstallResult.Success) recordCommitted(source, mod, file, preview, it.mods) }
+    }
+
+    /** Called only after durable installation success. If receipt storage fails, preserve
+     * the successful install result; the queue refuses to infer completion from version. */
+    internal fun recordCommitted(source: String, mod: String, file: String, preview: ModArchivePreview,
+                                 installed: List<InstalledMod>) = synchronized(lock) {
+        runCatching {
+            val bound = expected(source, mod, file) ?: return@synchronized
+            checkScope(bound, preview.storageBinding)
+            val target = requireNotNull(AdvancedUpdatePolicy.installed(installed, bound))
+            check(AdvancedUpdatePolicy.targetPresent(installed, bound) && digest.matches(preview.sha256))
+            check(preview.changes.single { AdvancedUpdatePolicy.key(it.uniqueId) == bound.uniqueId }.folder == target.folderName)
+            val receipt = JSONObject().put("scope", preview.storageBinding).put("selection", encode(bound))
+                .put("archive", preview.sha256).put("folder", target.folderName)
+            check(prefs.edit().putString(RECEIPT + bound.exactKey, receipt.toString()).commit())
+        }.onFailure { Log.e("AdvancedUpdateStore", "Committed update receipt unavailable; queue remains unverified", it) }
+        Unit
     }
     fun verify(mods: List<InstalledMod>, source: String, mod: String, file: String, preview: ModArchivePreview) = synchronized(lock) {
         val bound = expected(source, mod, file) ?: return@synchronized
+        checkScope(bound, preview.storageBinding, allowLegacyReview = true)
         AdvancedUpdatePolicy.validateSource(mods, bound, pins())
         val queue = active()
         if (queue.any { it.exactKey == bound.exactKey }) {
-            check(queue.firstOrNull { !AdvancedUpdatePolicy.completed(mods, it) } == bound) { "Finish earlier update queue entries first" }
+            check(queue.firstOrNull { !completed(mods, it, preview.storageBinding) } == bound) { "Finish earlier update queue entries first" }
         }
         val installed = mods.groupBy { AdvancedUpdatePolicy.key(it.manifest.uniqueID) }
         val changes = preview.changes.groupBy { AdvancedUpdatePolicy.key(it.uniqueId) }
@@ -120,8 +184,9 @@ class AdvancedUpdateStore(private val context: Context) {
         check(changes.keys == identities && changes.values.all { it.size == 1 } &&
             changes.all { (id, rows) ->
                 val change = rows.single()
-                change.action != "ADD" && change.folder == installed[id]?.singleOrNull()?.folderName
+                change.action in setOf("REPLACE", "MERGE") && change.folder == installed[id]?.singleOrNull()?.folderName
             }) { "Update destination changed" }
-        AdvancedUpdatePolicy.verify(mods, bound, preview.manifests, pins())
+        AdvancedUpdatePolicy.verify(mods, bound, preview.manifests, pins(),
+            queue.filter { it.exactKey != bound.exactKey }.map { it.uniqueId }.toSet())
     }
 }

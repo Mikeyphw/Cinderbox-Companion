@@ -30,10 +30,14 @@ class InlineLocalMods(unittest.TestCase):
         for name in ("ModCompatibility", "ModHealth", "ModRequirementsAssessor",
                      "ModDependencyPlanner", "AdvancedLoadoutPolicy", "AdvancedUpdatePolicy"):
             s = read(f"mods/{name}.kt")
-            self.assertIn("ModDependencyPolicy.dependencies(", s)
-            self.assertIn("ModDependencyPolicy.contentPackFor(", s)
+            # The shared requirements helper applies both loader exclusions.
+            if "ModDependencyPolicy.requirements(" not in s:
+                self.assertIn("ModDependencyPolicy.dependencies(", s)
+                self.assertIn("ModDependencyPolicy.contentPackFor(", s)
         policy = read("mods/ModDependencyPolicy.kt")
         self.assertIn('setOf("smapi", "pathoschild.smapi")', policy)
+        self.assertIn("dependencies(manifest) +", policy)
+        self.assertIn("contentPackFor(manifest)?.let", policy)
         self.assertNotIn("startsWith", policy)
         self.assertNotIn("Requires SMAPI ", read("mods/ModCompatibility.kt"))
         self.assertNotIn('RequirementFinding("Minimum SMAPI"', read("mods/ModRequirementsAssessor.kt"))

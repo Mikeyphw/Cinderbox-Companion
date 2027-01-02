@@ -74,8 +74,31 @@ class AdvancedUpdatePolicyTest {
         val incoming = listOf(a.manifest.copy(version = "2.0"), b.manifest.copy(version = "2.0"))
         AdvancedUpdatePolicy.verify(listOf(disabled, b), f, incoming)
         refuses { AdvancedUpdatePolicy.verify(listOf(disabled, b), f, incoming, mapOf("b" to "1.0")) }
-        assertTrue(AdvancedUpdatePolicy.completed(listOf(disabled.copy(manifest = incoming.first())), f))
+        assertTrue(AdvancedUpdatePolicy.targetPresent(listOf(disabled.copy(manifest = incoming.first())), f))
     }
+    @Test fun nestedLegacyDisabledFolderRemainsSameLogicalDestination() {
+        val original = mod("a").copy(folderName = "Category/Sub/a.disabled", enabled = false)
+        val selection = file(original)
+        AdvancedUpdatePolicy.validateSource(listOf(original.copy(folderName = "Category/Sub/.a")), selection, emptyMap())
+        AdvancedUpdatePolicy.validateSource(listOf(original.copy(folderName = "Category/Sub/a")), selection, emptyMap())
+        refuses { AdvancedUpdatePolicy.validateSource(listOf(original.copy(folderName = "Other/Sub/a")), selection, emptyMap()) }
+        assertFalse(AdvancedUpdatePolicy.sameLogicalFolder("Category.disabled/a", "Category/a"))
+    }
+
+    @Test fun selectedCompanionFileCannotBeSilentlySatisfiedByBundle() {
+        val a = mod("a"); val b = mod("b")
+        refuses { AdvancedUpdatePolicy.verify(listOf(a,b), file(a),
+            listOf(a.manifest.copy(version = "2.0"), b.manifest.copy(version = "2.0")),
+            otherSelected = setOf("b")) }
+    }
+
+    @Test fun activeOptionalMinimumBlocksUnsafeReplacement() {
+        val base = mod("base", "2.0")
+        val addon = mod("addon", deps = listOf(ModDependency("base", "2.0", false)))
+        refuses { AdvancedUpdatePolicy.verify(listOf(base, addon), file(base, "1.0"),
+            listOf(base.manifest.copy(version = "1.0"))) }
+    }
+
     @Test fun downgradeCannotBreakReverseDependency() {
         val base = mod("base", "2.0"); val addon = mod("addon", deps = listOf(ModDependency("base", "2.0")))
         val f = file(base, "1.0")
@@ -96,6 +119,6 @@ class AdvancedUpdatePolicyTest {
         refuses { AdvancedUpdatePolicy.validateSource(listOf(a), f, mapOf("a" to "1.0")) }
         refuses { AdvancedUpdatePolicy.validateSource(listOf(a.copy(folderName = "other/a")), f, emptyMap()) }
         refuses { AdvancedUpdatePolicy.validateSource(listOf(mod("a", "1.1")), f, emptyMap()) }
-        assertTrue(AdvancedUpdatePolicy.completed(listOf(mod("a", "2.0")), f))
+        assertTrue(AdvancedUpdatePolicy.targetPresent(listOf(mod("a", "2.0")), f))
     }
 }
