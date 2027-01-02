@@ -21,6 +21,8 @@ app_sha="$(sha256sum "${app[0]}" | awk '{print $1}')"
 test_sha="$(sha256sum "${test_apk[0]}" | awk '{print $1}')"
 adb -s "$serial" install -t "${app[0]}" >/dev/null
 adb -s "$serial" install -t "${test_apk[0]}" >/dev/null
+# Isolated, verified API36 emulator only; never change a physical device permission.
+adb -s "$serial" shell pm grant com.sdvsync android.permission.POST_NOTIFICATIONS
 installed_path="$(adb -s "$serial" shell pm path com.sdvsync | tr -d '\r' | sed -n 's/^package:\(.*base.apk\)$/\1/p' | head -1)"
 [[ "$installed_path" == /data/app/*/base.apk ]] || exit 2
 installed_sha="$(adb -s "$serial" shell sha256sum "$installed_path" | tr -d '\r' | awk '{print $1}')"
@@ -29,7 +31,7 @@ raw="$out/.raw_instrumentation.log"
 trap 'rm -f "$raw"' EXIT
 set +e
 adb -s "$serial" shell am instrument -w -r -e class \
-  com.sdvsync.mods.CbNx02DownloadUxDeviceTest,com.sdvsync.ui.screens.CbNx02DownloadsUiDeviceTest,com.sdvsync.ui.screens.CbNx02BQueueControlsUiDeviceTest,com.sdvsync.mods.CbNx02BAdmissionDeviceTest \
+  com.sdvsync.mods.CbNx02DownloadUxDeviceTest,com.sdvsync.ui.screens.CbNx02DownloadsUiDeviceTest,com.sdvsync.ui.screens.CbNx02BQueueControlsUiDeviceTest,com.sdvsync.mods.CbNx02BAdmissionDeviceTest,com.sdvsync.notifications.CbLive03NotificationDeviceTest \
   com.sdvsync.test/androidx.test.runner.AndroidJUnitRunner > "$raw" 2>&1
 status=$?
 set -e

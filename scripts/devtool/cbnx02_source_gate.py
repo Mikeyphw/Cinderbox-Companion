@@ -110,7 +110,7 @@ require(MOD+'ModDownloadService.kt', [
     'ACTION_MOVE_UP', 'ACTION_MOVE_DOWN', 'activeCall?.cancel()',
     'journal.resumePaused(id)', 'journal.moveQueued(id, delta)',
     'activePhase = "INSTALLING"',
-    'journal.markJobInterrupted(it)', 'ModReviewQueue(filesDir).enqueue('])
+    'journal.markJobsInterrupted(', 'ModReviewQueue(filesDir).enqueue('])
 require(SCREENS+'ModDownloadsScreen.kt', [
     'cbnx02b.queue.pause', 'cbnx02b.queue.resume',
     'cbnx02b.queue.cancel-one', 'cbnx02b.queue.up',
@@ -145,9 +145,9 @@ assert admit.index('val duplicate = rows.firstOrNull') < admit.index('write(rows
 assert 'rows.count { it.status in protectedStatuses }' in ledger, 'CBNX02B_HF02_HISTORY_TRUNCATION_RISK'
 assert '"VALIDATING", "INSTALLING" -> row.copy(status = "VERIFY_REQUIRED"' in ledger
 assert 'journal.isQueuedIdentity(next.id, next.source, next.modId, next.fileId)' in service
-assert 'for (job in queue) journal.markJobInterrupted(job.id)' in service
+assert 'journal.markJobsInterrupted((queue.map { it.id } + paused.keys + listOfNotNull(activeId)).toSet())' in service
 assert 'for (job in queue) journal.cancelIfActive(job.id' not in service[service.index('override fun onDestroy()'):service.index('private suspend fun runTransfer')]
-assert 'if (!journal.update(item.id, "DOWNLOADING"' in service
+assert '!journal.update(item.id, "DOWNLOADING"' in service
 assert 'check(journal.update(item.id, "INSTALLING"' in service
 require('app/src/androidTest/java/com/sdvsync/mods/CbNx02BAdmissionDeviceTest.kt', [
     'allProtectedNexusStatesRefuseDuplicateAdmission', 'multipleJournalInstancesAdmitSameFileOnlyOnce',
@@ -231,7 +231,7 @@ receipt = text('scripts/devtool/cbnx02_instrumentation_receipt.py')
 negative = text('scripts/devtool/cbnx02b_hf02_negative_tests.py')
 assert "'qualification': 'CBNX05A_API36_EXACT_JOB_EVIDENCE'" in receipt
 assert 'exactJobEvidenceButtonCannotStartInstallOrOpenWrongMod' in receipt
-assert 'len(items)==21' in negative and 'roster=21' in negative
+assert 'len(items)==23' in negative and 'roster=23' in negative
 assert 'roster=17' not in negative and 'OK (17 tests)' not in negative
 workflow = text('.github/workflows/cbnx02-download-ux.yml')
 runner = text('scripts/devtool/cbnx02_emulator_ci.sh')
@@ -243,4 +243,18 @@ for needed in ('pull_request:', 'CBNX02_HEAD_SHA:',
 assert 'sdkmanager --install' not in workflow
 assert '$CBNX02_HEAD_SHA' in runner and '"$GITHUB_SHA"' not in runner
 assert 'CbNx02DownloadsUiDeviceTest' in runner
-print('CBNX05A_CANONICAL_DOWNLOADS_EVIDENCE_AND_21_DEVICE_TESTS_PASS')
+print('CBNX05A_CANONICAL_DOWNLOADS_EVIDENCE_AND_23_DEVICE_TESTS_PASS')
+
+# CB-LIVE03: capability admission must precede control mutation; timeout must
+# reconcile owned journal records before cancellation, never approve a commit.
+controls = service.split('private fun handleControl(', 1)[1].split('override fun onTimeout(', 1)[0]
+assert controls.index('TransferNotificationPolicy.permits(') < controls.index('val waiting = queue.toMutableList()')
+shutdown = service.split('private fun interruptService()', 1)[1].split('override fun onDestroy()', 1)[0]
+assert shutdown.index('terminating = true') < shutdown.index('journal.markJobsInterrupted(') < shutdown.index('activeCall?.cancel()')
+assert 'putExtra(EXTRA_CONTROL_TOKEN, selected.token)' in service
+assert 'selected.jobId}/${selected.token}/$actionId' in service
+assert 'showProgress = TransferNotificationPolicy.promoted(phase)' in service
+assert 'promote = TransferNotificationPolicy.promoted(phase)' in service
+assert 'CbLive03NotificationDeviceTest' in runner and 'platformProgressPauseResumeAndRemoval' in receipt
+assert 'timeoutReconcilesOnlyOwnedJobsAndNeverReplaysCommit' in receipt
+print('CBLIVE03_SOURCE_PASS_ANDROID_RUNTIME_PENDING')

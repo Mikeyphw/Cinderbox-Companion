@@ -258,4 +258,33 @@ class CbNx02BAdmissionDeviceTest {
             assertEquals(status, journal.list().first().status)
         }
     }
+    @Test fun timeoutReconcilesOnlyOwnedJobsAndNeverReplaysCommit() {
+        val context = fixture()
+        val journal = ModDownloadJournal(context)
+        fun create(file: String, status: String): String =
+            journalForState(context, status, file).list().single { it.fileId == file }.id
+        val queued = create("178241", "QUEUED")
+        val paused = create("178242", "PAUSED")
+        val transfer = create("178243", "DOWNLOADING")
+        val validating = create("178244", "VALIDATING")
+        val installing = create("178245", "INSTALLING")
+        val installed = create("178246", "INSTALLED")
+        val review = create("178247", "REVIEW_REQUIRED")
+        val unrelated = create("178248", "QUEUED")
+        val owned = setOf(queued, paused, transfer, validating, installing, installed, review)
+        journal.markJobsInterrupted(owned)
+        journal.markJobsInterrupted(owned)
+        val states = journal.list().associate { it.id to it.status }
+        for (id in listOf(queued, paused, transfer)) {
+            assertEquals("INTERRUPTED", states[id])
+            assertFalse(journal.resumePaused(id))
+            assertFalse(journal.update(id, "DOWNLOADING"))
+        }
+        assertEquals("VERIFY_REQUIRED", states[validating])
+        assertEquals("VERIFY_REQUIRED", states[installing])
+        assertFalse(journal.update(installing, "INSTALLED"))
+        assertEquals("INSTALLED", states[installed])
+        assertEquals("REVIEW_REQUIRED", states[review])
+        assertEquals("QUEUED", states[unrelated])
+    }
 }

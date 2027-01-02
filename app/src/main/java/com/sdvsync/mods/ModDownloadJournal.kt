@@ -327,22 +327,30 @@ class ModDownloadJournal(private val context: Context) {
     }
 
     /** Never overwrites an installed, reviewed, cancelled or already-uncertain state. */
-    fun markJobInterrupted(id: String) = synchronized(lock) {
+    fun markJobInterrupted(id: String) = markJobsInterrupted(setOf(id))
+
+    /** One durable write for the service's exact owned jobs, including paused jobs.
+     * Used by the foreground-service timeout and shutdown path. */
+    fun markJobsInterrupted(ids: Set<String>) = synchronized(lock) {
+        if (ids.isEmpty()) return@synchronized
         val rows = parse()
-        val index = rows.indexOfFirst { it.id == id }
-        if (index < 0) return@synchronized
-        val row = rows[index]
-        val (next, reason) = when (row.status) {
-            "QUEUED", "DOWNLOADING", "PAUSED" -> "INTERRUPTED" to
-                "Transfer interrupted; reopen the exact Nexus file"
-            "VALIDATING", "INSTALLING" -> "VERIFY_REQUIRED" to
-                "Outcome unknown; inspect installed Mods and operations before retrying"
-            else -> return@synchronized
+        var changed = false
+        val now = System.currentTimeMillis()
+        val updated = rows.map { row ->
+            if (row.id !in ids) return@map row
+            val (next, reason) = when (row.status) {
+                "QUEUED", "DOWNLOADING", "PAUSED" -> "INTERRUPTED" to
+                    "Transfer interrupted; reopen the exact Nexus file"
+                "VALIDATING", "INSTALLING" -> "VERIFY_REQUIRED" to
+                    "Outcome unknown; inspect installed Mods and operations before retrying"
+                else -> return@map row
+            }
+            changed = true
+            row.copy(status = next, updatedAt = now,
+                detail = reason, received = if (next == "INTERRUPTED") 0L else row.received,
+                total = if (next == "INTERRUPTED") 0L else row.total)
         }
-        rows[index] = row.copy(status = next, updatedAt = System.currentTimeMillis(),
-            detail = reason, received = if (next == "INTERRUPTED") 0L else row.received,
-            total = if (next == "INTERRUPTED") 0L else row.total)
-        write(rows)
+        if (changed) write(updated)
     }
 
     /** Cancellation is allowed in TRANSFER only; not validation/installation. */
