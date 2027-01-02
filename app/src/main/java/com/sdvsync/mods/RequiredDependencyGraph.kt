@@ -4,12 +4,17 @@ import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModProfile
 
 /** Immutable graph of the complete inventory, not the filtered list. */
-internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
+internal class RequiredDependencyGraph(private val mods: List<InstalledMod>) {
+    private val optionalParticipants = mods.flatMap { mod ->
+        ModDependencyPolicy.requirements(mod.manifest).filterNot { it.isRequired }.flatMap {
+            listOf(AdvancedLoadoutPolicy.key(mod.manifest.uniqueID), AdvancedLoadoutPolicy.key(it.uniqueID))
+        }
+    }.toSet()
     private val occupied = mods.map { it.folderName.lowercase(java.util.Locale.ROOT) }.toSet()
     private val groups = mods.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
     private val forward = groups.mapValues { (_, copies) ->
         copies.flatMap { ModDependencyPolicy.requirements(it.manifest) }
-            .groupBy { AdvancedLoadoutPolicy.key(it.uniqueID) }.filterValues { edges -> edges.any { edge -> edge.isRequired } }
+            .filter { edge -> edge.isRequired }.groupBy { AdvancedLoadoutPolicy.key(it.uniqueID) }
     }
     private val reverse = forward.flatMap { (id, deps) -> deps.keys.map { it to id } }
         .groupBy({ it.first }, { it.second })
@@ -18,7 +23,7 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
                       val unchangedPrerequisites: Set<String>, val warnings: List<String>)
 
     /** Stable topological walk; residual nodes represent a cycle or dependence on one. */
-    private fun order(nodes: Set<String>): Pair<List<String>, Set<String>> {
+    internal fun order(nodes: Set<String>): Pair<List<String>, Set<String>> {
         val remaining = nodes.associateWith { id -> forward[id].orEmpty().keys.count { it in nodes } }.toMutableMap()
         val ready = java.util.PriorityQueue<String>()
         remaining.filterValues { it == 0 }.keys.forEach { ready.add(it) }
@@ -60,14 +65,14 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
         return null
     }
 
-    fun resolve(requests: Map<String, Boolean>): Result {
+    fun resolve(requests: Map<String, Boolean>, targetOnly: Boolean = false): Result {
         val normalized = requests.entries.groupBy { AdvancedLoadoutPolicy.key(it.key) }
             .mapValues { (_, entries) -> entries.all { it.value } }
         val changes = linkedMapOf<String, Boolean>()
         val errors = linkedMapOf<String, String>()
         // A disable wins over an enable in the same batch. Later batches may reverse it.
         val disabled = linkedSetOf<String>()
-        for ((root, _) in normalized.filterValues { !it }) {
+        for ((root, _) in normalized.filterValues { !it }.toSortedMap()) {
             if (root in disabled) continue
             val nodes = closure(root) { reverse[it].orEmpty() }
             val error = problem(root) ?: nodes.firstNotNullOfOrNull { id ->
@@ -80,11 +85,13 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
             if (groups[id]?.singleOrNull()?.enabled == true) changes[id] = false
         }
         val enabled = linkedSetOf<String>()
-        for ((root, _) in normalized.filterValues { it }) {
+        val actual = if (targetOnly) emptySet() else mods.filter { it.enabled }.map { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }.toSet()
+        val baseline = if (optionalParticipants.isNotEmpty()) ModCompatibility.audit(mods, actual - disabled).filter { it.blocking }.toSet() else emptySet()
+        for ((root, _) in normalized.filterValues { it }.toSortedMap()) {
             if (root in enabled) continue
             val nodes = closure(root) { forward[it].orEmpty().keys }
             val error = nodes.firstNotNullOfOrNull { id ->
-                problem(id) ?: pathProblem(id, true) ?: if (id in disabled) "Required mod is being disabled: $id" else
+                problem(id) ?: pathProblem(id, true) ?: if (id in disabled || normalized[id] == false) "Required mod is being disabled: $id" else
                     forward[id].orEmpty().entries.firstNotNullOfOrNull { (dep, declarations) ->
                         val provider = groups[dep]?.singleOrNull()
                         if (provider == null) problem(dep) else declarations.firstNotNullOfOrNull { edge ->
@@ -95,7 +102,13 @@ internal class RequiredDependencyGraph(mods: List<InstalledMod>) {
                         }
                     }
             } ?: if (order(nodes).second.isNotEmpty()) "Required dependency cycle involving $root" else null
-            if (error != null) errors[root] = error else enabled += nodes
+            val activeProblem = if (error == null && nodes.any { it in optionalParticipants }) {
+                ModCompatibility.audit(mods, (actual - disabled) + enabled + nodes)
+                    .firstOrNull { it.blocking && it !in baseline }
+            } else null
+            if (error != null) errors[root] = error
+            else if (activeProblem != null) errors[root] = activeProblem.message
+            else enabled += nodes
         }
         order(enabled).first.forEach { id ->
             if (groups[id]?.singleOrNull()?.enabled == false) changes[id] = true

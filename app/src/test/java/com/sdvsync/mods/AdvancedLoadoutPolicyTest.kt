@@ -60,21 +60,21 @@ class AdvancedLoadoutPolicyTest {
         val plan = AdvancedLoadoutPolicy.plan(profile, listOf(a), true, true)
         assertEquals(setOf("optionalmissing"), plan.omitted)
         assertEquals(setOf("provider"), plan.missing)
-        assertTrue(plan.canSwitch)
+        assertFalse(plan.canSwitch)
         assertEquals(setOf("a","optionalmissing"), profile.enabledModIds)
     }
 
-    @Test fun cyclesDuplicatesAndInsufficientVersionsWarnButUnsafeFolderCollisionBlocksSwitch() {
+    @Test fun cyclesDuplicatesAndInsufficientVersionsBlockSwitch() {
         val a = mod("a", deps = listOf(ModDependency("b", "2.0")))
         val b = mod("b", deps = listOf(ModDependency("a")))
         val plan = AdvancedLoadoutPolicy.plan(ModProfile("Cycle", setOf("a")), listOf(a,b), true,false)
-        assertTrue(plan.canSwitch)
+        assertFalse(plan.canSwitch)
         assertTrue(plan.issues.any { it.contains("cycle") })
         assertTrue(plan.issues.any { it.contains("requires b") })
         val dup = AdvancedLoadoutPolicy.plan(ModProfile("Duplicate", setOf("a")), listOf(a,a.copy(folderName="another")), true,false)
         assertEquals(setOf("a"), dup.ambiguous)
-        assertTrue(dup.canSwitch)
-        assertTrue(dup.preview.issues.any { it.message.contains("Duplicate SMAPI UniqueID") && !it.blocking })
+        assertFalse(dup.canSwitch)
+        assertTrue(dup.preview.issues.any { it.message.contains("Duplicate SMAPI UniqueID") && it.blocking })
         val unsafe = AdvancedLoadoutPolicy.plan(ModProfile("Collision", setOf("a")), listOf(
             a.copy(folderName = ".occupied", enabled = false), mod("b").copy(folderName = "occupied")
         ), false, false)

@@ -233,7 +233,11 @@ fun ApprovedModsScreen(
                                 DropdownMenuItem(text = { Text("Import downloaded library folder") }, onClick = {
                                     actionMenu = false; importLibraryFolder.launch(null)
                                 }, enabled = !inventoryBusy && !state.isImportingArchive && !state.isApplyingReview)
-                                DropdownMenuItem(text = { Text("Install pending archive") }, onClick = { actionMenu = false; viewModel.installPendingArchive() },
+                                DropdownMenuItem(text = { Text(if (state.pendingSource == "local") "Review pending archive" else "Install pending archive") }, onClick = {
+                                    actionMenu = false
+                                    if (state.pendingSource == "local") { reviewOpen = true; viewModel.openPendingReview() }
+                                    else viewModel.installPendingArchive()
+                                },
                                     enabled = !inventoryBusy && state.hasPendingReview && !state.isApplyingReview && !state.isPreparingReview, modifier = Modifier.testTag("cbwork04.library.review"))
                                 if (state.hasPendingReview && !state.isPreparingReview && !state.isApplyingReview && !state.canInstallReviewed)
                                     DropdownMenuItem(text = { Text("Resolve archive issue") }, onClick = { actionMenu = false; reviewOpen = true; viewModel.openPendingReview() })

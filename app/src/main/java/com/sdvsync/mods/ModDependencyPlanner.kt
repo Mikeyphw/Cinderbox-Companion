@@ -50,7 +50,6 @@ data class DependencyPlan(
 object ModDependencyPlanner {
     private const val MAX_NODES = 4000
     private const val MAX_EDGES = 16000
-    private const val MAX_DEPTH = 128
     internal fun key(id: String) = id.lowercase(Locale.ROOT)
     internal fun acceptableId(id: String) = id.isNotBlank() && id.length <= 256 &&
         id.none { it.isISOControl() || it.isWhitespace() }
@@ -65,7 +64,6 @@ object ModDependencyPlanner {
         val constraints = linkedMapOf<String, MutableList<Constraint>>()
         val graph = linkedMapOf<String, MutableSet<String>>()
         val requiredEdges = linkedMapOf<String, MutableSet<String>>()
-        val active = hashSetOf<String>()
         val expanded = hashSetOf<Pair<String, Boolean>>()
         val cycles = linkedSetOf<List<String>>()
         val order = linkedSetOf<String>()
@@ -75,17 +73,19 @@ object ModDependencyPlanner {
         fun manifestFor(id: String): ModManifest? =
             if (installed[id].orEmpty().size > 1 || staged[id].orEmpty().size > 1) null
             else staged[id]?.singleOrNull() ?: installed[id]?.singleOrNull()?.manifest
-        fun visit(id: String, mandatory: Boolean, stack: List<String>) {
-            if (stack.size >= MAX_DEPTH || expanded.size >= MAX_NODES * 2 || constraints.size >= MAX_NODES || edges >= MAX_EDGES) {
-                limited = true; return
+        val roots = if (incoming.isNotEmpty()) staged.keys else rootIds?.map(::key)?.toSet() ?:
+            report.entries.filter { it.enabled }.map { key(it.manifest.uniqueID) }.toSet()
+        // Expand each ID at most twice, once for each requiredness. Iterative
+        // traversal avoids truncating an otherwise valid long dependency chain.
+        val pending = ArrayDeque<Pair<String, Boolean>>()
+        roots.sortedDescending().forEach { if (acceptableId(it)) pending.addLast(it to true) else limited = true }
+        while (pending.isNotEmpty()) {
+            val (id, mandatory) = pending.removeLast()
+            if (!expanded.add(id to mandatory)) continue
+            if (expanded.size > MAX_NODES * 2 || constraints.size >= MAX_NODES || edges >= MAX_EDGES) {
+                limited = true; break
             }
-            if (id in active) {
-                if (cycles.size < 100) cycles.add(stack.dropWhile { it != id } + id)
-                return
-            }
-            if (!expanded.add(id to mandatory)) return
-            active.add(id)
-            if (installed[id].orEmpty().size > 1 || staged[id].orEmpty().size > 1) ambiguousGraph = true
+            if (mandatory && (installed[id].orEmpty().size > 1 || staged[id].orEmpty().size > 1)) ambiguousGraph = true
             val manifest = manifestFor(id)
             if (manifest != null) for (dep in requirements(manifest)) {
                 if (++edges > MAX_EDGES || constraints.size >= MAX_NODES) { limited = true; break }
@@ -94,35 +94,54 @@ object ModDependencyPlanner {
                     limited = true; continue
                 }
                 val required = mandatory && dep.isRequired
-                constraints.getOrPut(dependency) { mutableListOf() }
-                    .add(Constraint(id, dep.minimumVersion, required))
-                // Optional requirements are visible but not traversed unless selected.
+                constraints.getOrPut(dependency) { mutableListOf() }.add(Constraint(id, dep.minimumVersion, required))
                 if (!dep.isRequired && !includeOptional) continue
                 graph.getOrPut(id) { linkedSetOf() }.add(dependency)
-                if (dep.isRequired) requiredEdges.getOrPut(id) { linkedSetOf() }.add(dependency)
-                visit(dependency, required, stack + id)
+                if (required) requiredEdges.getOrPut(id) { linkedSetOf() }.add(dependency)
+                pending.addLast(dependency to required)
             }
-            active.remove(id)
             order.add(id)
         }
-        val roots = if (incoming.isNotEmpty()) staged.keys else rootIds?.map(::key)?.toSet() ?:
-            report.entries.filter { it.enabled }.map { key(it.manifest.uniqueID) }.toSet()
-        roots.sorted().forEach { if (acceptableId(it)) visit(it, true, emptyList()) else limited = true }
-        // A provider that was expanded as optional may later be reached as required.
-        // Compute postorder again across the complete observed graph.
+        // Report exact mandatory cycles, not optional-only download suggestions.
+        // Each path follows actual required edges and closes on its starting node.
+        for (component in ModCompatibility.cycleComponents(requiredEdges).take(100)) {
+            val start = component.minOrNull() ?: continue
+            val parents = mutableMapOf<String, String>()
+            val queue = ArrayDeque<String>()
+            queue.addLast(start)
+            val visited = hashSetOf(start)
+            var closing: String? = null
+            while (queue.isNotEmpty() && closing == null) {
+                val node = queue.removeFirst()
+                for (dep in requiredEdges[node].orEmpty().filter { it in component }.sorted()) {
+                    if (dep == start) { closing = node; break }
+                    if (visited.add(dep)) { parents[dep] = node; queue.addLast(dep) }
+                }
+            }
+            if (closing != null) {
+                val path = mutableListOf(closing)
+                while (path.last() != start) path.add(parents.getValue(path.last()))
+                cycles.add(path.asReversed() + start)
+            }
+        }
         val sorted = linkedSetOf<String>()
         val seen = hashSetOf<String>()
-        fun sort(id: String, depth: Int) {
-            if (depth >= MAX_DEPTH) { limited = true; return }
-            if (!seen.add(id)) return
-            graph[id].orEmpty().sorted().forEach { sort(it, depth + 1) }
-            sorted.add(id)
+        for (root in roots.sorted() + order + constraints.keys) {
+            val stack = ArrayDeque<Pair<String, Boolean>>()
+            stack.addLast(root to false)
+            while (stack.isNotEmpty()) {
+                val (id, exiting) = stack.removeLast()
+                if (exiting) sorted.add(id)
+                else if (seen.add(id)) {
+                    stack.addLast(id to true)
+                    graph[id].orEmpty().sortedDescending().forEach { stack.addLast(it to false) }
+                }
+            }
         }
-        (roots.sorted() + order + constraints.keys).forEach { sort(it, 0) }
         val needs = sorted.mapNotNull { id ->
             val rows = constraints[id] ?: return@mapNotNull null
             val required = rows.any { it.required }
-            val minimums = rows.filter { includeOptional || !required || it.required }.mapNotNull { it.minimum }.distinct().sorted()
+            val minimums = rows.filter { !required || it.required }.mapNotNull { it.minimum }.distinct().sorted()
             val copies = installed[id].orEmpty()
             val candidate = staged[id].orEmpty()
             val provider = copies.singleOrNull()

@@ -24,6 +24,16 @@ class RequiredDependencyGraphTest {
         assertEquals(setOf("base", "host", "pack"), plan.target.enabledModIds)
     }
 
+    @Test fun optionalProviderIsNotEnabledButActiveVersionConflictIsRejected() {
+        val addon = mod("addon", deps = listOf(ModDependency("optional", "2.0", false)))
+        val optional = mod("optional", version = "1.0")
+        assertEquals(mapOf("addon" to true), RequiredDependencyGraph(listOf(addon, optional)).resolve(mapOf("addon" to true)).changes)
+        val active = optional.copy(enabled = true, folderName = "optional")
+        assertTrue(RequiredDependencyGraph(listOf(addon, active)).resolve(mapOf("addon" to true)).errors.containsKey("addon"))
+        assertEquals(mapOf("addon" to true), RequiredDependencyGraph(listOf(addon, active))
+            .resolve(mapOf("addon" to true), targetOnly = true).changes)
+    }
+
     @Test fun disablingIncludesTransitiveDependentsButKeepsUnneededPrerequisites() {
         val mods = listOf(mod("base", true), mod("host", true, listOf(ModDependency("base"))),
             mod("pack", true, pack = ContentPackFor("host")), mod("optional", true, listOf(ModDependency("host", isRequired = false))))

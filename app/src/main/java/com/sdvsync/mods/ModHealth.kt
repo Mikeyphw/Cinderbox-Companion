@@ -2,6 +2,7 @@ package com.sdvsync.mods
 
 import com.sdvsync.local.PlatformStoragePaths
 import com.sdvsync.mods.models.ModManifest
+import com.sdvsync.mods.models.InstalledMod
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -253,7 +254,7 @@ internal object ModHealth {
                         listOf(provider.path))
                     minimum != null -> when (ModCompatibility.atLeast(provider.manifest.version, minimum)) {
                         true -> Unit
-                        false -> add("DEPENDENCY_VERSION", severity, mod.path,
+                        false -> add("DEPENDENCY_VERSION", ModHealthSeverity.BLOCKING, mod.path,
                             "$label dependency $requiredId requires $minimum; found ${provider.manifest.version}.",
                             "Check the compatible provider release and review an update.", listOf(provider.path))
                         null -> add("UNKNOWN_VERSION", ModHealthSeverity.WARNING, mod.path,
@@ -262,6 +263,15 @@ internal object ModHealth {
                     }
                 }
             }
+        }
+        val inventory = entries.map { InstalledMod(it.manifest, it.path, it.path, it.enabled) }
+        val graphIssues = ModCompatibility.audit(inventory).filter { it.message.startsWith("Dependency cycle:") ||
+            it.message.startsWith("Required dependency cannot load:") }
+        for (issue in graphIssues) {
+            val entry = byId[issue.uniqueId?.let(::id) ?: continue]?.singleOrNull() ?: continue
+            add(if (issue.message.startsWith("Dependency cycle:")) "DEPENDENCY_CYCLE" else "TRANSITIVE_DEPENDENCY",
+                if (complete) ModHealthSeverity.BLOCKING else ModHealthSeverity.WARNING, entry.path, issue.message,
+                "Review the enabled dependency chain and resolve its failing providers.")
         }
         return report()
     }

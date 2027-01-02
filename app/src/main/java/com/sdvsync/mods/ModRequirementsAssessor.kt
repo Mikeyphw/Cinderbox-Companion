@@ -71,7 +71,7 @@ object ModRequirementsAssessor {
                             val compared = ModCompatibility.atLeast(found.manifest.version, dep.minimumVersion)
                             Triple(when (compared) {
                                 true -> RequirementVerdict.CHECKED
-                                false -> if (mandatory) RequirementVerdict.BLOCKED else RequirementVerdict.REVIEW
+                                false -> RequirementVerdict.BLOCKED
                                 null -> RequirementVerdict.REVIEW
                             }, found.manifest.version, when (compared) {
                                 true -> "Installed version satisfies the declared minimum."

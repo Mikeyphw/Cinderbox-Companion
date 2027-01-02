@@ -48,12 +48,20 @@ class Final11B(unittest.TestCase):
         self.assertIn("ConsoleLogFiles.discover(selection.kind)", access)
         self.assertNotIn("ConsoleLogFiles.priority(it.log)", access)
 
-    def test_profile_compatibility_advisory_only(self):
-        self.assertIn("compatibilityAdvisory = true", read("mods/AdvancedLoadoutPolicy.kt"))
+    def test_profile_activation_requires_dependency_compatibility(self):
+        # CB-MOD27 supersedes FINAL11B's advisory-only activation policy.
+        loadout = read("mods/AdvancedLoadoutPolicy.kt")
+        self.assertIn("ModCompatibility.preview(mods, target)", loadout)
+        self.assertNotIn("compatibilityAdvisory = true", loadout)
+        self.assertIn("preview.blockers.isEmpty()", loadout)
         compat = read("mods/ModCompatibility.kt")
         self.assertIn("compatibilityAdvisory: Boolean = false", compat)
+        self.assertIn("audit(mods, target)", compat)
         self.assertIn("nameIssues + pathIssues", compat)
         self.assertIn("fresh.preview == plan.preview", read("mods/ModFileManager.kt"))
+        self.assertIn("draft.desired.profileId != selected.activeId && plan.membershipErrors.isNotEmpty()",
+                      read("ui/viewmodels/ModManagerViewModel.kt"))
+        self.assertIn("require(blockers.isEmpty())", read("rootprofiles/RootProfilePlan.kt"))
 
     def test_comment_normalization_at_parsers(self):
         self.assertIn("JsonText.comments(jsonString", read("mods/ModManifestParser.kt"))

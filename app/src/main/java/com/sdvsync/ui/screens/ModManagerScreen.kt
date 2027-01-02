@@ -182,8 +182,11 @@ fun ModManagerScreen(
             if (state.hasPendingReview) {
                 Surface(Modifier.fillMaxWidth()) {
                     Column {
-                        TextButton(onClick = { viewModel.installPendingArchive() }, enabled = !state.isPreparingReview && !state.isApplyingReview,
-                            modifier = Modifier.navigationBarsPadding()) { Text("Install pending archive") }
+                        TextButton(onClick = {
+                            if (state.pendingSource == "local") { resolveArchive = true; viewModel.openPendingReview() }
+                            else viewModel.installPendingArchive()
+                        }, enabled = !state.isPreparingReview && !state.isApplyingReview,
+                            modifier = Modifier.navigationBarsPadding()) { Text(if (state.pendingSource == "local") "Review pending archive" else "Install pending archive") }
                         if (state.pendingReceiptReady && (!state.canInstallReviewed || state.importMessage != null) && !state.isPreparingReview && !state.isApplyingReview)
                             TextButton(onClick = { resolveArchive = true }) { Text("Resolve archive issue") }
                     }

@@ -29,7 +29,7 @@ object AdvancedLoadoutPolicy {
         !name.startsWith(".") && name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
 
     /** Traverse installed required edges only. Missing providers remain in the proposed
-     * IDs as advisory findings; optional dependencies are intentionally left alone. */
+     * IDs for review, but activation is blocked until they are resolved. */
     fun plan(profile: ModProfile, mods: List<InstalledMod>, includeRequired: Boolean, omitMissing: Boolean): LoadoutPlan {
         val original = ids(profile)
         require(original.all(::validId))
@@ -58,8 +58,7 @@ object AdvancedLoadoutPolicy {
                 }
                 if (dep !in selected) problems += "$id requires $dep (not selected)"
                 val provider = groups[dep]?.singleOrNull()?.manifest
-                if (provider != null && minimum != null && ModUpdatePolicy.assess(minimum, provider.version) !in
-                    setOf(UpdateAssessment.NEWER, UpdateAssessment.CURRENT)) {
+                if (provider != null && minimum != null && ModCompatibility.atLeast(provider.version, minimum) != true) {
                     problems += "$id requires $dep ≥ $minimum (installed ${provider.version})"
                 }
             }
@@ -85,7 +84,7 @@ object AdvancedLoadoutPolicy {
         return LoadoutPlan(profile, target, selected - original, omitted,
             selected.filter { groups[it].isNullOrEmpty() }.toSet(),
             selected.filter { (groups[it]?.size ?: 0) > 1 }.toSet(), problems.toList(),
-            ModCompatibility.preview(mods, target, compatibilityAdvisory = true))
+            ModCompatibility.preview(mods, target))
     }
 
     /** Only call after the provider has verified every physical move (or for prediction). */

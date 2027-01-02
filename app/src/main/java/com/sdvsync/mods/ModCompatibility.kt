@@ -52,18 +52,25 @@ object ModCompatibility {
         val enabled = enabledIds.map(::id).toSet()
         val issues = mutableListOf<ModCompatibilityIssue>()
         for ((key, copies) in installed) {
-            if (copies.size > 1) issues += ModCompatibilityIssue(copies.first().manifest.name,
+            if (copies.size > 1 && key in enabled) issues += ModCompatibilityIssue(copies.first().manifest.name,
                 "Duplicate SMAPI UniqueID: $key", true, key)
         }
+        val edges = mutableMapOf<String, Set<String>>()
+        val reverseRequired = mutableMapOf<String, MutableSet<String>>()
         for (mod in mods) {
             val manifest = mod.manifest
             if (id(manifest.uniqueID) !in enabled) continue
-            val required = ModDependencyPolicy.dependencies(manifest).filter { it.isRequired }
-                .map { Triple(it.uniqueID, it.minimumVersion, "dependency") } +
-                listOfNotNull(ModDependencyPolicy.contentPackFor(manifest)?.let {
-                    Triple(it.uniqueID, it.minimumVersion, "content-pack provider")
-                })
-            for ((requiredId, version, role) in required) {
+            val key = id(manifest.uniqueID)
+            val requirements = ModDependencyPolicy.requirements(manifest)
+            // Optional providers are not required to be present, but SMAPI checks
+            // their declared minimum and loader ordering when they are selected.
+            edges[key] = requirements.map { id(it.uniqueID) }.filter { it in enabled && it in installed }.toSet()
+            for (dependency in requirements) {
+                val requiredId = dependency.uniqueID
+                val version = dependency.minimumVersion
+                val role = if (dependency.isRequired) "dependency" else "optional dependency"
+                if (dependency.isRequired) reverseRequired.getOrPut(id(requiredId)) { linkedSetOf() }.add(key)
+                else if (id(requiredId) !in enabled || id(requiredId) !in installed) continue
                 val provider = installed[id(requiredId)]?.singleOrNull()
                 when {
                     provider == null -> issues += ModCompatibilityIssue(manifest.name,
@@ -81,7 +88,64 @@ object ModCompatibility {
             }
 
         }
+        for (component in cycleComponents(edges)) {
+            val label = component.sorted().joinToString(", ")
+            for (key in component) {
+                val manifest = installed[key]?.firstOrNull()?.manifest ?: continue
+                issues += ModCompatibilityIssue(manifest.name, "Dependency cycle: $label", true, manifest.uniqueID)
+            }
+        }
+        // A failed required provider also prevents every enabled dependent from loading.
+        // Optional providers may fail without preventing their consumers from loading.
+        val failed = issues.filter { it.blocking }.mapNotNull { it.uniqueId?.let(::id) }.toMutableSet()
+        val pending = ArrayDeque(failed)
+        while (pending.isNotEmpty()) {
+            val provider = pending.removeFirst()
+            for (dependent in reverseRequired[provider].orEmpty()) {
+                if (!failed.add(dependent)) continue
+                val manifest = installed[dependent]?.firstOrNull()?.manifest ?: continue
+                issues += ModCompatibilityIssue(manifest.name, "Required dependency cannot load: $provider", true, manifest.uniqueID)
+                pending.addLast(dependent)
+            }
+        }
         return issues.distinct()
+    }
+
+    /** Iterative Kosaraju: exact strongly connected components, including self-loops.
+     * Avoid recursive stack overflow on large mod libraries. */
+    internal fun cycleComponents(edges: Map<String, Set<String>>): List<Set<String>> {
+        val nodes = edges.keys + edges.values.flatten()
+        val visited = hashSetOf<String>()
+        val finish = mutableListOf<String>()
+        for (root in nodes.sorted()) {
+            val pending = ArrayDeque<Pair<String, Boolean>>()
+            pending.addLast(root to false)
+            while (pending.isNotEmpty()) {
+                val (node, exiting) = pending.removeLast()
+                if (exiting) finish += node
+                else if (visited.add(node)) {
+                    pending.addLast(node to true)
+                    edges[node].orEmpty().sortedDescending().forEach { pending.addLast(it to false) }
+                }
+            }
+        }
+        val reverse = edges.flatMap { (from, tos) -> tos.map { it to from } }
+            .groupBy({ it.first }, { it.second })
+        visited.clear()
+        val components = mutableListOf<Set<String>>()
+        for (root in finish.asReversed()) {
+            if (!visited.add(root)) continue
+            val component = linkedSetOf(root)
+            val pending = ArrayDeque<String>()
+            pending.addLast(root)
+            while (pending.isNotEmpty()) {
+                for (previous in reverse[pending.removeLast()].orEmpty()) {
+                    if (visited.add(previous)) { component += previous; pending.addLast(previous) }
+                }
+            }
+            if (component.size > 1 || root in edges[root].orEmpty()) components += component
+        }
+        return components
     }
 
     fun preview(mods: List<InstalledMod>, profile: ModProfile, compatibilityAdvisory: Boolean = false): ModProfilePreview {
@@ -93,7 +157,7 @@ object ModCompatibility {
         val pathIssues = mods.filterNot { ModTreePaths.valid(it.folderName) }.map {
             ModCompatibilityIssue(it.manifest.name, "Unsafe folder path: expected a valid Mods-relative path", true)
         }.toMutableList()
-        val steps = mods.filter { it.enabled != (id(it.manifest.uniqueID) in target) }
+        val unorderedSteps = mods.filter { it.enabled != (id(it.manifest.uniqueID) in target) }
             .mapNotNull { mod ->
                 val enable = id(mod.manifest.uniqueID) in target
                 val name = mod.folderName
@@ -108,7 +172,13 @@ object ModCompatibility {
                     pathIssues += ModCompatibilityIssue(mod.manifest.name, "Unsafe folder rename", true)
                     null
                 } else ModProfileStep(mod.manifest.uniqueID, mod.manifest.name, name, destination, enable)
-            }.sortedWith(compareBy<ModProfileStep> { it.enable }.thenBy { it.uniqueId })
+            }
+        val graph = RequiredDependencyGraph(mods)
+        val (enables, enableCycles) = graph.order(unorderedSteps.filter { it.enable }.map { id(it.uniqueId) }.toSet())
+        val (disables, disableCycles) = graph.order(unorderedSteps.filterNot { it.enable }.map { id(it.uniqueId) }.toSet())
+        val ranks = (disableCycles.sorted() + disables.asReversed() + enables + enableCycles.sorted())
+            .withIndex().associate { it.value to it.index }
+        val steps = unorderedSteps.sortedWith(compareBy<ModProfileStep> { ranks[id(it.uniqueId)] ?: Int.MAX_VALUE }.thenBy { it.fromFolder })
         // Use the same case-folded, ancestor-aware collision rules as the transaction.
         // A destination occupied by another source is not a valid rename either.
         val occupiedAndDestinations = mods.map { it.folderName } + steps.map { it.toFolder }
