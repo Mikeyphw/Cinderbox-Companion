@@ -97,7 +97,8 @@ internal class NativeSmapiInstaller(private val context: Context) {
         try {
             onEvent("phase", "native_downloading")
             VerifiedReleaseAsset.download(http, release, repo, archive) { done, total ->
-                onEvent("progress", "$done:$total:native-runtime")
+                val percent = if (total > 0) (done.toDouble() * 100 / total).toInt().coerceIn(0, 100) else 0
+                onEvent("progress", "$percent:100:native-runtime")
             }
             VerifiedReleaseAsset.verifyCached(archive, release, repo)
             val dest = CinderboxInstallationAdapter.location(InstallationLocation.LOADER)

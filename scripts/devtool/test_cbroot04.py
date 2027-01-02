@@ -380,13 +380,14 @@ class Root04(unittest.TestCase):
             # Production catalog is unarmed. In the host test only, substitute
             # root owner observation with the current fixture owner's ID.
             raw=FUNCTIONS.replace('= "0:0:644" ] || die NATIVE_CATALOG_UNKNOWN','= "$(id -u):$(id -g):644" ] || die NATIVE_CATALOG_UNKNOWN')
-            def check(rows):
+            def check(rows, apk='a'*64):
                 catalog.write_text(rows); catalog.chmod(0o644)
-                return subprocess.run(['bash','-c',raw+'\nexport PATH=/usr/bin:/bin\nnative_catalog="$1"; fixture_apk="$2"; observe_apk(){ apk="$fixture_apk"; }; native_spec','fixture',str(catalog),'a'*64],text=True,capture_output=True,timeout=12)
+                return subprocess.run(['bash','-c',raw+'\nexport PATH=/usr/bin:/bin\nnative_catalog="$1"; fixture_apk="$2"; observe_apk(){ apk="$fixture_apk"; }; native_spec','fixture',str(catalog),apk],text=True,capture_output=True,timeout=12)
             first='\t'.join(['a'*64,'4.5.2.5','b'*40,'native-4.5.2.5','c'*64,'StardewModdingAPI.dll','d'*64])+'\n'
             second='\t'.join(['e'*64,'4.5.2.6','f'*40,'native-4.5.2.6','a'*64,'SMAPI.dll','b'*64])+'\n'
             self.assertNotEqual(check('# no admission\n').returncode,0)
             self.assertEqual(check(first+second).returncode,0)
+            self.assertEqual(check(first+second, 'e'*64).returncode,0)
             self.assertNotEqual(check(first+first).returncode,0)
             self.assertNotEqual(check(first.replace('4.5.2.5','4.5.2.4')).returncode,0)
 
@@ -399,7 +400,23 @@ class Root04(unittest.TestCase):
         for forbidden in ('nsenter','mount --bind','wait_launcher','recover_inside'):
             self.assertNotIn(forbidden,native)
         self.assertIn('NATIVE_OVERRIDE_ACTIVE',dispatch)
-        # No qualified fingerprints are invented.
-        self.assertFalse(any(line and not line.startswith('#') for line in (ROOT/'root-backend/native-catalog.tsv').read_text().splitlines()))
+
+
+    def test_committed_native_catalog_is_structurally_valid(self):
+        seen = set()
+        for line in (ROOT/'root-backend/native-catalog.tsv').read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            apk, version, commit, tag, archive, name, core = line.split('\t')
+            self.assertNotIn(apk, seen)
+            seen.add(apk)
+            for value in (apk, archive, core):
+                self.assertRegex(value, r'^[a-f0-9]{64}
+)
+            self.assertRegex(commit, r'^[a-f0-9]{40}
+)
+            self.assertIn(version, ('4.5.2.5', '4.5.2.6'))
+            self.assertEqual(tag, f'cb-native-{version}-{commit[:12]}')
+            self.assertIn(name, ('SMAPI.dll', 'StardewModdingAPI.dll'))
 
 if __name__=='__main__': unittest.main()

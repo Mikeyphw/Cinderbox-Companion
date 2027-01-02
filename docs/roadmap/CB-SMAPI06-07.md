@@ -51,3 +51,23 @@ symlinks, full mod and content pack gameplay, and backup/recovery on device.
 Host tests exercise the real source path selection but are not handset proof.
 A new catalog record requires reviewed artifact hashes and evidence, then a
 module update; Companion itself does not need version-specific code changes.
+
+## CB-SMAPI08–11 hosted candidate handoff
+
+The compatibility branches now build candidates in the fork's Android release
+workflow, using the existing private reference token and pinned upstream stock
+ZIP and Android dependency archives. Only the core DLL is replaced after hosted
+identity, ABI and ZIP parity checks. Candidate asset names use
+`smapi-internal-<version>-cb-<source12>.zip`; release tags use
+`cb-native-<version>-<source12>`. The current Companion asset pattern and
+exact qualified-tag lookup already support this format. Candidates are
+prereleases and remain inadmissible until physical review. No catalog record
+is automatically added by hosted CI. The schema test accepts future valid
+reviewed records rather than requiring the catalog to remain empty forever;
+both supported versions are exercised independently by the host fixture.
+
+After physical qualification, compare the released receipt and ZIP digest,
+APK SHA-256, core basename/digest and source commit with the evidence. Add
+only the reviewed seven-field row to the root-owned catalog in a normal PR.
+The production app will then retrieve that precise candidate on Native Play;
+no bind activation or version-specific app update is necessary.
