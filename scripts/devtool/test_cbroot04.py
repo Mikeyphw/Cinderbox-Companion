@@ -411,10 +411,8 @@ class Root04(unittest.TestCase):
             self.assertNotIn(apk, seen)
             seen.add(apk)
             for value in (apk, archive, core):
-                self.assertRegex(value, r'^[a-f0-9]{64}
-)
-            self.assertRegex(commit, r'^[a-f0-9]{40}
-)
+                self.assertRegex(value, r'^[a-f0-9]{64}$')
+            self.assertRegex(commit, r'^[a-f0-9]{40}$')
             self.assertIn(version, ('4.5.2.5', '4.5.2.6'))
             self.assertEqual(tag, f'cb-native-{version}-{commit[:12]}')
             self.assertIn(name, ('SMAPI.dll', 'StardewModdingAPI.dll'))
