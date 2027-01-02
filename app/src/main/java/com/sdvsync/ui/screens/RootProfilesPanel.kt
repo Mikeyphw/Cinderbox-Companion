@@ -29,7 +29,7 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
         state.isImportingArchive || state.localModAction != null || state.deployment != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (state.rootWorkspace.enabled) "Root storage · zero-copy" else "Stock storage",
+            Text(if (state.rootWorkspace.enabled) (if (state.rootWorkspace.nativeActivation) "Native SMAPI · zero-copy" else "Root storage · zero-copy") else "Stock storage",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             Switch(checked = state.rootWorkspace.enabled, onCheckedChange = model::setRootEngine,
                 enabled = !locked, modifier = Modifier.testTag("cbroot05.engine"))
@@ -37,7 +37,7 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
         if (state.rootWorkspace.enabled) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { model.runRootOperation(RootProfileAction.SYNC_LAUNCH) },
+                Button(onClick = { model.runRootOperation(if (state.rootWorkspace.nativeActivation) RootProfileAction.NATIVE_LAUNCH else RootProfileAction.SYNC_LAUNCH) },
                     enabled = !locked && state.rootProfile != null && state.error == null,
                     modifier = Modifier.weight(1f).testTag("cbroot05.play")) {
                     Text(if (busy) "Working…" else "Play · ${state.rootProfile?.name ?: "select profile"}")
@@ -58,7 +58,7 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
                     style = MaterialTheme.typography.bodySmall)
             }
             operation.failure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            Text("Play syncs changed mods and activates the profile. Press Play in Cinderbox only after Ready.",
+            Text(if (state.rootWorkspace.nativeActivation) "Play syncs changed mods, installs a qualified native SMAPI update if needed, and opens Cinderbox. The profile persists across launches." else "Play syncs changed mods and activates the profile. Press Play in Cinderbox only after Ready.",
                 style = MaterialTheme.typography.bodySmall)
         } else {
             TextButton(enabled = !busy, onClick = {
@@ -76,12 +76,22 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Install the matching KernelSU root module. Root selections are independent of stock folder states; private configs and caches are shared between root profiles.")
-                OutlinedButton(onClick = { model.runRootOperation(RootProfileAction.STATUS) }, enabled = !busy) { Text("Check status") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Native SMAPI (no bind mount)", modifier = Modifier.weight(1f))
+                    Switch(checked = state.rootWorkspace.nativeActivation, onCheckedChange = model::setNativeRootActivation,
+                        enabled = !locked, modifier = Modifier.testTag("cbsmapi.native"))
+                }
+                OutlinedButton(onClick = { model.runRootOperation(if (state.rootWorkspace.nativeActivation) RootProfileAction.NATIVE_STATUS else RootProfileAction.STATUS) },
+                    enabled = !busy) { Text("Check status") }
+                if (state.rootWorkspace.nativeActivation) {
+                    Text("Requires an exact Android-qualified fork release. No unverified runtime or bind fallback will be installed.")
+                    OutlinedButton(onClick = { model.runRootOperation(RootProfileAction.NATIVE_CLEAR) }, enabled = !busy) { Text("Clear native profile") }
+                }
                 OutlinedButton(onClick = { model.runRootOperation(RootProfileAction.REFRESH) },
                     enabled = !locked && state.rootProfile != null) { Text("Verify and refresh all selected mods") }
                 OutlinedButton(onClick = { confirmRecovery = true }, enabled = !busy) { Text("Stop / recover root session") }
                 operation.result?.let { Text(it.output.takeLast(8000), style = MaterialTheme.typography.bodySmall) }
-                Text("Ordinary icon launches are not intercepted. An updated or unqualified Cinderbox APK blocks root activation without changing permissions.")
+                Text(if (state.rootWorkspace.nativeActivation) "The last published native profile is used on ordinary icon launches until cleared. Close Cinderbox before switching or updating." else "Ordinary icon launches are not intercepted. An updated or unqualified Cinderbox APK blocks root activation without changing permissions.")
             }
         },
         confirmButton = { TextButton(onClick = { details = false }) { Text("Done") } }

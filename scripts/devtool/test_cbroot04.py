@@ -339,4 +339,67 @@ class Root04(unittest.TestCase):
         self.assertFalse((ROOT/'root-backend/service.sh').exists())
         self.assertFalse((ROOT/'root-backend/post-fs-data.sh').exists())
 
+
+    def test_native_marker_generation_and_rollback_without_mount(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            parent = p/'app'; parent.mkdir(); meta = p/'meta'; meta.mkdir()
+            library = parent/'library'; library.mkdir()
+            generation = 'a'*32
+            source = library/'profiles'/generation/'mods'; source.mkdir(parents=True)
+            st = source.stat()
+            (meta/f'generation-{generation}').write_text(f'default\t{st.st_dev}:{st.st_ino}\n')
+            script = """
+                parent="$1"; meta="$2"; library="$3"; native_marker="$parent/smapi-mods-path.txt"
+                generation="$4"; label=fixture
+                root_dir(){ [ -d "$1" ] && [ ! -L "$1" ]; }
+                root_file(){ [ -f "$1" ] && [ ! -L "$1" ]; }
+                native_marker_owned(){ [ -f "$native_marker" ] && [ ! -L "$native_marker" ] && [ "$(stat -c %a "$native_marker")" = 644 ]; }
+                context(){ printf fixture; }; chcon(){ :; }; require_stopped(){ :; }
+                mount(){ die UNEXPECTED_MOUNT; }; nsenter(){ die UNEXPECTED_NAMESPACE; }
+                native_publish
+                native_marker_read
+                [ "$native_previous" = "$generation" ]
+            """
+            result = shell(script,parent,meta,library,generation)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            marker = parent/'smapi-mods-path.txt'
+            self.assertEqual(marker.read_text(),str(source)+'\n')
+            result = shell(script.replace('native_publish\n','native_clear\n').replace('[ "$native_previous" = "$generation" ]','[ -z "$native_previous" ]'),parent,meta,library,generation)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertFalse(marker.exists())
+            marker.symlink_to(source)
+            result = shell(script,parent,meta,library,generation)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('NATIVE_MARKER_UNKNOWN',result.stdout)
+            self.assertTrue(marker.is_symlink())
+
+    def test_native_catalog_refuses_unqualified_and_duplicate_apk(self):
+        with tempfile.TemporaryDirectory() as d:
+            catalog=Path(d)/'catalog'
+            # Production catalog is unarmed. In the host test only, substitute
+            # root owner observation with the current fixture owner's ID.
+            raw=FUNCTIONS.replace('= "0:0:644" ] || die NATIVE_CATALOG_UNKNOWN','= "$(id -u):$(id -g):644" ] || die NATIVE_CATALOG_UNKNOWN')
+            def check(rows):
+                catalog.write_text(rows); catalog.chmod(0o644)
+                return subprocess.run(['bash','-c',raw+'\nexport PATH=/usr/bin:/bin\nnative_catalog="$1"; fixture_apk="$2"; observe_apk(){ apk="$fixture_apk"; }; native_spec','fixture',str(catalog),'a'*64],text=True,capture_output=True,timeout=12)
+            first='\t'.join(['a'*64,'4.5.2.5','b'*40,'native-4.5.2.5','c'*64,'StardewModdingAPI.dll','d'*64])+'\n'
+            second='\t'.join(['e'*64,'4.5.2.6','f'*40,'native-4.5.2.6','a'*64,'SMAPI.dll','b'*64])+'\n'
+            self.assertNotEqual(check('# no admission\n').returncode,0)
+            self.assertEqual(check(first+second).returncode,0)
+            self.assertNotEqual(check(first+first).returncode,0)
+            self.assertNotEqual(check(first.replace('4.5.2.5','4.5.2.4')).returncode,0)
+
+    def test_native_launch_does_not_bind_or_poll(self):
+        code=SOURCE.read_text()
+        dispatch=code.split('# --- operational dispatch ---')[1]
+        native=dispatch.split('    native_launch)')[1].split('    prepare|launch|sync_launch|refresh)')[0]
+        for needed in ('stage_profile sync','native_publish','native_runtime_ready','am start'):
+            self.assertIn(needed,native)
+        for forbidden in ('nsenter','mount --bind','wait_launcher','recover_inside'):
+            self.assertNotIn(forbidden,native)
+        self.assertIn('NATIVE_OVERRIDE_ACTIVE',dispatch)
+        # No qualified fingerprints are invented.
+        self.assertFalse(any(line and not line.startswith('#') for line in (ROOT/'root-backend/native-catalog.tsv').read_text().splitlines()))
+
 if __name__=='__main__': unittest.main()

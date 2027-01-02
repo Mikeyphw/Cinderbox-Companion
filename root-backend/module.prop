@@ -1,6 +1,6 @@
 id=cinderbox_companion_root04
 name=Cinderbox Companion - Root Profiles
-version=0.2.0-alpha.1
-versionCode=5
+version=0.3.0-alpha.1
+versionCode=6
 author=Cinderbox Companion
-description=Explicit root profile launch and private mod library. No boot mounts or SELinux policy changes.
+description=Native SMAPI profile publication and retained bind compatibility. No boot mounts or SELinux policy changes.

@@ -36,7 +36,13 @@ internal data class RootOperationProgress(
             if (n == null) this else copy(detail = if (fields.firstOrNull() == "copy")
                 "Copying · $n entries · ${(b ?: 0)/1048576} MiB" else "Checking $n entries")
         }
-        "phase" -> if (value == "activating") copy(detail = "Activating isolated profile") else this
+        "phase" -> when (value) {
+            "activating" -> copy(detail = "Activating isolated profile")
+            "native_activating" -> copy(detail = "Publishing native profile")
+            "native_downloading" -> copy(detail = "Downloading qualified native SMAPI")
+            "native_installing" -> copy(detail = "Installing qualified native SMAPI")
+            else -> this
+        }
         else -> this
     }
 }
@@ -97,7 +103,7 @@ class RootProfileService : Service() {
         catch (_: Exception) { RootProfileOperations.interrupted(); stopSelf(startId); return START_NOT_STICKY }
         job = scope.launch {
             try {
-                val result = RootProfileClient().run(request.action, request.plan) { key, value ->
+                val events: (String, String) -> Unit = { key, value ->
                     RootProfileOperations.event(key, value)
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastUpdate >= 500 || key == "phase") {
@@ -106,10 +112,14 @@ class RootProfileService : Service() {
                         runCatching { manager.notify(ID, notification("Root profile operation", p.detail, p.percent, true)) }
                     }
                 }
+                val result = if (request.action == RootProfileAction.NATIVE_LAUNCH) {
+                    val status = NativeSmapiInstaller(this@RootProfileService).ensureReady(events)
+                    if (!status.success) status else RootProfileClient().run(request.action, request.plan, events)
+                } else RootProfileClient().run(request.action, request.plan, events)
                 RootProfileOperations.completed(result)
                 stopForeground(STOP_FOREGROUND_DETACH)
-                if (result.launched) runCatching { android.widget.Toast.makeText(this@RootProfileService, "Root profile ready. Press Play in Cinderbox.", android.widget.Toast.LENGTH_LONG).show() }
-                val title = if (result.launched) "Root profile ready — press Play" else if (result.success) "Root operation complete" else "Root operation stopped"
+                if (result.launched) runCatching { android.widget.Toast.makeText(this@RootProfileService, if (result.nativeLaunch) "Native profile ready." else "Root profile ready. Press Play in Cinderbox.", android.widget.Toast.LENGTH_LONG).show() }
+                val title = if (result.nativeLaunch) "Native profile ready" else if (result.launched) "Root profile ready — press Play" else if (result.success) "Root operation complete" else "Root operation stopped"
                 runCatching { manager.notify(ID, notification(title, result.description, null, false)) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

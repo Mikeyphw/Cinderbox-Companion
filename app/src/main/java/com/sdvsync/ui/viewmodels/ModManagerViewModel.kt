@@ -14,6 +14,7 @@ import com.sdvsync.rootprofiles.RootWorkspaceStore
 import com.sdvsync.rootprofiles.RootWorkspacePolicy
 import com.sdvsync.rootprofiles.RootProfileOperations
 import com.sdvsync.rootprofiles.RootProfileAction
+import com.sdvsync.rootprofiles.RootProfileClient
 import com.sdvsync.rootprofiles.RootProfilePlan
 import com.sdvsync.mods.ModDataStore
 import com.sdvsync.mods.LocalFolderGrouping
@@ -2393,6 +2394,10 @@ class ModManagerViewModel(
                             current.deployment == null && !_organization.value.committing) { "Finish the current operation first" }
                         val selected = dataStore.profileSelection.first()
                         check(!selected.pending && selected.deployment == null)
+                        if (!enabled && RootWorkspaceStore.observe(context).value.nativeActivation) {
+                            val cleared = RootProfileClient().run(RootProfileAction.NATIVE_CLEAR)
+                            check(cleared.success) { cleared.description }
+                        }
                         RootWorkspaceStore.update(context) { root ->
                             if (!enabled) root.copy(enabled = false)
                             else {
@@ -2407,6 +2412,31 @@ class ModManagerViewModel(
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { _state.update { it.copy(profileMessage = e.message ?: "Storage engine change refused") } }
+        }
+    }
+
+    fun setNativeRootActivation(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                deploymentGestures.withLock {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val current = _state.value
+                        check(current.rootWorkspace.enabled && !RootProfileOperations.state.value.busy &&
+                            !current.profileRecoveryPending && !current.profileTransitionActive &&
+                            !current.isApplyingBulkSelection && !current.isApplyingReview &&
+                            !current.isImportingArchive && current.deployment == null &&
+                            current.localModAction == null && !_organization.value.committing) {
+                            "Finish the current operation first"
+                        }
+                        if (!enabled && RootWorkspaceStore.observe(context).value.nativeActivation) {
+                            val cleared = RootProfileClient().run(RootProfileAction.NATIVE_CLEAR)
+                            check(cleared.success) { cleared.description }
+                        }
+                        RootWorkspaceStore.update(context) { it.copy(nativeActivation = enabled) }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { _state.update { it.copy(profileMessage = e.message ?: "Native activation change refused") } }
         }
     }
 

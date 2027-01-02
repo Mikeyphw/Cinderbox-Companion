@@ -7,7 +7,7 @@ import subprocess
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-FILES = {"module.prop": 0o644, "customize.sh": 0o755, "skip_mount": 0o644, "bin/cbroot04": 0o755}
+FILES = {"module.prop": 0o644, "customize.sh": 0o755, "skip_mount": 0o644, "native-catalog.tsv": 0o644, "bin/cbroot04": 0o755}
 
 
 def build(output):

@@ -16,7 +16,8 @@ import org.json.JSONObject
 data class RootWorkspaceSelection(
     val enabled: Boolean = false,
     val selectedId: String? = null,
-    val membership: Map<String, Set<String>> = emptyMap()
+    val membership: Map<String, Set<String>> = emptyMap(),
+    val nativeActivation: Boolean = false
 ) {
     fun profile(profiles: List<ModProfile>): ModProfile? =
         profiles.singleOrNull { it.id == selectedId }?.let { p ->
@@ -61,6 +62,7 @@ internal object RootWorkspaceStore {
         val state = observe(context).value
         val next = change(state)
         val json = JSONObject().put("enabled", next.enabled).put("selected", next.selectedId ?: "")
+            .put("nativeActivation", next.nativeActivation)
         val members = JSONObject()
         next.membership.forEach { (id, ids) -> members.put(id, JSONArray(ids.sorted())) }
         json.put("members", members)
@@ -79,7 +81,8 @@ internal object RootWorkspaceStore {
                 val arr = members.getJSONArray(id)
                 (0 until arr.length()).map { arr.getString(it).also { key -> require(AdvancedLoadoutPolicy.validId(key)) } }.toSet()
             }
-            RootWorkspaceSelection(obj.getBoolean("enabled"), obj.getString("selected").takeIf { it.isNotBlank() }, map)
+            RootWorkspaceSelection(obj.getBoolean("enabled"), obj.getString("selected").takeIf { it.isNotBlank() }, map,
+                obj.optBoolean("nativeActivation", false))
         }.getOrDefault(RootWorkspaceSelection())
     }
 }

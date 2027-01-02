@@ -13,6 +13,12 @@ module=/data/adb/modules/cinderbox_companion_root04/bin/cbroot04
 # Physical ROOT03-HF04 qualified this exact installed APK. A changed runtime
 # must be requalified; never silently adapt ownership/labels on an upgrade.
 qualified_apk=f1f68622b9b5366144cc2b5a2d811c8646b09be73df359022e3c413044e47b96
+# Reviewed native SMAPI release tuple. Intentionally unarmed until the exact
+# Android build is qualified against this APK. Never accept a pin from stdin,
+# an installed version string, or untrusted GitHub release metadata.
+native_catalog=/data/adb/modules/cinderbox_companion_root04/native-catalog.tsv
+native_loader=/storage/emulated/0/StardewValley/smapi-internal
+native_marker=$parent/smapi-mods-path.txt
 tab=$(printf '\t')
 emit() { printf 'CB_ROOT04\t%s\t%s\n' "$1" "$2"; }
 die() { emit error "$1"; exit 2; }
@@ -55,12 +61,16 @@ runtime() {
     boot=$(cat /proc/sys/kernel/random/boot_id) || die BOOT
     [ -n "$boot" ] || die BOOT
 }
-verify_apk() {
+observe_apk() {
     paths=$(pm path --user 0 "$pkg") || die APK_PATH
     case "$paths" in package:/*/base.apk) ;; *) die APK_LAYOUT_UNQUALIFIED;; esac
     case "$paths" in *[[:cntrl:]]*) die APK_LAYOUT_UNQUALIFIED;; esac
     apk=$(digest "${paths#package:}") || die APK_HASH
-    hex "$apk" 64 && [ "$apk" = "$qualified_apk" ] || { emit installed_apk "$apk"; die APK_CHANGED_REQUALIFY; }
+    hex "$apk" 64 || die APK_HASH
+}
+verify_apk() {
+    observe_apk
+    [ "$apk" = "$qualified_apk" ] || { emit installed_apk "$apk"; die APK_CHANGED_REQUALIFY; }
 }
 new_private_root_dir() {
     new_root_dir "$1" "$2" && chcon "$label" "$1" && [ "$(context "$1")" = "$label" ]
@@ -621,12 +631,126 @@ status_inside() {
     [ "$(exact_mount)" = "$mountid" ] && [ "$(node "$stock")" = "$sourceid" ] || die SESSION_UNVERIFIED
     emit status ACTIVE; emit generation "$generation"
 }
+# Native activation uses the already verified immutable generation. No mount,
+# launcher polling, namespace entry, or mutation of existing mod slots.
+native_spec() {
+    observe_apk
+    [ -f "$native_catalog" ] && [ ! -L "$native_catalog" ] &&
+    [ "$(stat -c '%u:%g:%a' "$native_catalog")" = "0:0:644" ] || die NATIVE_CATALOG_UNKNOWN
+    [ "$(stat -c %s "$native_catalog")" -le 65536 ] || die NATIVE_CATALOG_UNKNOWN
+    row=$(awk -F '\t' -v apk="$apk" '$1==apk {if(NF!=7)bad=1; print; n++} END{if(bad||n!=1)exit 1}' "$native_catalog") ||
+        { emit installed_apk "$apk"; die NATIVE_RELEASE_UNQUALIFIED; }
+    IFS="$tab" read -r native_apk native_version native_commit native_release_tag native_archive_sha native_core_name native_core_sha <<EOF
+$row
+EOF
+    [ "$native_apk" = "$apk" ] || die NATIVE_CATALOG_UNKNOWN
+    case "$native_version" in 4.5.2.5|4.5.2.6) ;; *) die NATIVE_CATALOG_UNKNOWN;; esac
+    hex "$native_commit" 40 || die NATIVE_CATALOG_UNKNOWN
+    case "$native_release_tag" in ''|*[!A-Za-z0-9._-]*) die NATIVE_CATALOG_UNKNOWN;; esac
+    hex "$native_archive_sha" 64 && hex "$native_core_sha" 64 || die NATIVE_CATALOG_UNKNOWN
+    case "$native_core_name" in StardewModdingAPI.dll|SMAPI.dll) ;; *) die NATIVE_CATALOG_UNKNOWN;; esac
+    emit native_apk "$apk"
+    emit native_version "$native_version"
+    emit native_commit "$native_commit"
+    emit native_tag "$native_release_tag"
+    emit native_archive_sha "$native_archive_sha"
+    emit native_core_name "$native_core_name"
+    emit native_core_sha "$native_core_sha"
+}
+native_runtime_ready() {
+    [ -d "$native_loader" ] && [ ! -L "$native_loader" ] &&
+    [ "$(readlink -f "$native_loader")" = "$native_loader" ] &&
+    [ -f "$native_loader/$native_core_name" ] && [ ! -L "$native_loader/$native_core_name" ] &&
+    [ "$(digest "$native_loader/$native_core_name")" = "$native_core_sha" ]
+}
+native_install_idle() {
+    [ ! -e "${native_loader%/*}/.smapi-internal.sdvsync-stage" ] &&
+    [ ! -L "${native_loader%/*}/.smapi-internal.sdvsync-stage" ] &&
+    [ ! -e "${native_loader%/*}/.smapi-internal.sdvsync-backup" ] &&
+    [ ! -L "${native_loader%/*}/.smapi-internal.sdvsync-backup" ] &&
+    [ ! -e "$native_loader/.sdvsync-stage-ready" ] && [ ! -L "$native_loader/.sdvsync-stage-ready" ] &&
+    [ ! -e "$native_loader/.sdvsync-stage-owned" ] && [ ! -L "$native_loader/.sdvsync-stage-owned" ]
+}
+native_generation_verified() {
+    hex "$1" 32 || return 1
+    native_source=$library/profiles/$1/mods
+    root_dir "$native_source" 755 && [ "$(context "$native_source")" = "$label" ] &&
+    root_file "$meta/generation-$1" || return 1
+    IFS="$tab" read -r native_profile native_sourceid native_extra < "$meta/generation-$1" || return 1
+    safe_id "$native_profile" && node_valid "$native_sourceid" && [ -z "$native_extra" ] &&
+    [ "$(node "$native_source")" = "$native_sourceid" ]
+}
+native_marker_owned() {
+    [ -f "$native_marker" ] && [ ! -L "$native_marker" ] &&
+    [ "$(stat -c '%u:%g:%a' "$native_marker")" = "0:0:644" ] &&
+    [ "$(context "$native_marker")" = "$label" ]
+}
+native_marker_read() {
+    native_previous=
+    if [ ! -e "$native_marker" ] && [ ! -L "$native_marker" ]; then return 0; fi
+    native_marker_owned || die NATIVE_MARKER_UNKNOWN
+    [ "$(stat -c %s "$native_marker")" -le 4096 ] || die NATIVE_MARKER_UNKNOWN
+    native_value=$(cat "$native_marker") || die NATIVE_MARKER_UNKNOWN
+    case "$native_value" in "$library"/profiles/*/mods) ;; *) die NATIVE_MARKER_UNKNOWN;; esac
+    native_previous=${native_value#"$library/profiles/"}
+    native_previous=${native_previous%/mods}
+    native_generation_verified "$native_previous" || die NATIVE_MARKER_UNKNOWN
+    [ "$native_value" = "$native_source" ] || die NATIVE_MARKER_UNKNOWN
+}
+native_clear() {
+    require_stopped
+    native_marker_read
+    if [ -n "$native_previous" ]; then
+        require_stopped
+        native_marker_owned || die NATIVE_MARKER_UNKNOWN
+        rm "$native_marker" || die NATIVE_MARKER_CLEAR
+    fi
+    emit status NATIVE_CLEARED
+}
+native_publish() {
+    require_stopped
+    native_marker_read
+    native_generation_verified "$generation" || die GENERATION_IDENTITY
+    target=$native_source
+    # Same-directory rename freezes selection before Cinderbox starts.
+    tmp=$(mktemp "$parent/.cb-smapi-path.XXXXXX") || die NATIVE_MARKER_CREATE
+    if ! { printf '%s\n' "$target" > "$tmp" && chmod 644 "$tmp" &&
+           chcon "$label" "$tmp" && [ "$(context "$tmp")" = "$label" ]; }; then
+        rm "$tmp"; die NATIVE_MARKER_CREATE
+    fi
+    require_stopped
+    # Recheck prior managed marker (or absence) immediately before replacing.
+    native_marker_read
+    mv -f "$tmp" "$native_marker" || die NATIVE_MARKER_PUBLISH
+    native_marker_read
+    [ "$native_previous" = "$generation" ] || die NATIVE_MARKER_READBACK
+    emit native_generation "$generation"
+    emit native_path "$target"
+}
+native_install_guard() {
+    # Companion downloads and validates archive bytes without root. Retain the
+    # operation lock while its existing transactional installer stages and swaps.
+    require_stopped
+    emit install_guard READY
+    while IFS= read -r guard_command; do
+        case "$guard_command" in
+            CHECK) require_stopped; native_spec; emit install_guard CHECKED;;
+            VERIFY) require_stopped; native_spec; native_runtime_ready || die NATIVE_RUNTIME_UNVERIFIED; emit install_guard VERIFIED;;
+            FINISH) require_stopped; native_spec
+                native_runtime_ready || die NATIVE_RUNTIME_UNVERIFIED
+                emit status NATIVE_INSTALLED; return 0;;
+            *) die NATIVE_INSTALL_PROTOCOL;;
+        esac
+    done
+    die NATIVE_INSTALL_INTERRUPTED
+}
 # --- operational dispatch ---
 [ "$(id -u)" = 0 ] || die ROOT_REQUIRED
 [ "$#" -ge 1 ] || die COMMAND
 command=$1; shift
 emit protocol 1
 emit backend root05
+emit native_protocol 1
 case "$command" in
     status)
         [ "$#" = 0 ] || die COMMAND
@@ -642,10 +766,42 @@ case "$command" in
                 else nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _status; fi
             else emit status RECOVERY_REQUIRED; fi
         else emit status IDLE; fi;;
+    native_status)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec
+        if native_runtime_ready && native_install_idle; then emit native_runtime READY; else emit native_runtime UPDATE_REQUIRED; fi
+        emit status NATIVE_STATUS;;
+    native_install_guard)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec; ensure_meta; acquire; check_idle_journal; require_stopped
+        native_marker_read
+        native_install_guard;;
+    native_clear)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; ensure_meta; acquire; check_idle_journal; native_clear;;
+    native_launch)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec
+        native_runtime_ready && native_install_idle || die NATIVE_RUNTIME_UNVERIFIED
+        ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        native_marker_read
+        read_plan
+        [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+        stage_profile sync
+        emit phase native_activating
+        native_spec; native_runtime_ready && native_install_idle || die NATIVE_RUNTIME_UNVERIFIED
+        native_publish
+        am start -W --user 0 -n "$pkg/.launcher.LauncherActivity" || die NATIVE_LAUNCH_FAILED
+        emit session ACTIVE; emit launch READY; emit activation NATIVE;;
     prepare|launch|sync_launch|refresh)
         [ "$#" = 0 ] || die COMMAND
         runtime; verify_apk; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
         library_verified || die LIBRARY_IDENTITY_CHANGED
+        if [ "$command" = launch ] || [ "$command" = sync_launch ]; then
+            native_marker_read
+            [ -z "$native_previous" ] || die NATIVE_OVERRIDE_ACTIVE
+        fi
         read_plan
         if [ "$command" = sync_launch ]; then
             [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
