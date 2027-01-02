@@ -46,6 +46,41 @@ internal object PrivilegedArchiveWorker {
                     categories.forEach { output.writeUTF(it) }
                 }
             }
+            "reconcile-display" -> {
+                val force = input.readBoolean()
+                val prior = mutableMapOf<String, InventoryEvidence>()
+                repeat(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
+                    val path = ArchiveWire.path(input.readUTF())
+                    require(prior.put(path, ArchiveWire.readEvidence(input)) == null)
+                }
+                val audits = List(input.readInt().also { require(it in 0..InventoryReconcilePolicy.AUDIT_BATCH) }) {
+                    ArchiveWire.path(input.readUTF())
+                }.toSet()
+                ArchiveWire.requireEnd(input)
+                val categories = linkedSetOf<String>()
+                val rows = ModTreePaths.reviewManifests(root, observedCategories = categories).filter { it.validLayout }
+                require(rows.size <= ArchiveWire.MAX_MANIFESTS)
+                var bytes = 0L
+                output.writeInt(rows.size)
+                for (row in rows) {
+                    val folder = requireNotNull(row.file.parentFile)
+                    val path = ModTreePaths.relative(root, folder)
+                    val evidence = DirectInventoryObservation.evidence(row.file)
+                    bytes += evidence.size
+                    require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
+                    val reuse = !force && path !in audits && evidence.reusable && prior[path] == evidence
+                    output.writeUTF(path)
+                    ArchiveWire.writeEvidence(output, evidence)
+                    output.writeLong(row.file.lastModified())
+                    output.writeByte(when (ModConfigBytes.present(folder)) { true -> 1; false -> 0; null -> -1 })
+                    output.writeBoolean(!reuse)
+                    if (!reuse) ArchiveWire.writeText(output, readManifest(row.file))
+                    check(DirectInventoryObservation.evidence(row.file) == evidence) { "Manifest changed during observation" }
+                }
+                require(engine.reviewIdentity() == identity) { "Mods root changed during observation" }
+                output.writeInt(categories.size.also { require(it <= 250000) })
+                categories.forEach { output.writeUTF(it) }
+            }
             "category" -> {
                 val path = input.readUTF(); ArchiveWire.requireEnd(input)
                 output.writeUTF(ModTreePaths.category(root, path))

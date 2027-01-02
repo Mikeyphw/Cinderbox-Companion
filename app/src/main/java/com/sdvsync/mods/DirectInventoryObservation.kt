@@ -16,17 +16,25 @@ internal object DirectInventoryObservation {
     private fun attrs(file: File): BasicFileAttributes =
         Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
+    // ctime detects an in-place edit even when the tool restores mtime.
+    // Some Android storage providers do not expose unix attributes; the
+    // bounded rotating audit still detects equal-metadata changes there.
+    private fun timestamp(file: File, attributes: BasicFileAttributes): String =
+        attributes.lastModifiedTime().toString() + "|" + (runCatching {
+            Files.getAttribute(file.toPath(), "unix:ctime", NOFOLLOW_LINKS).toString()
+        }.getOrNull() ?: attributes.creationTime().toString())
+
     internal fun evidence(manifest: File): InventoryEvidence {
         val a = attrs(manifest)
         val d = attrs(requireNotNull(manifest.parentFile))
-        require(a.isRegularFile && !a.isSymbolicLink && a.size() in 1..262144L &&
+        require(a.isRegularFile && !a.isSymbolicLink && a.size() in 0..262144L &&
             d.isDirectory && !d.isSymbolicLink) { "Unreadable mod manifest" }
-        return InventoryEvidence(a.fileKey()?.toString().orEmpty(),a.lastModifiedTime().toString(),
-            a.size(), d.fileKey()?.toString().orEmpty(), d.lastModifiedTime().toString())
+        return InventoryEvidence(a.fileKey()?.toString().orEmpty(),timestamp(manifest, a),
+            a.size(), d.fileKey()?.toString().orEmpty(), timestamp(requireNotNull(manifest.parentFile), d))
     }
 
     fun observe(root: File, prior: InventoryImage?, force: Boolean, changedPaths: Set<String> = emptySet(),
-                parse: (String) -> com.sdvsync.mods.models.ModManifest?): Observation {
+                auditPaths: Set<String> = emptySet(), allowScope: Boolean = true, parse: (String) -> com.sdvsync.mods.models.ModManifest?): Observation {
         val old = prior?.records.orEmpty().associateBy { it.mod.folderName }
         val byDirectory = prior?.records.orEmpty().filter { it.evidence?.reusable == true }.groupBy { it.evidence!!.directoryKey }
         var read = 0
@@ -34,7 +42,7 @@ internal object DirectInventoryObservation {
         var readBytes = 0L
         // Normalize observer events inside a known mod to its leaf. A manifest
         // appearing in an organizational folder turns the whole subtree into a mod.
-        val scopes = if (prior == null || force || changedPaths.isEmpty() || changedPaths.size > 64) emptySet()
+        val scopes = if (!allowScope || prior == null || force || changedPaths.isEmpty() || changedPaths.size > 64) emptySet()
             else changedPaths.map { event ->
                 var candidate = event
                 if (candidate.substringAfterLast('/').equals("manifest.json",true) ||
@@ -57,8 +65,9 @@ internal object DirectInventoryObservation {
                 remembered?.reusable == true && runCatching {
                     val directory = attrs(folder)
                     directory.isDirectory && directory.fileKey()?.toString() == remembered.directoryKey &&
-                        directory.lastModifiedTime().toString() == remembered.directoryTime &&
-                        Files.isRegularFile(File(folder,"manifest.json").toPath(),NOFOLLOW_LINKS)
+                        timestamp(folder, directory) == remembered.directoryTime &&
+                        Files.isRegularFile(File(folder,"manifest.json").toPath(),NOFOLLOW_LINKS) &&
+                        File(folder,"manifest.json").length() in 1..262144L
                 }.getOrDefault(false)
             }
         }
@@ -66,7 +75,7 @@ internal object DirectInventoryObservation {
         val candidates = if (scoped) {
             // A removed parent or ambiguous case alias may invalidate a scoped
             // path. Fall back to the safe bounded boundary traversal, not guessed rows.
-            runCatching { scopes.flatMap(::boundaries) }.getOrElse { return observe(root,prior,force,emptySet(),parse) }
+            runCatching { scopes.flatMap(::boundaries) }.getOrElse { return observe(root,prior,force,changedPaths,auditPaths,false,parse) }
         } else boundaries(null)
         require(candidates.size <= ModTreePaths.MAX_MOD_FOLDERS) { "Mod inventory exceeds metadata budget" }
         var manifestBytes = 0L
@@ -80,7 +89,7 @@ internal object DirectInventoryObservation {
             require(manifestBytes <= 32L * 1024 * 1024) { "Mod manifests exceed metadata budget" }
             val exact = old[path]
             val cached = exact ?: byDirectory[before.directoryKey]?.singleOrNull()?.takeIf { it.evidence?.manifestKey == before.manifestKey && before.reusable }
-            val directlyDirty = changedPaths.any { event -> event.isEmpty() || event == path ||
+            val directlyDirty = path in auditPaths || changedPaths.any { event -> event.isEmpty() || event == path ||
                 event.equals("$path/manifest.json", true) || event.equals("$path/config.json", true) }
             val manifest = if (!force && !directlyDirty && before.reusable && cached != null && cached.evidence == before) {
                 reused++

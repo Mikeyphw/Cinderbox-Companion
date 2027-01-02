@@ -69,6 +69,52 @@ internal class PrivilegedArchiveBackend(private val context: Context, override v
         rows to categories
     }
 
+    /** Send only evidence from the same bound display image; paths are validated
+     * and the worker independently discovers physical boundaries. */
+    fun reconcileDisplayInventory(rootPath: String, prior: InventoryImage?, force: Boolean, audits: Set<String>): DirectInventoryObservation.Observation {
+        val old = prior?.records.orEmpty().associateBy { it.mod.folderName }
+        return request("reconcile-display", { output ->
+            output.writeBoolean(force)
+            val known = old.values.filter { it.evidence != null }
+            output.writeInt(known.size.also { require(it <= ArchiveWire.MAX_MANIFESTS) })
+            known.forEach { record ->
+                output.writeUTF(ArchiveWire.path(record.mod.folderName))
+                ArchiveWire.writeEvidence(output, requireNotNull(record.evidence))
+            }
+            output.writeInt(audits.size.also { require(it <= InventoryReconcilePolicy.AUDIT_BATCH) })
+            audits.forEach { output.writeUTF(ArchiveWire.path(it)) }
+        }) { input, _ ->
+            var reads = 0; var reused = 0; var bytes = 0L; var readBytes = 0L
+            val seen = hashSetOf<String>()
+            val parser = ModManifestParser()
+            val rows = List(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
+                val path = ArchiveWire.path(input.readUTF())
+                require(seen.add(path))
+                val evidence = ArchiveWire.readEvidence(input)
+                bytes += evidence.size
+                require(bytes <= ArchiveWire.MAX_MANIFEST_BYTES)
+                val installedAt = input.readLong()
+                val config = when (input.readByte().toInt()) { 1 -> true; 0 -> false; -1 -> null; else -> error("Invalid config observation") }
+                val manifest = if (input.readBoolean()) {
+                    reads++; readBytes += evidence.size
+                    parser.parse(ArchiveWire.readText(input))
+                } else {
+                    val remembered = requireNotNull(old[path])
+                    require(!force && path !in audits && evidence.reusable && remembered.evidence == evidence)
+                    reused++
+                    remembered.mod.manifest
+                }
+                manifest?.let {
+                    val folder = File(rootPath, path)
+                    InventoryRecord(com.sdvsync.mods.models.InstalledMod(it, path, folder.absolutePath,
+                        !ModTreePaths.disabled(path) && !folder.name.endsWith(".disabled"), installedAt, hasConfig = config), evidence)
+                }
+            }.filterNotNull()
+            val categories = List(input.readInt().also { require(it in 0..250000) }) { ArchiveWire.path(input.readUTF()) }.toSet()
+            DirectInventoryObservation.Observation(rows, reads, reused, categories, manifestReadBytes = readBytes)
+        }
+    }
+
     private fun readManifestRows(input: DataInputStream): List<ArchiveWire.ManifestRow> {
         var bytes = 0L
         return List(input.readInt().also { require(it in 0..ArchiveWire.MAX_MANIFESTS) }) {
