@@ -11,7 +11,7 @@ class NativeLocalMods(unittest.TestCase):
     def test_local_selection_uses_shared_projection_and_review(self):
         s = self.read("ui/screens/MyModsScreen.kt")
         for marker in ("val installedMods = state.folderProjection.visibleMods", "items(state.folderProjection.rows, key = { localFolderRowKey(it,",
-                       "LocalSelectionBar(state, viewModel", "viewModel.installPendingArchive()",
+                       "LocalSelectionBar(state, viewModel", "viewModel.openPendingReview()",
                        "ModOrganizationDialog(viewModel, organizationSelection, organizationCategory, organizationScope, organizationWitness)", "viewModel.toggleSelectedMod("):
             self.assertIn(marker, s)
         bar = self.read("ui/screens/LocalSelectionBar.kt")
@@ -27,10 +27,11 @@ class NativeLocalMods(unittest.TestCase):
                        "discardPendingReview(state)", "!state.isImportingArchive"):
             self.assertIn(marker, s)
         vm = self.read("ui/viewmodels/ModManagerViewModel.kt")
-        body = vm.split("fun importFromUri(", 1)[1].split("private fun applyInstalledResults", 1)[0]
-        self.assertIn("pending.enqueue(normalized.archive,", body)
+        body = vm.split("private fun durableArchiveImport(", 1)[1].split("private val batchPolicies", 1)[0]
+        self.assertIn("pending.enqueue(archive,", body)
         self.assertIn("BatchArchiveImport.MAX_CONTAINER", body)
-        self.assertIn("work.deleteRecursively()", body)
+        self.assertIn("importJournal.checkpoint", body)
+        self.assertIn("importJournal.clear(plan)", body)
         self.assertNotIn("installFromZip", body)
 
     def test_tools_are_embedded_with_explicit_actions(self):

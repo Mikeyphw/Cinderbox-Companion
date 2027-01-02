@@ -21,6 +21,7 @@ class ArchiveImportRecoveryDeviceTest {
             val second = "$id-0-1"
             val queue = ModReviewQueue(root)
             queue.enqueue(archive, "First", "local", "", importKey = first)
+            archive.writeBytes(byteArrayOf(4, 5, 6))
             queue.enqueue(archive, "Second", "local", "", importKey = second)
             assertTrue(queue.importAdmitted(first))
             assertEquals("", queue.receipt().jobId)
@@ -47,4 +48,46 @@ class ArchiveImportRecoveryDeviceTest {
             assertFalse(reopened.importAdmitted(first))
         } finally { root.deleteRecursively() }
     }
+    @Test fun admissionReplayAndReviewDecisionsSurviveReopen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "import-replay-").toFile()
+        try {
+            val archive = File(root, "fixture.zip").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val id = UUID.randomUUID().toString()
+            val first = "$id-0-0"
+            val duplicate = "$id-1-0"
+            val queue = ModReviewQueue(root)
+            assertFalse(queue.importAdmitted(first))
+            // Interrupt before queue publication. The journal may now say inFlight, but
+            // no durable receipt exists and the exact source is safe to replay.
+            assertTrue(runCatching {
+                queue.enqueue(archive, "First", "local", "", importKey = first,
+                    beforeAdmission = { error("simulated interruption") })
+            }.isFailure)
+            assertFalse(ModReviewQueue(root).importAdmitted(first))
+            val receipt = queue.enqueue(archive, "First", "local", "", importKey = first)
+            queue.saveLocalDecision(receipt, ModReplacementMode.MERGE_FILES, "Category")
+            assertEquals(receipt, queue.enqueue(archive, "Duplicate", "local", "", importKey = duplicate))
+            assertEquals(1, queue.pendingCount())
+            assertTrue(queue.importAdmitted(duplicate))
+            assertTrue(queue.importWasDuplicate(duplicate))
+            val reopened = ModReviewQueue(root)
+            assertEquals(ModReviewQueue.LocalDecision(ModReplacementMode.MERGE_FILES, "Category"),
+                reopened.localDecision(receipt))
+            reopened.beginLocalInstall(receipt, "original-preimage")
+            assertTrue(ModReviewQueue(root).localInstallStarted(receipt))
+            assertTrue(runCatching { reopened.beginLocalInstall(receipt) }.isFailure)
+            assertFalse(reopened.recoverLocalInstall(receipt, "changed-postimage"))
+            assertTrue(reopened.recoverLocalInstall(receipt, "original-preimage"))
+            assertFalse(reopened.localInstallStarted(receipt))
+            // Interrupt between deletion of archive and receipt. A removal witness
+            // must complete consumption without restoring or duplicating that entry.
+            File(root, ".mod-review-clearing").writeText(requireNotNull(receipt.queueId))
+            File(root, "mod-review-pending.zip").delete()
+            val recovered = ModReviewQueue(root)
+            assertEquals(0, recovered.pendingCount())
+            assertTrue(recovered.importAdmitted(first))
+        } finally { root.deleteRecursively() }
+    }
+
 }

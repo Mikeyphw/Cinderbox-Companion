@@ -27,7 +27,8 @@ data class ModArchivePreview(val sha256: String, val changes: List<ModReviewChan
                              val manifests: List<com.sdvsync.mods.models.ModManifest> = emptyList(),
                              val inventoryWarning: String? = null,
                              val storageBinding: String = "",
-                             val storageProvider: String = "DIRECT") {
+                             val storageProvider: String = "DIRECT",
+                             val dependencyBlock: String? = null) {
     val requiresReplacement: Boolean get() = changes.any { it.action != "ADD" }
     fun replacementChoicesComplete(selected: ModReplacementMode?): Boolean =
         !requiresReplacement || selected == replacementMode || changes.filter { it.action != "ADD" }.all {
@@ -257,11 +258,16 @@ internal class ModReviewQueue(private val root: File) {
 
     private val promotion get() = File(root, ".mod-review-promotion")
     private val rotation get() = File(root, ".mod-review-rotation")
+    private val clearing get() = File(root, ".mod-review-clearing")
     private val admissionMarkers get() = File(root, "mod-review-import-receipts")
 
     /** Complete only a witnessed two-file publish. A malformed witness is never
      * interpreted as an archive or silently discarded. */
     private fun recoverStaged(directory: File) {
+        // Unpublished temporary metadata is never an admission witness.
+        directory.listFiles().orEmpty().filter { it.isFile &&
+            (it.name == ".mod-review-pending.receipt.tmp" ||
+                it.name.startsWith(".item-") && it.name.endsWith(".receipt.tmp")) }.forEach { it.delete() }
         val staged = directory.listFiles().orEmpty().filter {
             it.isFile && it.name.startsWith(".") && it.name.endsWith(".staging.properties") &&
                 (it.name.startsWith(".item-") || it.name == ".mod-review-pending.staging.properties")
@@ -341,7 +347,22 @@ internal class ModReviewQueue(private val root: File) {
         } finally { temp.delete() }
     }
 
+    private fun finishClear() {
+        if (!clearing.isFile) return
+        val id = clearing.readText()
+        require(UUID.fromString(id).toString() == id)
+        if (metadata.isFile) {
+            val receipt = readReceipt(metadata)
+            check(receipt.queueId == id) { "Interrupted review removal does not match head" }
+            markImportAdmission(receipt.importKey)
+        } else check(!pending.exists()) { "Interrupted review removal has no receipt" }
+        check(pending.delete() || !pending.exists())
+        check(metadata.delete() || !metadata.exists())
+        check(clearing.delete())
+    }
+
     private fun promoteIfNeeded() {
+        finishClear()
         finishPromotion()
         finishRotation()
         recoverStaged(root)
@@ -434,14 +455,14 @@ internal class ModReviewQueue(private val root: File) {
 
     /** An admission marker records queueing, never installation. It survives
      * consumption while an import checkpoint is pending. */
-    private fun markImportAdmission(key: String?) {
+    private fun markImportAdmission(key: String?, duplicate: Boolean = false) {
         if (key == null) return
         require(key.matches(Regex("[a-f0-9-]{36}-[0-9]+-[0-9]+")))
         check(admissionMarkers.isDirectory || admissionMarkers.mkdirs())
         val marker = File(admissionMarkers, key)
         if (!marker.exists()) {
             val stage = File(admissionMarkers, ".$key")
-            stage.outputStream().use { out -> out.write(key.toByteArray()); out.fd.sync() }
+            stage.outputStream().use { out -> out.write((if (duplicate) "duplicate:$key" else key).toByteArray()); out.fd.sync() }
             Files.move(stage.toPath(), marker.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         }
     }
@@ -455,6 +476,12 @@ internal class ModReviewQueue(private val root: File) {
         File(admissionMarkers, key).isFile
     }
 
+    fun importWasDuplicate(key: String): Boolean = synchronized(queueLock) {
+        require(key.matches(Regex("[a-f0-9-]{36}-[0-9]+-[0-9]+")))
+        val marker = File(admissionMarkers, key)
+        marker.isFile && marker.readText() == "duplicate:$key"
+    }
+
     fun forgetImportAdmissions(id: String) = synchronized(queueLock) {
         require(UUID.fromString(id).toString() == id)
         admissionMarkers.listFiles().orEmpty().filter { it.name.startsWith("$id-") || it.name.startsWith(".$id-") }
@@ -463,7 +490,7 @@ internal class ModReviewQueue(private val root: File) {
 
     fun automaticReceipts(): List<Receipt> = synchronized(queueLock) {
         automaticEntries().mapNotNull { (_, data) ->
-            runCatching { readReceipt(data) }.getOrNull()?.takeIf { it.autoScope != null && it.queueId != null && it.batchManaged != true }
+            runCatching { readReceipt(data) }.getOrNull()?.takeIf { it.importKey == null && it.autoScope != null && it.queueId != null && it.batchManaged != true }
         }
     }
 
@@ -479,6 +506,7 @@ internal class ModReviewQueue(private val root: File) {
     fun clearAutomatic(expected: Receipt) = synchronized(queueLock) {
         // Automatic permission has already been consumed before commit.
         val (zip, props) = exactEntry(expected.copy(autoScope = null, explicitInstall = false))
+        markImportAdmission(expected.importKey)
         check(zip.delete() && props.delete()) { "Cannot remove committed archive receipt" }
         promoteIfNeeded()
         changed()
@@ -511,6 +539,8 @@ internal class ModReviewQueue(private val root: File) {
         check(root.isDirectory || root.mkdirs()) { "Cannot access pending review storage" }
         promoteIfNeeded()
         check(pendingCount() < 24) { "Review queue is full; finish or discard an archive first" }
+        val existingLocalReceipts = if (importKey != null) automaticEntries().map { (_, data) -> readReceipt(data) }
+            .filter { it.source == "local" } else emptyList()
         val useHead = !pending.exists() && !metadata.exists()
         val directory = if (useHead) root else backlog
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create review backlog" }
@@ -546,6 +576,13 @@ internal class ModReviewQueue(private val root: File) {
             check(stage.length() == file.length()) { "Archive staging incomplete" }
             java.io.RandomAccessFile(stage, "rw").use { it.fd.sync() }
             val digestHex = digest.digest().joinToString("") { "%02x".format(it) }
+            if (importKey != null) {
+                val duplicate = existingLocalReceipts.firstOrNull { it.sha256 == digestHex }
+                if (duplicate != null) {
+                    markImportAdmission(importKey, duplicate = true)
+                    return@synchronized duplicate
+                }
+            }
             val props = Properties().apply {
                 setProperty("name", name.take(150)); setProperty("source", source.take(50))
                 setProperty("mod_id", modId.take(100)); setProperty("file_id", fileId)
@@ -555,7 +592,11 @@ internal class ModReviewQueue(private val root: File) {
                 setProperty("queue_id", queueId)
                 importKey?.let { setProperty("import_key", it) }
             }
-            stageProps.outputStream().use { props.store(it, "Redacted mod download receipt"); it.fd.sync() }
+            val witness = File(directory, ".${base}.receipt.tmp")
+            try {
+                witness.outputStream().use { props.store(it, "Redacted mod download receipt"); it.fd.sync() }
+                Files.move(witness.toPath(), stageProps.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } finally { witness.delete() }
             check(stage.renameTo(archive)) { "Cannot publish review archive" }
             check(stageProps.renameTo(data)) { "Cannot publish review receipt" }
             markImportAdmission(importKey)
@@ -577,9 +618,61 @@ internal class ModReviewQueue(private val root: File) {
         } finally { staged.delete() }
     }
 
+    data class LocalDecision(val mode: ModReplacementMode?, val category: String)
+    fun localDecision(expected: Receipt): LocalDecision? = synchronized(queueLock) {
+        if (expected.importKey == null) return@synchronized null
+        val (_, data) = exactEntry(expected)
+        val props = Properties().apply { data.inputStream().use { load(it) } }
+        LocalDecision(props.getProperty("review_mode")?.let { ModReplacementMode.valueOf(it) },
+            props.getProperty("review_category").orEmpty())
+    }
+
+    fun saveLocalDecision(expected: Receipt, mode: ModReplacementMode?, category: String) = synchronized(queueLock) {
+        require(expected.importKey != null && category.length <= 2048)
+        val (_, data) = exactEntry(expected)
+        val props = Properties().apply { data.inputStream().use { load(it) } }
+        if (mode == null) props.remove("review_mode") else props.setProperty("review_mode", mode.name)
+        props.setProperty("review_category", category)
+        writeReceiptProperties(data, props)
+    }
+
+    fun localInstallStarted(expected: Receipt): Boolean = synchronized(queueLock) {
+        if (expected.importKey == null) return@synchronized false
+        val (_, data) = exactEntry(expected)
+        Properties().apply { data.inputStream().use { load(it) } }.getProperty("install_started") == "true"
+    }
+
+    /** Never automatically retry a local install whose commit outcome wasn't observed. */
+    fun beginLocalInstall(expected: Receipt, approvalKey: String? = null) = synchronized(queueLock) {
+        if (expected.importKey == null) return@synchronized
+        val (_, data) = exactEntry(expected)
+        val props = Properties().apply { data.inputStream().use { load(it) } }
+        check(props.getProperty("install_started") != "true") { "Previous installation outcome needs inspection" }
+        props.setProperty("install_started", "true")
+        if (approvalKey != null) props.setProperty("install_preimage", approvalFingerprint(approvalKey))
+        writeReceiptProperties(data, props)
+    }
+
+    private fun approvalFingerprint(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** Only a freshly recovered, unchanged preimage is evidence that retry is safe. */
+    fun recoverLocalInstall(expected: Receipt, approvalKey: String): Boolean = synchronized(queueLock) {
+        if (expected.importKey == null) return@synchronized true
+        val (_, data) = exactEntry(expected)
+        val props = Properties().apply { data.inputStream().use { load(it) } }
+        if (props.getProperty("install_started") != "true") return@synchronized true
+        if (props.getProperty("install_preimage") != approvalFingerprint(approvalKey)) return@synchronized false
+        props.remove("install_started")
+        props.remove("install_preimage")
+        writeReceiptProperties(data, props)
+        true
+    }
+
     /** Explicit Install can authorize a current, non-batch receipt even in download-only mode. */
     fun authorizeInstall(expected: Receipt, scope: String): Receipt = synchronized(queueLock) {
-        require(expected.batchManaged != true && Regex("[a-f0-9]{64}").matches(expected.sha256) &&
+        require(expected.importKey == null && expected.batchManaged != true && Regex("[a-f0-9]{64}").matches(expected.sha256) &&
             Regex("[a-f0-9]{64}").matches(scope))
         val (_, data) = exactEntry(expected)
         val props = Properties()
@@ -604,8 +697,20 @@ internal class ModReviewQueue(private val root: File) {
     }
 
     fun clear() = synchronized(queueLock) {
-        check(pending.delete() || !pending.exists()) { "Cannot remove reviewed archive" }
-        check(metadata.delete() || !metadata.exists()) { "Cannot remove review receipt" }
+        promoteIfNeeded()
+        val receipt = readReceipt(metadata)
+        markImportAdmission(receipt.importKey)
+        if (receipt.queueId != null) {
+            val temp = File(root, ".mod-review-clearing.tmp")
+            try {
+                temp.outputStream().use { out -> out.write(receipt.queueId.toByteArray()); out.fd.sync() }
+                Files.move(temp.toPath(), clearing.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                finishClear()
+            } finally { temp.delete() }
+        } else {
+            check(pending.delete() || !pending.exists()) { "Cannot remove reviewed archive" }
+            check(metadata.delete() || !metadata.exists()) { "Cannot remove review receipt" }
+        }
         promoteIfNeeded()
         changed()
     }

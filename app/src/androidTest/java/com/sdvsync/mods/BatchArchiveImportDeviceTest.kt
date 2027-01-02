@@ -60,13 +60,14 @@ class BatchArchiveImportDeviceTest {
             val result = BatchArchiveImport.normalize(context,input,work) { _,_ -> }
             assertEquals(1,result.count)
             assertEquals("Offline",OfflineBatchCatalog(context).read(ModManifestParser().parse(manifest(id))!!)!!.name)
-            input.writeBytes(zip("First.zip" to payload(id),"Second.zip" to payload(id)))
+            input.writeBytes(zip("First.zip" to payload(id),"Second.zip" to zip(
+                "Pack/manifest.json" to manifest(id).toByteArray(), "Pack/config.json" to "{\"variant\":true}".toByteArray())))
             val alternatives = BatchArchiveImport.normalize(context,input,work) { _,_ -> }
             assertEquals(2, alternatives.parts.size)
             assertTrue(alternatives.parts.all { it.count == 1 })
             input.writeBytes(zip("Invalid.zip" to zip(
                 "A/manifest.json" to manifest(id).toByteArray(),
-                "B/manifest.json" to manifest(id).toByteArray())))
+                "B/manifest.json" to manifest(id).replace("1.0.0", "2.0.0").toByteArray())))
             assertTrue(runCatching { BatchArchiveImport.normalize(context,input,work) { _,_ -> } }.isFailure)
         } finally { work.deleteRecursively() }
     }
@@ -82,6 +83,32 @@ class BatchArchiveImportDeviceTest {
             result.parts.forEach { part -> ZipFile(part.archive).use { archive ->
                 assertTrue(archive.size() <= 3000)
             } }
+        } finally { work.deleteRecursively() }
+    }
+
+    @Test fun duplicatePayloadsAcrossSourcesAndNestedMixedArchives() {
+        val work = Files.createTempDirectory(context.cacheDir.toPath(), "batch-dedup-").toFile()
+        try {
+            val input = File(work, "input.zip").apply {
+                writeBytes(zip("A/manifest.json" to manifest("Test.A").toByteArray(),
+                    "A/asset.zip" to payload("Test.AssetNotAMod"),
+                    "wrapper.zip" to zip("inner.zip" to payload("Test.B")),
+                    "duplicate.zip" to payload("Test.B")))
+            }
+            val result = BatchArchiveImport.normalize(context, input, work) { _, _ -> }
+            assertEquals(2, result.count)
+            assertEquals(1, result.duplicates)
+            val ids = ZipFile(result.archive).use { archive ->
+                archive.entries().asSequence().filter { it.name.endsWith("/manifest.json") }.map {
+                    ModManifestParser().parse(archive.getInputStream(it).bufferedReader().use { r -> r.readText() })!!.uniqueID
+                }.toSet()
+            }
+            assertEquals(setOf("Test.A", "Test.B"), ids)
+            input.writeBytes(payload("Test.B"))
+            val repeated = BatchArchiveImport.normalize(context, input, work,
+                previousPayloads = result.payloads) { _, _ -> }
+            assertTrue(repeated.parts.isEmpty())
+            assertEquals(1, repeated.duplicates)
         } finally { work.deleteRecursively() }
     }
 

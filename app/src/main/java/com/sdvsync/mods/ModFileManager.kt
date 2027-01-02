@@ -351,10 +351,11 @@ class ModFileManager(
     /** A read-only review of all destination changes. ZIP extraction uses existing budgets. */
     @Synchronized fun previewFromZip(zipFile: File, mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                                       category: String = "",
-                                      replacementOverrides: Map<String, ModReplacementMode> = emptyMap()): ModArchivePreview {
+                                      replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
+                                      checkImportDependencies: Boolean = false): ModArchivePreview {
         val temporary = Files.createTempDirectory(context.cacheDir.toPath(), "mod_preview_").toFile()
         try {
-            return prepareArchivePlan(zipFile, temporary, mode, category, replacementOverrides).preview
+            return prepareArchivePlan(zipFile, temporary, mode, category, replacementOverrides, checkImportDependencies = checkImportDependencies).preview
         } finally { temporary.deleteRecursively() }
     }
 
@@ -365,7 +366,7 @@ class ModFileManager(
     /** One extraction and one identity lookup per review or commit, with the same staged sources. */
     private fun prepareArchivePlan(zipFile: File, temporary: File, mode: ModReplacementMode,
                                    category: String, replacementOverrides: Map<String, ModReplacementMode>,
-                                   requiredProvider: String? = null): ArchivePlan {
+                                   requiredProvider: String? = null, checkImportDependencies: Boolean = false): ArchivePlan {
         val overrides = replacementOverrides.toSortedMap()
         require(overrides.size <= 128 && overrides.keys.all {
             it.isNotBlank() && it == it.lowercase(Locale.ROOT) && it.toByteArray(Charsets.UTF_8).size <= 256 &&
@@ -460,9 +461,12 @@ class ModFileManager(
         require(overrides.keys.all { id -> changes.any { it.action != "ADD" && it.uniqueId.lowercase(Locale.ROOT) == id } }) {
             "Replacement override does not identify an existing mod in the archive"
         }
+        val incoming = incomingManifests.map { it.second }
+        val dependencyBlock = if (checkImportDependencies) ImportDependencyPolicy.block(
+            currentMods, incoming, changes, inventory.invalidIds) else null
         val preview = ModArchivePreview(digest, changes,
             transaction.destinationFingerprint(changes.map { it.folder }), mode, destinationCategory, overrides,
-            incomingManifests.map { it.second }, inventory.warning, storageBinding, backend.id)
+            incoming, inventory.warning, storageBinding, backend.id, dependencyBlock)
         check(transaction.storageBinding() == storageBinding) { "Archive storage changed while reviewing" }
         val entries = changes.zip(sourceFolders).map { (change, source) ->
             BatchModEntry(change.folder, source, overrides[change.uniqueId.lowercase(Locale.ROOT)] ?: mode)
@@ -1450,15 +1454,18 @@ class ModFileManager(
                                        mode: ModReplacementMode = ModReplacementMode.CLEAN_REPLACE,
                                        category: String = "",
                                        replacementOverrides: Map<String, ModReplacementMode> = emptyMap(),
-                                       approvedProvider: String? = null, stopped: Boolean = false): InstallResult {
+                                       approvedProvider: String? = null, stopped: Boolean = false,
+                                       checkImportDependencies: Boolean = false, beforeCommit: () -> Unit = {}): InstallResult {
         val tempDir = Files.createTempDirectory(context.cacheDir.toPath(), "m9_extract_").toFile()
         try {
             // The approval includes ZIP bytes, all target actions AND original folder bytes.
-            val plan = prepareArchivePlan(zipFile, tempDir, mode, category, replacementOverrides, approvedProvider)
+            val plan = prepareArchivePlan(zipFile, tempDir, mode, category, replacementOverrides, approvedProvider, checkImportDependencies)
             val currentReview = plan.preview
             check(currentReview.approvalKey == approvedReviewKey) {
                 "Mod archive or installed files changed since review; review again"
             }
+            check(currentReview.dependencyBlock == null) { currentReview.dependencyBlock.orEmpty() }
+            beforeCommit()
             return InstallResult.Success(commitArchivePlan(plan, stopped))
         } catch (e: Exception) {
             AppLogger.e(TAG, "Atomic mod archive installation rejected", e)

@@ -31,7 +31,8 @@ internal object BatchArchiveImport {
     private val extensions = setOf("zip", "7z", "rar")
     private val idPattern = Regex("[1-9][0-9]{0,11}")
     data class Part(val archive: File, val count: Int)
-    data class Result(val parts: List<Part>, val count: Int, val catalogCount: Int, val isBatch: Boolean) {
+    data class Result(val parts: List<Part>, val count: Int, val catalogCount: Int, val isBatch: Boolean,
+        val payloads: Set<String> = emptySet(), val duplicates: Int = 0) {
         val archive: File get() = parts.single().archive
     }
     data class CatalogRow(val modId: String, val fileId: String, val name: String, val author: String,
@@ -224,7 +225,8 @@ internal object BatchArchiveImport {
         }
     }
 
-    fun normalize(context: Context, input: File, work: File, checkActive: () -> Unit = {}, progress: (Int, Int) -> Unit): Result {
+    fun normalize(context: Context, input: File, work: File, checkActive: () -> Unit = {},
+                  previousPayloads: Set<String> = emptySet(), progress: (Int, Int) -> Unit): Result {
         require(input.isFile && input.length() in 1..MAX_CONTAINER)
         val parser = ModManifestParser()
         val metadata = OfflineBatchCatalog(context)
@@ -238,6 +240,8 @@ internal object BatchArchiveImport {
         val destinationNames = hashSetOf<String>()
         val leafNames = hashMapOf<String,String>()
         var allCount = 0
+        var duplicates = 0
+        val seenPayloads = previousPayloads.toMutableSet()
         val metadataWrites = mutableListOf<Triple<ModManifest, CatalogRow, ByteArray?>>()
         fun closePart() {
             current?.close()
@@ -267,58 +271,95 @@ internal object BatchArchiveImport {
             return requireNotNull(current)
         }
         var index = 0
-        fun appendArchive(nested: File, row: CatalogRow?, picture: ByteArray?) {
-            val dest = File(work, "payload-$index").apply { check(mkdir()) }
+        fun appendArchive(nested: File, row: CatalogRow?, picture: ByteArray?, depth: Int = 0) {
+            require(depth <= 4 && index < 500) { "Nested archive depth or count limit exceeded" }
+            val itemIndex = index++
+            val dest = File(work, "payload-$itemIndex").apply { check(mkdir()) }
             try {
                 extract(nested, dest, budget, checkActive)
                 val manifests = dest.walkTopDown().filter { it.isFile && it.name.equals("manifest.json", true) }.toList()
-                require(manifests.isNotEmpty()) { "No SMAPI manifests in ${nested.name}" }
                 val roots = manifests.map { it.parentFile!! }.toHashSet()
                 require(roots.none { root -> generateSequence(root.parentFile) { it.parentFile }
                     .takeWhile { it.toPath().startsWith(dest.toPath()) }.any { it in roots } }) { "Nested mod manifests are ambiguous" }
+                val nestedMembers = dest.walkTopDown().filter { file ->
+                    file.isFile && isArchive(file.name) && roots.none { file.toPath().startsWith(it.toPath()) }
+                }.sortedBy { it.relativeTo(dest).invariantSeparatorsPath }.toList()
+                require(manifests.isNotEmpty() || nestedMembers.isNotEmpty()) { "No SMAPI manifests in ${nested.name}" }
                 val archiveIds = hashSetOf<String>()
                 manifests.sortedBy { it.relativeTo(dest).invariantSeparatorsPath }.forEachIndexed { ordinal, manifestFile ->
                     require(manifestFile.length() in 1..262144)
                     val manifest = requireNotNull(parser.parse(manifestFile.readText())) { "Invalid SMAPI manifest" }
                     val id = ModUpdatePolicy.normalizedId(manifest.uniqueID)
-                    require(archiveIds.add(id)) { "Duplicate mod ID within one downloaded archive: ${manifest.uniqueID}" }
                     val root = manifestFile.parentFile!!
-                    val files = root.walkTopDown().filter { it.isFile }.toList()
+                    val files = root.walkTopDown().filter { it.isFile }.sortedBy {
+                        it.relativeTo(root).invariantSeparatorsPath
+                    }.toList()
+                    // Identity is a digest of every path and file byte, not a version or ZIP name.
+                    // Ignore only manifest filename casing, which the normalizer canonicalizes.
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    files.forEach { file ->
+                        val path = (if (file == manifestFile) "manifest.json"
+                            else file.relativeTo(root).invariantSeparatorsPath).toByteArray(Charsets.UTF_8)
+                        hash.update(java.nio.ByteBuffer.allocate(12).putInt(path.size).putLong(file.length()).array())
+                        hash.update(path)
+                        file.inputStream().use { stream ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                checkActive()
+                                val n = stream.read(buffer)
+                                if (n < 0) break
+                                hash.update(buffer, 0, n)
+                            }
+                        }
+                    }
+                    val fingerprint = hash.digest().joinToString("") { "%02x".format(it) }
+                    if (!seenPayloads.add(fingerprint)) {
+                        duplicates++
+                        return@forEachIndexed
+                    }
+                    require(archiveIds.add(id)) { "Conflicting mod ID within one downloaded archive: ${manifest.uniqueID}" }
+                    require(seenPayloads.size <= 5000) { "Too many distinct mod payloads in one import" }
                     val out = outputFor(id, files.size, files.sumOf { it.length() })
                     val baseLeaf = (if (root == dest) manifest.name else root.name)
                         .replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().trimStart('.').take(150)
-                        .ifBlank { "Mod-${index}-$ordinal" }
+                        .ifBlank { "Mod-${itemIndex}-$ordinal" }
                     val leaf = leafNames.getOrPut(id) {
                         var name = baseLeaf
                         var suffix = 0
                         while (!destinationNames.add(name.lowercase(Locale.ROOT))) {
                             suffix++
-                            name = "${baseLeaf.take(100)}-${manifest.uniqueID.take(40)}-$suffix"
+                            name = "${baseLeaf.take(100)}-${id.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(40)}-$suffix"
                         }
                         name
                     }
-                    val prefix = "item-$index-$ordinal/$leaf"
+                    val prefix = "item-$itemIndex-$ordinal/$leaf"
                     files.forEach { file ->
                         checkActive()
                         val relative = file.relativeTo(root).invariantSeparatorsPath
                         val target = if (file == manifestFile) "manifest.json" else relative
-                        out.putNextEntry(ZipEntry("$prefix/$target"))
-                        file.inputStream().use { it.copyTo(out) }
+                        out.putNextEntry(ZipEntry("$prefix/$target").apply { time = 0L })
+                        file.inputStream().use { bounded(it, out, 128L * 1024 * 1024, checkActive) }
                         out.closeEntry()
                     }
                     if (row != null) metadataWrites += Triple(manifest,row,picture)
                 }
-                index++
+                nestedMembers.forEach { member ->
+                    checkActive()
+                    appendArchive(detectFormat(member), row, picture, depth + 1)
+                }
             } finally { dest.deleteRecursively() }
         }
         try {
         if (input.extension == "zip") ZipFile(input).use { zip ->
             val items = entries(zip)
             val direct = items.any { it.name.substringAfterLast('/').equals("manifest.json", true) }
-            // Ordinary ZIPs are intentionally not repacked or interpreted as browser metadata.
+            // Direct and mixed archives use the same manifest discovery and deduplication.
+            // Archives inside a genuine mod root are assets, not additional install requests.
             if (direct) {
                 require(input.length() <= MAX_ARCHIVE) { "Mod archive exceeds 1 GiB" }
-                return Result(listOf(Part(input,1)), 1, 0, false)
+                appendArchive(input, null, null)
+                closePart()
+                return Result(parts.toList(), allCount, 0, allCount > 1, seenPayloads, duplicates)
             }
             val members = items.filter { isArchive(it.name) }
             require(members.isNotEmpty() && members.size <= 500) { "No supported mod archives in ZIP" }
@@ -363,10 +404,10 @@ internal object BatchArchiveImport {
         }
         closePart()
         } finally { current?.close() }
-        require(parts.isNotEmpty()) { "No mod archive parts produced" }
+        require(parts.isNotEmpty() || duplicates > 0) { "No mod archive parts produced" }
         // Advisory only: never associate the catalog with an actual Nexus download receipt.
         metadataWrites.forEach { (manifest,row,picture) -> runCatching { metadata.save(manifest,row,picture) } }
-        return Result(parts.toList(), allCount, metadataWrites.size, true)
+        return Result(parts.toList(), allCount, metadataWrites.size, true, seenPayloads, duplicates)
     }
 }
 

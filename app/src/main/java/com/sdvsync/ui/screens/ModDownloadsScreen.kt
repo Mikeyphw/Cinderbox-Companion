@@ -90,6 +90,16 @@ fun ModDownloadsScreen(
     val archivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> if (uris.isNotEmpty()) reviewModel.importPersistentArchives(uris) }
+    var reconnectIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    val reconnectPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val index = reconnectIndex
+        reconnectIndex = null
+        if (uri != null && index != null) reviewModel.reselectImportSource(index, uri)
+    }
+    val recoverySource = remember(importRevision, persistentImportRunning) { reviewModel.recoveryImportSource() }
+    val skippableSource = remember(importRevision, persistentImportRunning) { reviewModel.skippableImportSource() }
     val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri -> if (uri != null) reviewModel.importFromFolder(uri) }
@@ -171,7 +181,10 @@ fun ModDownloadsScreen(
     }
     // Clicking Install authorizes just the currently displayed queue head.
     val showReview = {
-        reviewModel.installPendingArchive(reviewHead)
+        if (reviewHead.importKey != null) {
+            reviewOpen = true
+            reviewModel.openPendingReview()
+        } else reviewModel.installPendingArchive(reviewHead)
     }
     var approvalRequired by remember(context) { mutableStateOf(ModDownloadPreferences.requiresApproval(context)) }
     val approvalRevision by ModDownloadPreferences.revision.collectAsState()
@@ -323,6 +336,16 @@ fun ModDownloadsScreen(
                         TextButton(onClick = reviewModel::discardSavedImport) { Text("Discard remainder") }
                     }
                 }
+                if (!persistentImportRunning) skippableSource?.let { index ->
+                    TextButton(onClick = { reviewModel.skipImportSource(index) }) { Text("Skip source ${index + 1}") }
+                }
+                if (!persistentImportRunning && recoverySource != null) {
+                    TextButton(onClick = {
+                        reconnectIndex = recoverySource
+                        reconnectPicker.launch(arrayOf("application/zip", "application/octet-stream",
+                            "application/x-zip-compressed", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed"))
+                    }) { Text("Select source ${recoverySource + 1} again") }
+                }
             }
             reviewState.importMessage?.let { Text(it, color = Dark.Muted, style = MaterialTheme.typography.bodySmall) }
         }
@@ -351,7 +374,7 @@ fun ModDownloadsScreen(
                     if (reviewCount > 0) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("$reviewCount staged archive(s)", color = Dark.Warn, modifier = Modifier.weight(1f))
-                            Button(onClick = showReview, enabled = !reviewState.isPreparingReview && !reviewState.isApplyingReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text("Install next") }
+                            Button(onClick = showReview, enabled = !reviewState.isPreparingReview && !reviewState.isApplyingReview, modifier = Modifier.testTag("cbnx02.downloads.review")) { Text(if (reviewHead.importKey != null) "Review next" else "Install next") }
                         }
                     }
                     if (reviewCount > 1 && reviewHead.autoScope == null)

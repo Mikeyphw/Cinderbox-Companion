@@ -237,7 +237,8 @@ data class ModManagerState(
 
     val canDiscardReviewed: Boolean get() = hasPendingReview && pendingReceiptReady && !isPreparingReview && !isApplyingReview
     val canInstallReviewed: Boolean get() = canDiscardReviewed &&
-        pendingPolicyReady && pendingPreview?.replacementChoicesComplete(pendingReplacement) == true
+        pendingPolicyReady && pendingPreview?.dependencyBlock == null &&
+        pendingPreview?.replacementChoicesComplete(pendingReplacement) == true
 }
 
 /** The import candidate is metadata only and never implies any mod action. */
@@ -275,6 +276,8 @@ class ModManagerViewModel(
     companion object {
         private val batchImportActive = java.util.concurrent.atomic.AtomicBoolean(false)
         private val durableImportRunning = MutableStateFlow(false)
+        // Imports survive navigation away from the picker; the journal survives process death.
+        private val durableImportScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
         @Volatile private var durableImportJob: kotlinx.coroutines.Job? = null
         private const val TAG = "ModManagerVM"
         private val workspaceProfileLock = kotlinx.coroutines.sync.Mutex()
@@ -286,93 +289,204 @@ class ModManagerViewModel(
     val importRevision = com.sdvsync.mods.ArchiveImportJournal.revision
     val persistentImportRunning = durableImportRunning.asStateFlow()
     fun savedImportSummary(): String? = runCatching { importJournal.read()?.let {
-        "${it.cursor}/${it.uris.size} source(s) · ${it.staged} archive part(s) queued"
+        "${it.cursor}/${it.uris.size} source(s) · ${it.staged} archive part(s) queued · ${it.duplicates} duplicate(s) skipped"
     } }.getOrElse { "Import recovery record unavailable" }
-    fun pauseArchiveImport() { durableImportJob?.cancel() }
+    fun pauseArchiveImport() {
+        runCatching { importJournal.setPaused(true) }
+        durableImportJob?.cancel()
+    }
     fun discardSavedImport() {
-        if (batchImportActive.get()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { importJournal.read()?.let { plan -> importJournal.clear(plan); pending.forgetImportAdmissions(plan.id) } }
-                .onFailure { _state.update { state -> state.copy(importMessage = "Cannot discard saved import") } }
+        if (!batchImportActive.compareAndSet(false, true)) return
+        durableImportScope.launch {
+            try {
+                runCatching { importJournal.read()?.let { plan -> importJournal.clear(plan); pending.forgetImportAdmissions(plan.id) } }
+                    .onFailure { _state.update { state -> state.copy(importMessage = "Cannot discard saved import") } }
+            } finally { batchImportActive.set(false) }
         }
     }
-    fun resumeSavedImport() = durableArchiveImport(null, false)
+    fun resumeSavedImport() { durableArchiveImport(null, false) }
+    suspend fun recoverImportOnStartup(): Unit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (runCatching { importJournal.read() != null && !importJournal.isPaused() &&
+                    (!importJournal.waitingForQueue() || pending.pendingCount() < 24) }.getOrDefault(false))
+            durableArchiveImport(null, false)
+        Unit
+    }
+    suspend fun recoverImportWhenQueueHasRoom(): Unit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (runCatching { importJournal.waitingForQueue() && !importJournal.isPaused() &&
+                    importJournal.read() != null && pending.pendingCount() < 24 }.getOrDefault(false))
+            durableArchiveImport(null, false)
+        Unit
+    }
+    fun skippableImportSource(): Int? = runCatching { importJournal.skippableSource() }.getOrNull()
+    fun skipImportSource(index: Int) {
+        if (!batchImportActive.compareAndSet(false, true)) return
+        durableImportScope.launch {
+            val skipped = try {
+                runCatching {
+                    check(importJournal.skippableSource() == index)
+                    importJournal.skipCurrent()
+                }.onFailure { _state.update { state -> state.copy(importMessage = "Could not skip source: ${it.message}") } }
+            } finally { batchImportActive.set(false) }
+            if (skipped.isSuccess) resumeSavedImport()
+        }
+    }
 
-    /** Persist only explicitly selected SAF input; never assume shared Intent grants survive. */
-    fun importPersistentArchives(uris: List<Uri>, folder: Boolean = false) =
-        durableArchiveImport(uris.distinct(), folder)
+    fun recoveryImportSource(): Int? = runCatching {
+        importJournal.read()?.takeUnless { it.folder }?.let { importJournal.unavailableSource() }
+    }.getOrNull()
+    fun reselectImportSource(index: Int, uri: Uri) {
+        if (batchImportActive.get()) return
+        runCatching { importJournal.reselect(index, uri) }
+            .onSuccess { resumeSavedImport() }
+            .onFailure { _state.update { state -> state.copy(importMessage = "Could not reconnect source: ${it.message}") } }
+    }
 
-    private fun durableArchiveImport(uris: List<Uri>?, folder: Boolean) {
-        if (_state.value.isApplyingReview || !batchImportActive.compareAndSet(false, true)) return
+    /** SAF and browser shares enter the same durable, explicit review pipeline. */
+    fun importPersistentArchives(uris: List<Uri>, folder: Boolean = false) {
+        if (!durableArchiveImport(uris.distinct(), folder))
+            _state.update { it.copy(importMessage = "An import is already running; add files after it pauses or finishes.") }
+    }
+
+    fun importSharedArchives(uris: List<Uri>): Boolean = durableArchiveImport(uris.distinct(), false, shared = true)
+
+    private fun durableArchiveImport(uris: List<Uri>?, folder: Boolean, shared: Boolean = false): Boolean {
+        if (_state.value.isApplyingReview || !batchImportActive.compareAndSet(false, true)) return false
         _state.update { it.copy(isImportingArchive = true, importMessage = null) }
         durableImportRunning.value = true
-        durableImportJob = viewModelScope.launch(Dispatchers.IO) {
+        durableImportJob = durableImportScope.launch {
             val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
             com.sdvsync.notifications.OperationNotifications.importProgress(context, null, null)
             var message = "Import paused; resume from Downloads"
             try {
                 var plan = if (uris == null) importJournal.read() ?: error("No saved import")
-                    else importJournal.create(uris, folder)
+                    else importJournal.create(uris, folder, shared)
+                importJournal.setPaused(false)
+                importJournal.setWaitingForQueue(false)
                 val work = importJournal.work(plan)
-                while (plan.cursor < plan.uris.size) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (plan.parts.isEmpty()) {
-                        // Normalization has no install authority. An interrupted normalization
-                        // restarts just this source, not completed sources or review parts.
-                        work.deleteRecursively()
-                        check(work.mkdirs()) { "Cannot allocate private import staging" }
-                        val temp = File(work, "input.zip")
-                        val uri = Uri.parse(plan.uris[plan.cursor])
-                        val job = kotlinx.coroutines.currentCoroutineContext()
+                check(work.isDirectory || work.mkdirs()) { "Cannot allocate private import staging" }
+                val job = kotlinx.coroutines.currentCoroutineContext()
+                fun stageSource(index: Int) {
+                    job.ensureActive()
+                    if (index == plan.cursor && plan.parts.isNotEmpty()) return
+                    val source = importJournal.source(plan, index)
+                    if (source.isFile) return
+                    val temp = File(work, "source-$index.copy")
+                    try {
+                        val uri = Uri.parse(plan.uris[index])
                         if (plan.folder) com.sdvsync.mods.BatchArchiveImport.packFolder(context, uri, temp) { job.ensureActive() }
                         else {
-                            val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read archive")
-                            input.use { source -> temp.outputStream().use { target ->
+                            val input = context.contentResolver.openInputStream(uri)
+                                ?: throw java.io.FileNotFoundException("Source unavailable")
+                            input.use { stream -> temp.outputStream().use { target ->
                                 val buffer = ByteArray(64 * 1024)
                                 var total = 0L
                                 while (true) {
-                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                    val count = source.read(buffer)
+                                    job.ensureActive()
+                                    val count = stream.read(buffer)
                                     if (count < 0) break
                                     total += count
-                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER)
+                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER) { "Archive exceeds import limit" }
                                     target.write(buffer, 0, count)
                                 }
+                                target.fd.sync()
                             } }
                         }
+                        require(temp.length() in 1..com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER)
+                        java.io.RandomAccessFile(temp, "rw").use { it.fd.sync() }
+                        java.nio.file.Files.move(temp.toPath(), source.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                    } catch (e: SecurityException) {
+                        importJournal.markUnavailable(plan, index)
+                        error("Cannot read source ${index + 1}; select the file again if needed")
+                    } catch (e: java.io.FileNotFoundException) {
+                        importJournal.markUnavailable(plan, index)
+                        error("Source ${index + 1} is unavailable; select the file again if needed")
+                    } finally { temp.delete() }
+                }
+                // Temporary browser grants are staged immediately, before review backpressure.
+                // Persisted picker inputs are copied one at a time to conserve storage.
+                if (plan.shared) {
+                    for (index in plan.cursor until plan.uris.size) {
+                        try { stageSource(index) }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (e: Exception) {
+                            if (index == plan.cursor) throw e
+                            break // Earlier sources can still finish before retrying this one.
+                        }
+                    }
+                }
+                while (plan.cursor < plan.uris.size) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (plan.parts.isEmpty()) {
+                        stageSource(plan.cursor)
+                        val normalizedWork = importJournal.normalization(plan)
+                        normalizedWork.deleteRecursively()
+                        check(normalizedWork.mkdirs()) { "Cannot allocate normalization staging" }
+                        val source = importJournal.source(plan, plan.cursor)
+                        check(source.isFile) { "Private source missing; reconnect it in Downloads" }
+                        val temp = File(normalizedWork, "input.zip")
+                        // Keep the durable original intact: format detection may rename it.
+                        source.inputStream().use { input -> temp.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                job.ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                            }
+                        } }
                         val result = com.sdvsync.mods.BatchArchiveImport.normalize(context,
-                            com.sdvsync.mods.BatchArchiveImport.detectFormat(temp), work, { job.ensureActive() }) { done, total ->
+                            com.sdvsync.mods.BatchArchiveImport.detectFormat(temp), normalizedWork,
+                            { job.ensureActive() }, plan.payloads) { done, total ->
                             job.ensureActive()
                             com.sdvsync.notifications.OperationNotifications.importProgress(context, done, total)
                         }
-                        plan = importJournal.checkpoint(plan, plan.copy(parts = result.parts.map { it.archive.name }))
+                        // Sync every part before the journal announces it as complete.
+                        result.parts.forEach { java.io.RandomAccessFile(it.archive, "rw").use { file -> file.fd.sync() } }
+                        if (result.parts.isEmpty()) {
+                            val finished = plan
+                            plan = importJournal.checkpoint(plan, plan.copy(cursor = plan.cursor + 1,
+                                duplicates = plan.duplicates + result.duplicates, payloads = result.payloads))
+                            importJournal.source(finished, finished.cursor).delete()
+                            normalizedWork.deleteRecursively()
+                            continue
+                        }
+                        plan = importJournal.checkpoint(plan, plan.copy(parts = result.parts.map { it.archive.name },
+                            payloads = result.payloads, duplicates = plan.duplicates + result.duplicates))
                     }
                     while (plan.part < plan.parts.size) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val admitted = pending.importAdmitted(plan.jobId)
-                        if (plan.inFlight) {
-                            // A crash between queue commit and checkpoint may have left a receipt.
-                            // If absent, don't guess whether it was consumed or never committed.
-                            check(admitted) { "Interrupted review admission is ambiguous; inspect Downloads and discard the remaining import if needed" }
-                        } else {
-                            check(pending.pendingCount() < 24) { "Review queue full; finish a review and resume" }
-                            check(!admitted) { "Unexpected existing import receipt" }
-                            val archive = File(work, plan.parts[plan.part])
+                        if (!admitted) {
+                            // recoverStaged() has already completed any witnessed publication.
+                            // A missing admission marker is safe to replay: consumption always
+                            // records the marker before deleting the receipt.
+                            if (pending.pendingCount() >= 24) {
+                                importJournal.setWaitingForQueue(true)
+                                error("Review queue full; import will continue when there is room")
+                            }
+                            val currentWork = importJournal.normalization(plan)
+                            val archive = File(currentWork, plan.parts[plan.part]).takeIf { it.isFile }
+                                ?: File(work, plan.parts[plan.part]) // existing v1 checkpoints
                             check(archive.isFile) { "Private import archive missing" }
                             pending.enqueue(archive, "Imported source ${plan.cursor + 1} · part ${plan.part + 1}/${plan.parts.size}",
                                 "local", "", importKey = plan.jobId, beforeAdmission = {
-                                    plan = importJournal.checkpoint(plan, plan.copy(inFlight = true))
+                                    if (!plan.inFlight) plan = importJournal.checkpoint(plan, plan.copy(inFlight = true))
                                 })
                         }
+                        val duplicate = pending.importWasDuplicate(plan.jobId)
                         plan = importJournal.checkpoint(plan, plan.copy(part = plan.part + 1,
-                            inFlight = false, staged = plan.staged + 1))
+                            inFlight = false, staged = plan.staged + if (duplicate) 0 else 1,
+                            duplicates = plan.duplicates + if (duplicate) 1 else 0))
                         com.sdvsync.notifications.OperationNotifications.importProgress(context, plan.cursor, plan.uris.size)
                     }
+                    val finished = plan
                     plan = importJournal.checkpoint(plan, plan.copy(cursor = plan.cursor + 1,
                         parts = emptyList(), part = 0))
-                    work.deleteRecursively()
+                    importJournal.source(finished, finished.cursor).delete()
+                    importJournal.normalization(finished).deleteRecursively()
+                    finished.parts.forEach { File(work, it).delete() } // v1 layout
                 }
-                message = "${plan.staged} archive part(s) queued for installation"
+                message = "${plan.staged} archive part(s) queued · ${plan.duplicates} duplicate(s) skipped"
                 importJournal.clear(plan)
                 pending.forgetImportAdmissions(plan.id)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -382,12 +496,13 @@ class ModManagerViewModel(
             } finally {
                 com.sdvsync.notifications.OperationNotifications.endImport(context)
                 activity.close()
+                _state.update { it.copy(isImportingArchive = false, importMessage = message) }
                 batchImportActive.set(false)
                 durableImportRunning.value = false
-                _state.update { it.copy(isImportingArchive = false, importMessage = message) }
                 refreshSafetyState()
             }
         }
+        return true
     }
 
     private val batchPolicies = UserscriptInstallPolicyStore(context.filesDir)
@@ -1026,6 +1141,10 @@ class ModManagerViewModel(
             try {
                 // Explicit clicks authorize only the exact receipt; batch ASK and legacy
                 // unverified ZIPs retain their explicit review workflow.
+                if (receipt.importKey != null) {
+                    prepareReview(announceEmpty = true, expectedReceipt = receipt)
+                    return@launch
+                }
                 val scope = fileManager.workspaceDeploymentScope()
                 if (scope == null || batchMembership(receipt) != null ||
                     !Regex("[a-f0-9]{64}").matches(receipt.sha256)) {
@@ -1310,13 +1429,16 @@ class ModManagerViewModel(
                     return@launch
                 }
                 check(policyEdit == null && (!explicit || previous.pendingBatchPolicy == null)) { "Batch membership changed" }
-                val selected = mode ?: (if (same) previous.pendingReplacement else null)
+                val interruptedInstall = pending.localInstallStarted(receipt)
+                val decision = pending.localDecision(receipt)
+                val selected = mode ?: decision?.mode ?: (if (same) previous.pendingReplacement else null)
                     ?: ModReplacementChoices.mode(receipt.jobId)
-                val destination = category ?: if (same) previous.pendingCategory else ""
+                val destination = category ?: decision?.category ?: if (same) previous.pendingCategory else ""
                 val zip = pending.archiveForReview(receipt)
                 val attempt = zip?.let {
                     runCatching {
-                        fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination).also { preview ->
+                        fileManager.previewFromZip(it, selected ?: ModReplacementMode.CLEAN_REPLACE, destination,
+                            checkImportDependencies = receipt.importKey != null).also { preview ->
                             check(receipt.sha256.isBlank() || preview.sha256 == receipt.sha256) { "Archive checksum changed during review; refresh." }
                             verifyDependencyFile(receipt, preview)
                         }
@@ -1325,13 +1447,24 @@ class ModManagerViewModel(
                 // Keep a usable clean/root preview if the selected merge or category is unsafe.
                 val fallback = attempt?.isFailure == true && (selected == ModReplacementMode.MERGE_FILES || destination.isNotEmpty())
                 val review = if (fallback) zip?.let {
-                    runCatching { fileManager.previewFromZip(it) }.getOrNull()?.takeIf { preview ->
+                    runCatching { fileManager.previewFromZip(it, checkImportDependencies = receipt.importKey != null) }.getOrNull()?.takeIf { preview ->
                         receipt.sha256.isBlank() || preview.sha256 == receipt.sha256
                     }
                 } else attempt?.getOrNull()
                 if (generation != reviewGeneration.get()) return@launch
                 check(receipt == pending.receipt()) { "Review head changed; reopen the archive" }
-                if (mode != null && review != null && !fallback && review.requiresReplacement) {
+                if (interruptedInstall) {
+                    check(review != null && !fallback && pending.recoverLocalInstall(receipt, review.approvalKey)) {
+                        "An interrupted installation changed the original files. Inspect installed Mods before discarding this receipt."
+                    }
+                }
+                if (receipt.importKey != null && explicit && review != null && !fallback) {
+                    pending.withReceipt(receipt) {
+                        check(generation == reviewGeneration.get()) { "Review changed before saving choices" }
+                        pending.saveLocalDecision(receipt, selected, review.category)
+                    }
+                }
+                if (mode != null && review != null && !fallback && review.requiresReplacement && receipt.importKey == null) {
                     val jobs = ModDownloadJournal(context).list().filter {
                         it.status in setOf("QUEUED", "DOWNLOADING", "VALIDATING", "PAUSED", "REVIEW_REQUIRED", "BLOCKED")
                     }.map { it.id }.toSet()
@@ -1348,7 +1481,7 @@ class ModManagerViewModel(
                     pendingCategory = review?.category.orEmpty(),
                     pendingBatchPolicy = null, pendingPolicyReady = !fallback && review != null,
                     pendingReviewError = if (zip == null) "Archive missing or checksum mismatch."
-                        else if (fallback || review == null) reviewProblem(attempt?.exceptionOrNull()) else null,
+                        else if (fallback || review == null) reviewProblem(attempt?.exceptionOrNull()) else review.dependencyBlock,
                     snapshots = runCatching { fileManager.listRetainedSnapshots() }.getOrDefault(it.snapshots)) }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Unable to prepare archive review", e)
@@ -1376,88 +1509,11 @@ class ModManagerViewModel(
 
     fun importFromUri(uri: Uri) = importFromUris(listOf(uri))
 
-    fun importFromUris(uris: List<Uri>, reviewOnly: Boolean = false) = importArchives(uris.distinct(), null, reviewOnly)
-    fun importFromFolder(uri: Uri) = importPersistentArchives(listOf(uri), folder = true)
-
-    private fun importArchives(uris: List<Uri>, folder: Uri?, reviewOnly: Boolean) {
-        if (_state.value.isImportingArchive || _state.value.isApplyingReview) return
-        if (uris.size > 24 || (uris.isEmpty() && folder == null)) {
-            _state.update { it.copy(importMessage = "Choose up to 24 archive parts at a time") }
-            return
-        }
-        if (!batchImportActive.compareAndSet(false,true)) {
-            _state.update { it.copy(importMessage = "Another archive import is already running") }
-            return
-        }
-        _state.update { it.copy(isImportingArchive = true, importMessage = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            var last: ModReviewQueue.Receipt? = null
-            var staged = 0
-            var issue: String? = null
-            val activity = WorkspaceActivity.begin(WorkspaceActivityKind.MOD_INSTALL)
-            com.sdvsync.notifications.OperationNotifications.importProgress(context,null,null)
-            try {
-                val selected = if (folder == null) uris else listOf(folder)
-                for (uri in selected) {
-                    val work = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"batch-import-").toFile()
-                    try {
-                        val temp = File(work,"input.zip")
-                        if (folder != null) com.sdvsync.mods.BatchArchiveImport.packFolder(context,uri,temp)
-                        else {
-                            val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read archive")
-                            input.use { source -> temp.outputStream().use { target ->
-                                val buffer = ByteArray(64 * 1024)
-                                var total = 0L
-                                while (true) {
-                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                    val count = source.read(buffer)
-                                    if (count == -1) break
-                                    total += count
-                                    require(total <= com.sdvsync.mods.BatchArchiveImport.MAX_CONTAINER) { "Container exceeds the 4 GiB export plus overhead limit" }
-                                    target.write(buffer,0,count)
-                                }
-                            } }
-                        }
-                        val real = com.sdvsync.mods.BatchArchiveImport.detectFormat(temp)
-                        val normalized = com.sdvsync.mods.BatchArchiveImport.normalize(context,real,work) { done,total ->
-                            com.sdvsync.notifications.OperationNotifications.importProgress(context,done,total)
-                        }
-                        // Batch containers always enter the durable native review queue. Ordinary
-                        // single ZIP import retains the existing explicit-install behavior.
-                        val auto = if (!reviewOnly && !normalized.isBatch && selected.size == 1) fileManager.workspaceDeploymentScope() else null
-                        check(pending.pendingCount() + normalized.parts.size <= 24) {
-                            "Review queue has insufficient space for ${normalized.parts.size} parts; finish earlier reviews and retry"
-                        }
-                        if (normalized.isBatch || selected.size > 1) {
-                            // Each batch part is independently reviewed, including alternate files
-                            // with the same UniqueID. No metadata creates install authority.
-                            for ((index, part) in normalized.parts.withIndex()) {
-                                last = pending.enqueue(part.archive,
-                                    "Imported mod batch ${index + 1}/${normalized.parts.size} · ${part.count} mods", "local", "")
-                                staged++
-                            }
-                        } else {
-                            last = pending.enqueue(normalized.archive, "Imported mod archive", "local", "",autoScope = auto)
-                            staged++
-                        }
-                    } finally { work.deleteRecursively() }
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (e: Exception) {
-                AppLogger.e(TAG,"Archive import staging failed",e)
-                issue = e.message ?: "Cannot import archive"
-            } finally {
-                com.sdvsync.notifications.OperationNotifications.endImport(context)
-                activity.close()
-                batchImportActive.set(false)
-                _state.update { it.copy(isImportingArchive = false, importMessage =
-                    if (issue != null) "$staged archive part(s) queued; import stopped: $issue"
-                    else "$staged archive part(s) queued for installation") }
-                val ready = last
-                if (ready?.autoScope != null) resumeRequestedArchive(expected = ready) else refreshSafetyState()
-            }
-        }
+    fun importFromUris(uris: List<Uri>, reviewOnly: Boolean = false) {
+        // File-picker imports are durable too; local archives always need explicit review.
+        if (reviewOnly) importSharedArchives(uris) else importPersistentArchives(uris)
     }
+    fun importFromFolder(uri: Uri) = importPersistentArchives(listOf(uri), folder = true)
 
     private fun applyInstalledResults(installed: List<InstalledMod>, complete: Boolean = false, warm: ModFileManager.WarmInventory? = null) {
         if (_state.value.isLoading || _state.value.error != null) return
@@ -1541,7 +1597,17 @@ class ModManagerViewModel(
                                 if (reviewReceipt.autoScope != null) pending.disableAuto(reviewReceipt)
                                 if (member != null) fileManager.installFromZip(archive, prior.approvalKey,
                                     prior.replacementMode, prior.category, prior.replacementOverrides, prior.storageProvider, stopped)
-                                else fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category, approvedProvider = prior.storageProvider, stopped = stopped)
+                                else {
+                                    if (reviewReceipt.importKey != null) {
+                                        val decision = pending.localDecision(reviewReceipt)
+                                        check((decision?.mode ?: ModReplacementMode.CLEAN_REPLACE) == prior.replacementMode &&
+                                            decision?.category.orEmpty() == prior.category) { "Saved review changed; reopen the archive" }
+                                    }
+                                    fileManager.installFromZip(archive, prior.approvalKey, prior.replacementMode, prior.category,
+                                        approvedProvider = prior.storageProvider, stopped = stopped,
+                                        checkImportDependencies = reviewReceipt.importKey != null,
+                                        beforeCommit = { pending.beginLocalInstall(reviewReceipt, prior.approvalKey) })
+                                }
                             }
                         }
                         if (result is InstallResult.Success) {

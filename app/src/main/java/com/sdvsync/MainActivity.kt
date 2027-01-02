@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
     private var openConsoleRequested by mutableStateOf(false)
     private var openOperationsRequested by mutableStateOf(false)
     private var archiveImports by mutableStateOf<List<android.net.Uri>>(emptyList())
+    private var archiveShareNotice by mutableStateOf<String?>(null)
     private var nxmNotice by mutableStateOf<String?>(null)
     private var highlightedDownloadJobId by mutableStateOf<String?>(null)
 
@@ -219,13 +220,26 @@ class MainActivity : ComponentActivity() {
                 val snackbar = remember { SnackbarHostState() }
                 val archiveModel: ModManagerViewModel = koinViewModel(viewModelStoreOwner = this@MainActivity, key = "incoming-archive")
                 val archiveState by archiveModel.state.collectAsState()
-                LaunchedEffect(archiveImports, archiveState.isImportingArchive) {
-                    if (archiveImports.isNotEmpty() && !archiveState.isImportingArchive) {
+                val importRunning by archiveModel.persistentImportRunning.collectAsState()
+                LaunchedEffect(Unit) {
+                    if (!BuildConfig.CBNX_LAB && archiveImports.isEmpty()) archiveModel.recoverImportOnStartup()
+                }
+                val importQueueRevision by com.sdvsync.mods.ModReviewQueue.revision.collectAsState()
+                LaunchedEffect(importQueueRevision, importRunning) {
+                    if (!BuildConfig.CBNX_LAB && !importRunning && archiveImports.isEmpty())
+                        archiveModel.recoverImportWhenQueueHasRoom()
+                }
+                LaunchedEffect(archiveImports, archiveState.isImportingArchive, importRunning, archiveState.isApplyingReview) {
+                    if (archiveImports.isNotEmpty() && !archiveState.isImportingArchive && !importRunning) {
                         val selected = archiveImports
-                        archiveImports = emptyList()
-                        archiveModel.importFromUris(selected, reviewOnly = true)
-                        navController.openWorkspaceGlobal("download_queue")
+                        if (archiveModel.importSharedArchives(selected)) {
+                            archiveImports = archiveImports.filterNot { it in selected }
+                            navController.openWorkspaceGlobal("download_queue")
+                        }
                     }
+                }
+                LaunchedEffect(archiveShareNotice) {
+                    archiveShareNotice?.let { snackbar.showSnackbar(it); archiveShareNotice = null }
                 }
                 LaunchedEffect(archiveState.importMessage) {
                     archiveState.importMessage?.let { message ->
@@ -312,10 +326,16 @@ class MainActivity : ComponentActivity() {
             val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE)
                 intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
                 else listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
-            val candidates = streams.filter { it.scheme == "content" }.distinct()
-            if (candidates.isNotEmpty() && candidates.size <= 24 && archiveImports.size + candidates.size <= 24)
-                archiveImports = (archiveImports + candidates).distinct()
+            val clipped = intent.clipData?.let { data ->
+                if (data.itemCount > 24) emptyList() else (0 until data.itemCount).mapNotNull { data.getItemAt(it).uri }
+            }.orEmpty()
+            val candidates = (streams + clipped).filter { it.scheme == "content" }.distinct()
+            val combined = (archiveImports + candidates).distinct()
+            if (candidates.isNotEmpty() && combined.size <= 24 && (intent.clipData?.itemCount ?: 0) <= 24) {
+                archiveImports = combined
+            } else archiveShareNotice = "Choose up to 24 downloaded archives using the Downloads import picker."
             intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.clipData = null
             return
         }
         // Even explicit VIEW intents are not Nexus install authority in the lab.
@@ -346,7 +366,8 @@ class MainActivity : ComponentActivity() {
             if (uri.scheme == "content" && !name.endsWith(".sdvsync",true) &&
                 (com.sdvsync.mods.BatchArchiveImport.isArchive(name) || type in setOf("application/zip",
                     "application/x-zip-compressed","application/x-7z-compressed","application/vnd.rar","application/x-rar-compressed"))) {
-                if (archiveImports.size < 24) archiveImports = (archiveImports + uri).distinct()
+                if (archiveImports.size < 24 || uri in archiveImports) archiveImports = (archiveImports + uri).distinct()
+                else archiveShareNotice = "Choose up to 24 downloaded archives at a time."
             } else pendingImportUri = uri
             intent.data = null
             return
