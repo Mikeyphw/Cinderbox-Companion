@@ -72,7 +72,9 @@ class Final11C(unittest.TestCase):
         self.assertIn("model.recoverReviewedStorage(true)", control)
         self.assertIn("combinedClickable", read("ui/screens/LocalModInlineRow.kt"))
         self.assertIn("startModSelection", vm)
-        self.assertIn("state.pendingMembership[id] ?: mod.enabled", read("ui/screens/LocalModInlineRow.kt"))
+        self.assertIn("state.effectiveEnabled(mod)", read("ui/screens/LocalModInlineRow.kt"))
+        self.assertIn("else pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled", vm)
+        self.assertIn("rootProfile?.enabledModIds?.contains(ModSelectionPolicy.normalized(mod.manifest.uniqueID))", vm)
 
     def test_upload_only_full_bounded_log_and_fixed_endpoint(self):
         files = read("console/ConsoleLogFiles.kt")

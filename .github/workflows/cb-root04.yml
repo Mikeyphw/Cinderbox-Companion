@@ -1,4 +1,4 @@
-name: CB-ROOT04 optional root profiles
+name: CB-ROOT04/05 + native SMAPI profiles
 on:
   pull_request:
     paths:
@@ -9,6 +9,8 @@ on:
       - 'app/src/main/java/com/sdvsync/ui/screens/RootProfilesPanel.kt'
       - 'app/src/test/java/com/sdvsync/rootprofiles/**'
       - 'docs/roadmap/CB-ROOT04.md'
+      - 'docs/roadmap/CB-ROOT05.md'
+      - 'docs/roadmap/CB-SMAPI06-07.md'
       - '.github/workflows/cb-root04.yml'
   push:
     branches: [master]
@@ -17,6 +19,8 @@ on:
       - 'scripts/bridge/package_root04_module.py'
       - 'scripts/devtool/test_cbroot04.py'
       - 'docs/roadmap/CB-ROOT04.md'
+      - 'docs/roadmap/CB-ROOT05.md'
+      - 'docs/roadmap/CB-SMAPI06-07.md'
       - '.github/workflows/cb-root04.yml'
   workflow_dispatch:
 permissions:
@@ -37,10 +41,10 @@ jobs:
           python3 -B -m unittest discover -s scripts/devtool -p 'test_cbroot04.py' -v
       - name: Build exact-source KernelSU module
         run: |
-          python3 scripts/bridge/package_root04_module.py --output dist/CB-ROOT04-v0.1.0-alpha.1.zip
+          python3 scripts/bridge/package_root04_module.py --output dist/CB-SMAPI06-07-v0.3.0-alpha.1.zip
           git rev-parse HEAD > dist/SOURCE_COMMIT
           cd dist
-          sha256sum CB-ROOT04-v0.1.0-alpha.1.zip SOURCE_COMMIT > SHA256SUMS
+          sha256sum CB-SMAPI06-07-v0.3.0-alpha.1.zip SOURCE_COMMIT > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:

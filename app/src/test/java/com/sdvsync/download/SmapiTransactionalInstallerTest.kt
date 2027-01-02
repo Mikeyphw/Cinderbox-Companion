@@ -74,4 +74,35 @@ class SmapiTransactionalInstallerTest {
             assertEquals("safe", File(target, "keep.txt").readText())
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun nativeVerificationFailureRestoresPreviousRuntime() {
+        val root = Files.createTempDirectory("smapi-native-rollback").toFile()
+        try {
+            val target = File(root, "smapi-internal").apply { mkdir() }
+            File(target, "old.txt").writeText("old")
+            val retain = File(root, "retained-runtime")
+            val archive = zip(root, "new.dll" to "new")
+            try {
+                SmapiTransactionalInstaller.install(archive, target,
+                    verifyPromoted = { error("failed runtime proof") }, retainedBackup = retain)
+                fail("Proof must fail")
+            } catch (_: IllegalStateException) { }
+            assertEquals("old", File(target, "old.txt").readText())
+            assertFalse(File(target, "new.dll").exists())
+            assertFalse(retain.exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun nativeInstallRetainsPreviousRuntime() {
+        val root = Files.createTempDirectory("smapi-native-retain").toFile()
+        try {
+            val target = File(root, "smapi-internal").apply { mkdir() }
+            File(target, "old.txt").writeText("old")
+            val retain = File(root, "retained-runtime")
+            val archive = zip(root, "new.dll" to "new")
+            SmapiTransactionalInstaller.install(archive, target, retainedBackup = retain)
+            assertEquals("new", File(target, "new.dll").readText())
+            assertEquals("old", File(retain, "old.txt").readText())
+        } finally { root.deleteRecursively() }
+    }
 }

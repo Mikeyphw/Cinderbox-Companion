@@ -32,6 +32,7 @@ class GitHubReleaseChecker(private val context: Context, private val httpClient:
 
         const val CINDERBOX_REPO = "Ekyso/Cinderbox"
         const val SMAPI_REPO = "Ekyso/SMAPI-for-Cinderbox"
+        const val NATIVE_SMAPI_REPO = "Mikeyphw/SMAPI-For-Cinderbox"
         // This fork must not silently install APKs published by another maintainer.
         const val APP_REPO = "Mikeyphw/Cinderbox-Companion"
         val CINDERBOX_ASSET_PATTERN = Regex("Cinderbox-.*\\.apk")

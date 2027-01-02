@@ -12,6 +12,21 @@ policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 
 class ClassificationTests(TestCase):
+    def test_retired_isolated_lab_cannot_reenter_ci(self):
+        root = MODULE.parents[2]
+        for workflow in (root / ".github/workflows").glob("*.y*ml"):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(workflow.name, r"(?i)cbnx.*lab")
+                self.assertNotRegex(workflow.read_text(),
+                    r"(?i)cbnxLab|cbnxDevice|cbnx06[_-](?:full[_-])?lab|cbnx[_-]device[_-]lab")
+        gradle = (root / "app/build.gradle.kts").read_text()
+        self.assertNotRegex(gradle, r"cbnxLab|cbnxDevice")
+        self.assertIn('testBuildType = "debug"', gradle)
+        for flag in ("CBNX_LAB", "CBNX_DEVICE_LAB"):
+            self.assertIn(f'buildConfigField("boolean", "{flag}", "false")', gradle)
+        self.assertFalse((root / "app/src/cbnxLab").exists())
+        self.assertFalse((root / "scripts/devtool/test_cbnx_device_lab.py").exists())
+
     def test_targeted_android_runs_lint_before_merge(self):
         workflow = MODULE.parents[2] / ".github/workflows/cinderbox-targeted.yml"
         self.assertIn(":app:testDebugUnitTest :app:lintDebug :app:assembleDebug", workflow.read_text())

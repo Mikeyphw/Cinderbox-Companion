@@ -14,7 +14,7 @@ FUNCTIONS = SOURCE.read_text().split('# --- operational dispatch ---')[0]
 
 def shell(body, *args):
     return subprocess.run(['bash', '-c', FUNCTIONS + '\nexport PATH=/usr/bin:/bin\n' + body,
-                           'fixture', *map(str,args)], text=True, capture_output=True)
+                           'fixture', *map(str,args)], text=True, capture_output=True, timeout=12)
 
 def h(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -104,8 +104,11 @@ class Root04(unittest.TestCase):
             (mod/'config.json').write_text('default')
             (mod/'mod.dll').write_text('v1')
             plan = p/'plan'
-            def stage(profile, action):
-                plan.write_text(f'CBROOT04\t1\t{profile}\nfixture.mod\t.mod\n')
+            def stage(profile, action, witness=None):
+                if witness is None:
+                    plan.write_text(f'CBROOT04\t1\t{profile}\nfixture.mod\t.mod\n')
+                else:
+                    plan.write_text(f'CBROOT04\t2\t{profile}\nfixture.mod\t.mod\t{witness}\n')
                 return shell("""
                     meta="$1/meta"; stock="$1/stock"; library="$1/private"
                     uid=$(id -u); gid=$(id -g); label=fixture
@@ -128,22 +131,199 @@ class Root04(unittest.TestCase):
             (first/'cache').mkdir()
             (first/'cache'/'data').write_text('my cache')
             self.assertEqual(first, generation(stage('second', 'prepare')))
+            self.assertEqual(first, generation(stage('second', 'sync')))
+            before = (p/'meta'/'catalog.tsv').read_bytes()
+            wrong = stage('second', 'sync', h('wrong manifest'))
+            self.assertNotEqual(wrong.returncode,0)
+            self.assertIn('SOURCE_MANIFEST_CHANGED',wrong.stdout)
+            self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(),before)
+            manifest_witness = hashlib.sha256((mod/'manifest.json').read_bytes()).hexdigest()
+            self.assertEqual(first,generation(stage('second','sync',manifest_witness)))
             (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod","Version":"2"}')
             (mod/'mod.dll').write_text('v2')
             self.assertNotEqual(stage('second', 'prepare').returncode, 0)
-            second = generation(stage('second', 'refresh'))
+            second = generation(stage('second', 'sync'))
             self.assertNotEqual(first, second)
             self.assertEqual((second/'config.json').read_text(), 'my settings')
             self.assertEqual((second/'cache'/'data').read_text(), 'my cache')
             self.assertEqual((second/'mod.dll').read_text(), 'v2')
             self.assertEqual((first/'mod.dll').read_text(), 'v1')
+            # Same manifest, different asset: automatic sync still sees it.
+            (mod/'mod.dll').write_text('version-three-asset')
+            third = generation(stage('second', 'sync'))
+            self.assertNotEqual(second, third)
+            self.assertEqual((third/'mod.dll').read_text(), 'version-three-asset')
+            self.assertEqual((third/'config.json').read_text(), 'my settings')
+            self.assertEqual(third, generation(stage('second', 'sync')))
             pointer = (p/'meta'/'catalog.tsv').read_bytes()
             (mod/'config.json').write_text('upstream changed')
-            failed = stage('second', 'refresh')
+            failed = stage('second', 'sync')
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn('UPDATE_CONFLICT_RETAINED', failed.stdout)
             self.assertEqual((p/'meta'/'catalog.tsv').read_bytes(), pointer)
             self.assertEqual((second/'config.json').read_text(), 'my settings')
+
+    def test_companion_uses_kernel_mount_master_without_fallback(self):
+        client = (ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileClient.kt').read_text()
+        self.assertIn('"/system/bin/su", "-M", "-c"', client)
+        self.assertEqual(client.count('ProcessBuilder('), 1)
+        self.assertIn('ProcessBuilder(rootProfileCommand(action))', client)
+        self.assertNotIn('ProcessBuilder("su"', client)
+        code = SOURCE.read_text()
+        self.assertIn('[ "$ns" != "$(readlink /proc/1/ns/mnt)" ]', code)
+        self.assertIn('nsenter -t "$pid" -m --', code)
+
+    def test_operation_lock_contends_and_survives_parent_fd_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d)/'operation.lock'
+            fifo = Path(d)/'release'
+            result = shell("""
+                exec 9>>"$1"
+                take_flock || die FIXTURE_ACQUIRE
+                mkfifo "$2"
+                # Child inherits the same open description; it must hold
+                # the lock even when the parent closes its own descriptor.
+                bash -c 'flock -n 9 9>&9 || exit 3; read -r unused < "$1"' fixture "$2" 9>&9 &
+                child=$!
+                exec 9>&-
+                exec 8>>"$1"
+                if flock -n 8 8>&8; then die FIXTURE_LOCK_LOST; fi
+                printf 'release\n' > "$2"
+                wait "$child"
+                flock -n 8 8>&8 || die FIXTURE_LOCK_NOT_RELEASED
+            """, lock, fifo)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+
+    def test_android_explicit_fd_inheritance_and_helper_guard(self):
+        code = SOURCE.read_text()
+        self.assertIn('then flock -n 9 9>&9', code)
+        self.assertIn('busybox flock -n 9 9>&9', code)
+        self.assertIn('-- _recover 9>&9', code)
+        self.assertIn('-- _activate "$pid" "$start" "$ns" "$generation" 9>&9', code)
+        self.assertIn('node "/proc/$$/fd/9"', code)
+        self.assertIn('take_flock || die LOCK_REQUIRED', code)
+
+    def test_plan_rows_android_portable_ancestor_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d); work = p/'work'; work.mkdir(mode=0o700)
+            def run(rows):
+                plan = p/'plan'
+                plan.write_text('CBROOT04\t1\tdefault\n' + ''.join(f'{a}\t{b}\n' for a,b in rows))
+                return shell("""
+                    meta="$1"; new_root_dir(){ mkdir -m "$2" "$1"; }
+                    read_plan < "$1/plan"
+                """,p)
+            good = [('a','group/.Pack'), ('b','group/Pack2'), ('c','group2'), ('d','group/Pack/sub')]
+            good += [(f'mod{x}',f'mods/subgroup{(x//4)}/mod{x}') for x in range(24)]
+            self.assertEqual(run(good).returncode, 0)
+            for rows in [
+                [('a','group'),('b','group/child')],
+                [('b','group/child'),('a','group')],
+                [('a','deep/group'),('b','deep/group/child/sub')],
+                [('a','group/.hidden'),('b','group/.hidden/sub')],
+                [('a','same'),('b','same')],
+                [('a','first'),('a','second')],
+                [('a','folder'),('b','folder/../other')],
+                [('a','folder'),('b','folder//sub')],
+            ]:
+                with self.subTest(rows=rows):
+                    self.assertNotEqual(run(rows).returncode, 0)
+            code = SOURCE.read_text()
+            self.assertIn('n=split(p,parts,"/")', code)
+            self.assertNotIn('while(sub(', code)
+
+    def test_launcher_observation_classifies_absence_and_wrong_activity(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture=Path(d)/'activity'
+            good = (
+                '    * Task{example}\n'
+                '    * Hist #0: ActivityRecord{example u0 com.game.cinderbox/.launcher.LauncherActivity t1}\n'
+                '      app=ProcessRecord{example 123:com.game.cinderbox/u0a269}\n'
+            )
+            def observe(value):
+                fixture.write_text(value)
+                return shell('pid=123; uid=10269; FIXTURE="$1"; dumpsys(){ cat "$FIXTURE"; }; launcher_observation',fixture)
+            self.assertEqual(observe(good).returncode,0)
+            self.assertEqual(observe('').returncode,3)
+            self.assertEqual(observe(good.split('      app=')[0]).returncode,3)
+            self.assertEqual(observe(good.replace('123:', '124:')).returncode,2)
+            self.assertEqual(observe(good.replace('.launcher.LauncherActivity','crc.MainActivity')).returncode,2)
+            self.assertEqual(observe(good + good).returncode,2)
+            self.assertEqual(observe(good + good.replace('.launcher.LauncherActivity','crc.MainActivity')).returncode,2)
+            counter=Path(d)/'counter'
+            counter.write_text('0')
+            fixture.write_text(good)
+            result=shell("""
+                pid=123; uid=10269; fixture="$1"; counter="$2"
+                identity(){ :; }; sleep(){ :; }
+                dumpsys(){
+                    n=$(cat "$counter"); n=$((n+1)); printf '%s' "$n" > "$counter"
+                    if [ "$n" -gt 1 ]; then cat "$fixture"; fi
+                }
+                wait_launcher FINAL
+            """,fixture,counter)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(counter.read_text(),'2')
+            self.assertIn('records=0',result.stdout)
+            self.assertIn('pid_matches=1',result.stdout)
+            fixture.write_text(good.replace('.launcher.LauncherActivity','crc.MainActivity'))
+            counter.write_text('0')
+            result=shell("""
+                pid=123; uid=10269; fixture="$1"; counter="$2"
+                identity(){ :; }; sleep(){ :; }
+                dumpsys(){ n=$(cat "$counter"); printf '%s' "$((n+1))" > "$counter"; cat "$fixture"; }
+                wait_launcher FINAL
+            """,fixture,counter)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(counter.read_text(),'1')
+            self.assertIn('LAUNCH_ACTIVITY_CHANGED_FINAL',result.stdout)
+
+    def test_prebind_guard_keeps_exact_stock_and_mount_checks(self):
+        code=SOURCE.read_text()
+        start=code.index('    wait_launcher FINAL')
+        end=code.index('    mount --bind "$source" "$stock"',start)
+        final=code[start:end]
+        for required in ('identity || die','stock_safe || die','"$(node "$stock")" = "$original"',
+                         'final_cover=$(covering_mount)', '"$final_cover" != "$cover"', 'LAUNCH_COVER_CHANGED'):
+            self.assertIn(required,final)
+        self.assertIn('emit activation_guard PASS',final)
+
+    def test_root05_verified_manifest_and_metadata_witness(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d); (p/'work').mkdir()
+            stock=p/'stock'; stock.mkdir(); mod=stock/'mod'; mod.mkdir()
+            (mod/'manifest.json').write_text('{"UniqueID":"fixture.mod"}')
+            (mod/'asset').write_text('a')
+            result=shell('work="$1/work"; stock_stamp "$1/stock/mod"',p)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            before=result.stdout.strip()
+            self.assertEqual(len(before),64)
+            (mod/'asset').write_text('different asset')
+            self.assertNotEqual(shell('work="$1/work"; stock_stamp "$1/stock/mod"',p).stdout.strip(),before)
+            plan=p/'plan'
+            def validate(line):
+                plan.write_text('CBROOT04\t2\tdefault\n'+line+'\n')
+                return shell('meta="$1"; new_root_dir(){ mkdir -m "$2" "$1"; }; read_plan < "$1/plan"',p)
+            self.assertEqual(validate('fixture.mod\tmod\t'+h('manifest')).returncode,0)
+            self.assertNotEqual(validate('fixture.mod\tmod').returncode,0)
+            self.assertNotEqual(validate('fixture.mod\tmod\tbad').returncode,0)
+            self.assertIn('[ "$manifest" = "$expected_manifest" ] || die SOURCE_MANIFEST_CHANGED',SOURCE.read_text())
+
+    def test_root05_uses_normal_profile_path_not_physical_worker(self):
+        vm=(ROOT/'app/src/main/java/com/sdvsync/ui/viewmodels/ModManagerViewModel.kt').read_text()
+        controls=(ROOT/'app/src/main/java/com/sdvsync/ui/screens/LocalProfileControls.kt').read_text()
+        client=(ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileClient.kt').read_text()
+        service=(ROOT/'app/src/main/java/com/sdvsync/rootprofiles/RootProfileOperations.kt').read_text()
+        self.assertIn('RootWorkspacePolicy.edit(root, source, mods, requests)',vm)
+        self.assertIn('else dataStore.stageDeployment',vm)
+        self.assertIn('if (RootWorkspaceStore.observe(context).value.enabled) return',vm)
+        self.assertIn('RootEngineControls(model, state)',controls)
+        self.assertIn('encodeVerified()',client)
+        self.assertIn('onEvent(parts[1], parts[2])',client)
+        self.assertIn('START_NOT_STICKY',service)
+        self.assertIn('OperationNotifications.build',service)
+        self.assertIn('if (result.launched)',service)
+        self.assertIn('android:exported="false" android:foregroundServiceType="dataSync"',(ROOT/'app/src/main/AndroidManifest.xml').read_text())
 
     def test_no_global_mount_or_permission_repair(self):
         code=SOURCE.read_text()
@@ -158,5 +338,68 @@ class Root04(unittest.TestCase):
         self.assertIn('take_flock || die BUSY_OR_FLOCK_UNAVAILABLE',code)
         self.assertFalse((ROOT/'root-backend/service.sh').exists())
         self.assertFalse((ROOT/'root-backend/post-fs-data.sh').exists())
+
+
+    def test_native_marker_generation_and_rollback_without_mount(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            parent = p/'app'; parent.mkdir(); meta = p/'meta'; meta.mkdir()
+            library = parent/'library'; library.mkdir()
+            generation = 'a'*32
+            source = library/'profiles'/generation/'mods'; source.mkdir(parents=True)
+            st = source.stat()
+            (meta/f'generation-{generation}').write_text(f'default\t{st.st_dev}:{st.st_ino}\n')
+            script = """
+                parent="$1"; meta="$2"; library="$3"; native_marker="$parent/smapi-mods-path.txt"
+                generation="$4"; label=fixture
+                root_dir(){ [ -d "$1" ] && [ ! -L "$1" ]; }
+                root_file(){ [ -f "$1" ] && [ ! -L "$1" ]; }
+                native_marker_owned(){ [ -f "$native_marker" ] && [ ! -L "$native_marker" ] && [ "$(stat -c %a "$native_marker")" = 644 ]; }
+                context(){ printf fixture; }; chcon(){ :; }; require_stopped(){ :; }
+                mount(){ die UNEXPECTED_MOUNT; }; nsenter(){ die UNEXPECTED_NAMESPACE; }
+                native_publish
+                native_marker_read
+                [ "$native_previous" = "$generation" ]
+            """
+            result = shell(script,parent,meta,library,generation)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            marker = parent/'smapi-mods-path.txt'
+            self.assertEqual(marker.read_text(),str(source)+'\n')
+            result = shell(script.replace('native_publish\n','native_clear\n').replace('[ "$native_previous" = "$generation" ]','[ -z "$native_previous" ]'),parent,meta,library,generation)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertFalse(marker.exists())
+            marker.symlink_to(source)
+            result = shell(script,parent,meta,library,generation)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('NATIVE_MARKER_UNKNOWN',result.stdout)
+            self.assertTrue(marker.is_symlink())
+
+    def test_native_catalog_refuses_unqualified_and_duplicate_apk(self):
+        with tempfile.TemporaryDirectory() as d:
+            catalog=Path(d)/'catalog'
+            # Production catalog is unarmed. In the host test only, substitute
+            # root owner observation with the current fixture owner's ID.
+            raw=FUNCTIONS.replace('= "0:0:644" ] || die NATIVE_CATALOG_UNKNOWN','= "$(id -u):$(id -g):644" ] || die NATIVE_CATALOG_UNKNOWN')
+            def check(rows):
+                catalog.write_text(rows); catalog.chmod(0o644)
+                return subprocess.run(['bash','-c',raw+'\nexport PATH=/usr/bin:/bin\nnative_catalog="$1"; fixture_apk="$2"; observe_apk(){ apk="$fixture_apk"; }; native_spec','fixture',str(catalog),'a'*64],text=True,capture_output=True,timeout=12)
+            first='\t'.join(['a'*64,'4.5.2.5','b'*40,'native-4.5.2.5','c'*64,'StardewModdingAPI.dll','d'*64])+'\n'
+            second='\t'.join(['e'*64,'4.5.2.6','f'*40,'native-4.5.2.6','a'*64,'SMAPI.dll','b'*64])+'\n'
+            self.assertNotEqual(check('# no admission\n').returncode,0)
+            self.assertEqual(check(first+second).returncode,0)
+            self.assertNotEqual(check(first+first).returncode,0)
+            self.assertNotEqual(check(first.replace('4.5.2.5','4.5.2.4')).returncode,0)
+
+    def test_native_launch_does_not_bind_or_poll(self):
+        code=SOURCE.read_text()
+        dispatch=code.split('# --- operational dispatch ---')[1]
+        native=dispatch.split('    native_launch)')[1].split('    prepare|launch|sync_launch|refresh)')[0]
+        for needed in ('stage_profile sync','native_publish','native_runtime_ready','am start'):
+            self.assertIn(needed,native)
+        for forbidden in ('nsenter','mount --bind','wait_launcher','recover_inside'):
+            self.assertNotIn(forbidden,native)
+        self.assertIn('NATIVE_OVERRIDE_ACTIVE',dispatch)
+        # No qualified fingerprints are invented.
+        self.assertFalse(any(line and not line.startswith('#') for line in (ROOT/'root-backend/native-catalog.tsv').read_text().splitlines()))
 
 if __name__=='__main__': unittest.main()

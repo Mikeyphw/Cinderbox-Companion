@@ -23,7 +23,8 @@ object SmapiTransactionalInstaller {
     }
 
     /** Recover a crash after moving the old target aside or after promotion. */
-    fun recover(destination: File) {
+    @Synchronized
+    fun recover(destination: File, retainedBackup: File? = null) {
         noSymlink(destination)
         val pending = stage(destination)
         val previous = backup(destination)
@@ -38,7 +39,7 @@ object SmapiTransactionalInstaller {
                 check(File(destination, READY).isFile && File(destination, OWNED).isFile) {
                     "Ambiguous SMAPI backup; refusing to replace or delete existing data"
                 }
-                check(previous.deleteRecursively()) { "Could not finalize SMAPI backup cleanup" }
+                finalizeBackup(previous, retainedBackup)
             }
         }
         if (pending.exists()) {
@@ -55,10 +56,24 @@ object SmapiTransactionalInstaller {
         }
     }
 
+    private fun finalizeBackup(previous: File, retainedBackup: File?) {
+        if (retainedBackup == null) check(previous.deleteRecursively()) { "Could not finalize SMAPI backup cleanup" }
+        else {
+            noSymlink(retainedBackup)
+            require(retainedBackup.parentFile == previous.parentFile && !retainedBackup.exists()) { "Unsafe retained backup path" }
+            check(previous.renameTo(retainedBackup)) { "Could not retain previous SMAPI runtime" }
+        }
+    }
+
+    @Synchronized
     fun install(
         archive: File,
         destination: File,
         checkActive: () -> Unit = {},
+        validateStage: (File) -> Unit = {},
+        beforePromote: () -> Unit = {},
+        verifyPromoted: () -> Unit = {},
+        retainedBackup: File? = null,
         onFile: (String, Int) -> Unit = { _, _ -> }
     ): Int {
         require(archive.isFile && archive.length() in 1..VerifiedReleaseAsset.MAX_SMAPI_BYTES) {
@@ -66,7 +81,7 @@ object SmapiTransactionalInstaller {
         }
         check(destination.parentFile != null) { "SMAPI destination has no parent" }
         check(destination.parentFile!!.isDirectory) { "SMAPI installation parent is unavailable" }
-        recover(destination)
+        recover(destination, retainedBackup?.let { File(it.parentFile, it.name + ".recovery") })
         require(!destination.exists() || destination.isDirectory) { "SMAPI destination is not a directory" }
         val pending = stage(destination)
         val previous = backup(destination)
@@ -75,6 +90,7 @@ object SmapiTransactionalInstaller {
         File(pending, OWNED).writeText("1")
         var oldMoved = false
         var promoted = false
+        var movedNew = false
         try {
             val budget = ZipBudget(MAX_ENTRIES, MAX_SINGLE_BYTES, MAX_TOTAL_BYTES)
             val seen = mutableSetOf<String>()
@@ -118,20 +134,27 @@ object SmapiTransactionalInstaller {
                 }
             }
             check(count > 0) { "Empty SMAPI archive" }
+            validateStage(pending)
             File(pending, READY).writeText("1")
             checkActive()
+            beforePromote()
             if (destination.exists()) {
                 check(destination.renameTo(previous)) { "Cannot preserve existing SMAPI installation" }
                 oldMoved = true
             }
             check(pending.renameTo(destination)) { "Cannot activate staged SMAPI installation" }
+            movedNew = true
+            verifyPromoted()
             promoted = true
             // Crash here is recoverable: READY remains inside the promoted destination.
-            if (oldMoved) check(previous.deleteRecursively()) { "Cannot finalize SMAPI backup" }
+            if (oldMoved) finalizeBackup(previous, retainedBackup)
             check(File(destination, READY).delete()) { "Cannot clear SMAPI transaction marker" }
             check(File(destination, OWNED).delete()) { "Cannot clear SMAPI transaction marker" }
             return count
         } catch (failure: Exception) {
+            if (movedNew && !promoted && !destination.renameTo(pending)) {
+                throw IllegalStateException("SMAPI verification failed; previous runtime retained at ${previous.path}", failure)
+            }
             if (oldMoved && !promoted && !destination.exists()) {
                 if (!previous.renameTo(destination)) {
                     throw IllegalStateException("SMAPI rollback failed; preserved backup at ${previous.path}", failure)

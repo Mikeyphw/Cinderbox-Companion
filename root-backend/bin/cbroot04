@@ -13,6 +13,12 @@ module=/data/adb/modules/cinderbox_companion_root04/bin/cbroot04
 # Physical ROOT03-HF04 qualified this exact installed APK. A changed runtime
 # must be requalified; never silently adapt ownership/labels on an upgrade.
 qualified_apk=f1f68622b9b5366144cc2b5a2d811c8646b09be73df359022e3c413044e47b96
+# Reviewed native SMAPI release tuple. Intentionally unarmed until the exact
+# Android build is qualified against this APK. Never accept a pin from stdin,
+# an installed version string, or untrusted GitHub release metadata.
+native_catalog=/data/adb/modules/cinderbox_companion_root04/native-catalog.tsv
+native_loader=/storage/emulated/0/StardewValley/smapi-internal
+native_marker=$parent/smapi-mods-path.txt
 tab=$(printf '\t')
 emit() { printf 'CB_ROOT04\t%s\t%s\n' "$1" "$2"; }
 die() { emit error "$1"; exit 2; }
@@ -55,12 +61,16 @@ runtime() {
     boot=$(cat /proc/sys/kernel/random/boot_id) || die BOOT
     [ -n "$boot" ] || die BOOT
 }
-verify_apk() {
+observe_apk() {
     paths=$(pm path --user 0 "$pkg") || die APK_PATH
     case "$paths" in package:/*/base.apk) ;; *) die APK_LAYOUT_UNQUALIFIED;; esac
     case "$paths" in *[[:cntrl:]]*) die APK_LAYOUT_UNQUALIFIED;; esac
     apk=$(digest "${paths#package:}") || die APK_HASH
-    hex "$apk" 64 && [ "$apk" = "$qualified_apk" ] || { emit installed_apk "$apk"; die APK_CHANGED_REQUALIFY; }
+    hex "$apk" 64 || die APK_HASH
+}
+verify_apk() {
+    observe_apk
+    [ "$apk" = "$qualified_apk" ] || { emit installed_apk "$apk"; die APK_CHANGED_REQUALIFY; }
 }
 new_private_root_dir() {
     new_root_dir "$1" "$2" && chcon "$label" "$1" && [ "$(context "$1")" = "$label" ]
@@ -110,10 +120,12 @@ require_stopped() {
 }
 # Kernel-held lock survives interruption and is released when the last
 # holder exits, including a namespace helper. Never steal a mkdir lock.
+# Android mksh marks persistent non-standard descriptors close-on-exec.
+# Explicit self-redirection makes descriptor 9 available to Toybox/BusyBox.
 take_flock() {
-    if command -v flock >/dev/null 2>&1; then flock -n 9
+    if command -v flock >/dev/null 2>&1; then flock -n 9 9>&9
     elif [ -x /data/adb/ksu/bin/busybox ] && [ "$(stat -c %u /data/adb/ksu/bin/busybox)" = 0 ]; then
-        /data/adb/ksu/bin/busybox flock -n 9
+        /data/adb/ksu/bin/busybox flock -n 9 9>&9
     else die FLOCK_UNAVAILABLE; fi
 }
 acquire() {
@@ -136,6 +148,11 @@ release() {
     exit "$rc"
 }
 helper_lock() {
+    # Mutating namespace helpers must retain the exact lock open description.
+    # A parent crash must not release serialization while a helper is active.
+    root_file "$meta/operation.lock" &&
+        [ "$(node "/proc/$$/fd/9" 2>/dev/null)" = "$(node "$meta/operation.lock")" ] &&
+        take_flock || die LOCK_REQUIRED
     root_file "$meta/lock-owner" || die LOCK_REQUIRED
     IFS="$tab" read -r b p s < "$meta/lock-owner" || die LOCK_REQUIRED
     [ "$b" = "$boot" ] && [ "$(proc_start "$p" || :)" = "$s" ] || die LOCK_REQUIRED
@@ -145,8 +162,8 @@ children_mount() { awk -v t="$stock/" 'index($5,t)==1 {print $1}' /proc/self/mou
 covering_mount() {
     awk -v t="$stock" '$5=="/" || index(t,$5 "/")==1 {if(length($5)>best){best=length($5);line=$0}} END{if(best)print line;else exit 1}' /proc/self/mountinfo
 }
-launcher_only() {
-    dump=$(dumpsys activity activities) || return 1
+launcher_observation() {
+    dump=$(dumpsys activity activities) || { printf 'dump_failed'; return 3; }
     printf '%s\n' "$dump" | awk -v package="$pkg" -v expected_pid="$pid" -v expected_uid="u0a$((uid-10000))" '
         /^[[:space:]]*\* Task\{/ { active=0 }
         /^[[:space:]]*\* Hist[[:space:]]+#[0-9]+:/ {
@@ -164,7 +181,33 @@ launcher_only() {
             if($1~/^app=ProcessRecord\{/ && $2==expected_pid ":" package "/" expected_uid "}") matches++
             active=0
         }
-        END{if(count!=1 || bad!=0 || apps!=1 || matches!=1)exit 1}'
+        END {
+            printf "records=%d nonlauncher=%d app_records=%d pid_matches=%d",count,bad,apps,matches
+            # A game Activity, extra records, or mismatched live PID must
+            # never be treated as a transient absence.
+            if(bad!=0 || count>1 || apps>1 || (apps==1 && matches!=1))exit 2
+            if(count!=1 || apps!=1 || matches!=1)exit 3
+        }'
+}
+wait_launcher() {
+    # Android launch/activity records can briefly be incomplete. Only a
+    # missing record can be retried; a different Activity/PID is refused.
+    guard_stage=$1
+    attempt=0
+    while :; do
+        identity || die "LAUNCH_PID_CHANGED_$guard_stage"
+        if observation=$(launcher_observation); then
+            emit launcher_check "$guard_stage $observation"
+            return 0
+        else
+            observation_rc=$?
+            emit launcher_check "$guard_stage $observation"
+            [ "$observation_rc" = 3 ] || die "LAUNCH_ACTIVITY_CHANGED_$guard_stage"
+            attempt=$((attempt+1))
+            [ "$attempt" -lt 3 ] || die "LAUNCH_ACTIVITY_UNAVAILABLE_$guard_stage"
+            sleep 1
+        fi
+    done
 }
 identity() {
     [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] &&
@@ -228,10 +271,40 @@ namespace_gone() {
 check_idle_journal() {
     if [ -e "$meta/session" ] || [ -L "$meta/session" ]; then
         journal_read
-        if [ "$jboot" != "$boot" ]; then retire_journal
-        elif namespace_gone; then retire_journal
+        if [ "$jboot" != "$boot" ]; then retire_journal; emit recovery stale_boot
+        elif namespace_gone; then retire_journal; emit recovery stale_namespace
         else die SESSION_ACTIVE_OR_RECOVERY_REQUIRED; fi
     fi
+}
+# A metadata witness is a performance hint, never a new baseline. Only a
+# complete content snapshot can establish/update a baseline. If the platform
+# cannot batch stat, use full verification instead of assuming unchanged.
+stock_stamp() (
+    stamp_root=$1
+    stamp_list=$(mktemp "$work/stamp.XXXXXX") || return 1
+    stamp_rows=$(mktemp "$work/stamp.XXXXXX") || { rm "$stamp_list"; return 1; }
+    trap 'rm -f "$stamp_list" "$stamp_rows"' EXIT
+    timestamps=$(stat -c '%Y:%Z:%y:%z' "$stamp_root") || return 1
+    case "$timestamps" in *%*|*'?'*|'') return 1;; esac
+    find "$stamp_root" -print0 > "$stamp_list" || return 1
+    find "$stamp_root" -exec stat -c '%d:%i:%f:%s:%Y:%Z:%y:%z:%n' {} + > "$stamp_rows" 2>/dev/null || return 1
+    [ -s "$stamp_rows" ] || return 1
+    expected_rows=$(tr -cd '\000' < "$stamp_list" | wc -c | tr -d ' ')
+    observed_rows=$(wc -l < "$stamp_rows" | tr -d ' ')
+    num "$expected_rows" && [ "$expected_rows" = "$observed_rows" ] && [ "$expected_rows" -le 250001 ] || return 1
+    # Include the NUL-delimited name list to avoid ambiguous names in stat.
+    # A changed traversal order causes a conservative rescan, not a false hit.
+    stamp_a=$(digest "$stamp_list") || return 1
+    stamp_b=$(digest "$stamp_rows") || return 1
+    hex "$stamp_a" 64 && hex "$stamp_b" 64 || return 1
+    printf '%s%s' "$stamp_a" "$stamp_b" | sha256sum | awk '{print $1}'
+)
+store_stamp() {
+    hex "$2" 64 || return 0
+    if [ -e "$1" ] || [ -L "$1" ]; then root_file "$1" || die STAMP_PERMISSIONS; fi
+    stamp_tmp=$(mktemp "$work/stamp-publish.XXXXXX") || die STAMP_WRITE
+    printf '%s\n' "$2" > "$stamp_tmp"
+    mv "$stamp_tmp" "$1" || die STAMP_WRITE
 }
 # Snapshot only ordinary files/dirs, reject symlinks, special files, controls,
 # and nested mounts. Each snapshot is root-only; files are never chmod'ed here.
@@ -247,6 +320,7 @@ snapshot() (
         rel=${file#"$snaproot/"}
         safe_relative "$rel" || die UNSAFE_FILE_NAME
         count=$((count+1)); [ "$count" -le 250000 ] || die SNAPSHOT_LIMIT
+        if [ $((count%100)) = 0 ]; then emit files "scan:$count"; fi
         [ ! -L "$file" ] || die LINKED_MOD_ASSET
         if [ -d "$file" ]; then printf 'D\t-\t%s\n' "$rel" >> "$output"
         elif [ -f "$file" ]; then
@@ -283,14 +357,18 @@ merge_plan() {
 copy_slot() (
     destination=$1; upstream=$2; previous=$3; decisions=$4
     new_private_root_dir "$destination" 700 || die SLOT_CREATE
+    copied=0; bytes=0
+    # Resolve each immutable source root once; still check each actual path.
+    upstream_canonical=$(readlink -f "$upstream") || die COPY_SOURCE_LINKED
+    previous_canonical=
+    if [ -n "$previous" ]; then previous_canonical=$(readlink -f "$previous") || die COPY_SOURCE_LINKED; fi
     while IFS="$tab" read -r kind hash where rel; do
         safe_relative "$rel" || die UNSAFE_COPY_PATH
         dest=$destination/$rel
         [ ! -e "$dest" ] && [ ! -L "$dest" ] || die COPY_COLLISION
-        case "$where" in S) incoming_root=$upstream;; L) incoming_root=$previous;; *) die COPY_SOURCE;; esac
+        case "$where" in S) incoming_root=$upstream; canonical_root=$upstream_canonical;; L) incoming_root=$previous; canonical_root=$previous_canonical;; *) die COPY_SOURCE;; esac
         incoming=$incoming_root/$rel
         # Reject an ancestor alias (including a newly inserted symlink).
-        canonical_root=$(readlink -f "$incoming_root") || die COPY_SOURCE_LINKED
         [ ! -L "$incoming_root" ] && [ ! -L "$incoming" ] &&
             [ "$(readlink -f "$incoming")" = "$canonical_root/$rel" ] || die COPY_SOURCE_LINKED
         case "$kind" in
@@ -298,8 +376,10 @@ copy_slot() (
             F) [ -f "$incoming" ] && hex "$hash" 64 || die COPY_FILE
                 cat "$incoming" > "$dest" || die COPY_FILE
                 [ "$(digest "$dest")" = "$hash" ] || die SOURCE_CHANGED
-                bits=$(stat -c %a "$incoming") || die COPY_MODE
-                num "$bits" || die COPY_MODE
+                file_metadata=$(stat -c "%a:%s" "$incoming") || die COPY_MODE
+                bits=${file_metadata%%:*}; size=${file_metadata#*:}
+                num "$bits" && num "$size" || die COPY_MODE
+                bytes=$((bytes+size))
                 mode=600
                 # Owner execute only; not root/suid, not world-writable.
                 case "$bits" in *[1357][0-7][0-7]) mode=700;; esac;;
@@ -307,7 +387,10 @@ copy_slot() (
         esac
         chown "$uid:$uid" "$dest" && chmod "$mode" "$dest" && chcon "$label" "$dest" || die NEW_OBJECT_PERMISSIONS
         [ "$(stat -c '%u:%g:%a' "$dest")" = "$uid:$uid:$mode" ] && [ "$(context "$dest")" = "$label" ] || die NEW_OBJECT_PERMISSIONS
+        copied=$((copied+1))
+        if [ $((copied%100)) = 0 ]; then emit files "copy:$copied:$bytes"; fi
     done < "$decisions"
+    emit files "copy:$copied:$bytes"
     # The root of the new mod becomes app writable only after children finish.
     chown "$uid:$uid" "$destination" && chmod 700 "$destination" && chcon "$label" "$destination" || die NEW_SLOT_PERMISSIONS
     [ "$(stat -c '%u:%g:%a' "$destination")" = "$uid:$uid:700" ] && [ "$(context "$destination")" = "$label" ] || die NEW_SLOT_PERMISSIONS
@@ -319,11 +402,28 @@ read_plan() {
     [ "$(stat -c %s "$work/plan")" -le 2097152 ] || die PLAN_SIZE
     [ "$(tail -c 1 "$work/plan" | od -An -tu1 | tr -d ' \n')" = 10 ] || die PLAN_TERMINATOR
     IFS="$tab" read -r magic version profile extra < "$work/plan" || die PLAN_HEADER
-    [ "$magic" = CBROOT04 ] && [ "$version" = 1 ] && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
-    awk -F '\t' 'NR==1{if(NF!=3)exit 2;next} NF!=2||$1==""||$2==""||seen[$1]++||paths[$2]++||NR>10001{exit 2} END {for(p in paths){q=p;while(sub(/\/[^/]+$/,"",q))if(q in paths)exit 2}}' "$work/plan" || die PLAN_ROWS
+    [ "$magic" = CBROOT04 ] && { [ "$version" = 1 ] || [ "$version" = 2 ]; } && safe_id "$profile" && [ -z "$extra" ] || die PLAN_HEADER
+    # Use literal component splitting instead of a slash-delimited regex
+    # containing a slash inside a character class (Android awk rejects it).
+    awk -F '\t' -v fields="$((version+1))" '
+        NR==1 {if(NF!=3)bad=1;next}
+        NF!=fields||$1==""||$2==""||NR>10001 {bad=1;next}
+        {duplicateId=seen[$1]++;duplicatePath=paths[$2]++;if(duplicateId||duplicatePath)bad=1}
+        END {
+            for(p in paths) {
+                n=split(p,parts,"/")
+                q=parts[1]
+                for(i=2;i<=n;i++) {
+                    if(q in paths)bad=1
+                    q=q "/" parts[i]
+                }
+            }
+            if(bad)exit 2
+        }' "$work/plan" || die PLAN_ROWS
     tail -n +2 "$work/plan" > "$work/rows"
-    while IFS="$tab" read -r id rel; do
+    while IFS="$tab" read -r id rel expected_manifest; do
         safe_id "$id" && safe_relative "$rel" || die PLAN_PATH
+        if [ "$version" = 2 ]; then hex "$expected_manifest" 64 || die PLAN_MANIFEST; fi
     done < "$work/rows"
 }
 stage_profile() {
@@ -339,8 +439,12 @@ stage_profile() {
         hex "$k" 64 && hex "$v" 32 && hex "$h" 64 && [ -z "$extra" ] || die CATALOG_FORMAT
     done < "$meta/catalog.tsv"
     : > "$work/changes"
-    imported=0; reused=0
-    while IFS="$tab" read -r id rel; do
+    imported=0; reused=0; completed=0
+    total=$(wc -l < "$work/rows" | tr -d " ")
+    num "$total" || die PLAN_ROWS
+    emit progress "$completed:$total:starting"
+    while IFS="$tab" read -r id rel expected_manifest; do
+        emit progress "$completed:$total:$id"
         # Keys are digest-based, never user-controlled filesystem segments.
         key=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
         hex "$key" 64 || die MOD_KEY
@@ -348,6 +452,7 @@ stage_profile() {
         [ -d "$upstream" ] && [ ! -L "$upstream" ] && [ "$(readlink -f "$upstream")" = "$upstream" ] || die SOURCE_MISSING_OR_ALIAS
         [ -f "$upstream/manifest.json" ] && [ ! -L "$upstream/manifest.json" ] || die SOURCE_MANIFEST
         manifest=$(digest "$upstream/manifest.json"); hex "$manifest" 64 || die SOURCE_MANIFEST
+        if [ "$version" = 2 ]; then [ "$manifest" = "$expected_manifest" ] || die SOURCE_MANIFEST_CHANGED; fi
         entry=$meta/entries/$key
         object=$library/objects/$key
         if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then new_root_dir "$entry" 700 || die ENTRY_CREATE; fi
@@ -363,19 +468,38 @@ stage_profile() {
             [ -d "$previous" ] && [ ! -L "$previous" ] && [ "$(stat -c %u "$previous")" = "$uid" ] &&
             [ "$(context "$previous")" = "$label" ] && root_file "$entry/$slot.tsv" || die ENTRY_IDENTITY
         fi
-        if [ -n "$previous" ] && [ "$mode" != refresh ]; then
+        witness=
+        if [ "$mode" = sync ] || [ "$mode" = refresh ] || [ -z "$previous" ]; then
+            witness=$(stock_stamp "$upstream") || witness=
+            if ! hex "$witness" 64; then witness=; fi
+        fi
+        fast=0
+        if [ -n "$previous" ] && [ "$mode" = prepare ]; then
             [ "$manifest" = "$oldmanifest" ] || { emit update_required "$id"; die REFRESH_REQUIRED; }
+            fast=1
+        elif [ -n "$previous" ] && [ "$mode" = sync ] && [ "$manifest" = "$oldmanifest" ] && [ -n "$witness" ]; then
+            if [ -e "$entry/$slot.stamp" ] || [ -L "$entry/$slot.stamp" ]; then
+                root_file "$entry/$slot.stamp" || die STAMP_PERMISSIONS
+                if [ "$(cat "$entry/$slot.stamp")" = "$witness" ]; then fast=1; fi
+            fi
+        fi
+        if [ "$fast" = 1 ]; then
             [ -f "$previous/manifest.json" ] && [ ! -L "$previous/manifest.json" ] &&
             [ "$(digest "$previous/manifest.json")" = "$oldmanifest" ] || die PRIVATE_MANIFEST_CHANGED
             chosen=$previous; reused=$((reused+1))
         else
-            # Import/refresh only; profile switch does not hash asset trees.
             snapshot "$upstream" "$work/upstream.tsv"
             if [ -n "$previous" ]; then
-                snapshot "$previous" "$work/private.tsv"
                 if cmp -s "$entry/$slot.tsv" "$work/upstream.tsv"; then
+                    [ -f "$previous/manifest.json" ] && [ ! -L "$previous/manifest.json" ] &&
+                        [ "$(digest "$previous/manifest.json")" = "$oldmanifest" ] || die PRIVATE_MANIFEST_CHANGED
                     chosen=$previous; reused=$((reused+1))
+                    # Migration/metadata-only change: content baseline is identical.
+                    if [ -n "$witness" ] && [ "$(stock_stamp "$upstream" || :)" = "$witness" ]; then
+                        store_stamp "$entry/$slot.stamp" "$witness"
+                    fi
                 else
+                    snapshot "$previous" "$work/private.tsv"
                     merge_plan "$entry/$slot.tsv" "$work/private.tsv" "$work/upstream.tsv" > "$work/decisions.raw" || { emit conflict "$id"; die UPDATE_CONFLICT_RETAINED; }
                     chosen=
                 fi
@@ -397,6 +521,9 @@ stage_profile() {
                 # Baseline is the upstream version, not the merged mutable files.
                 cp "$work/upstream.tsv" "$entry/$newslot.tsv" || die BASELINE_WRITE
                 chmod 600 "$entry/$newslot.tsv"
+                if [ -n "$witness" ] && [ "$(stock_stamp "$upstream" || :)" = "$witness" ]; then
+                    store_stamp "$entry/$newslot.stamp" "$witness"
+                fi
                 printf '%s\t%s\t%s\n' "$key" "$newslot" "$manifest" >> "$work/changes"
                 imported=$((imported+1))
             fi
@@ -405,6 +532,7 @@ stage_profile() {
         link=$source/m-$key
         ln -s "$chosen" "$link" && chcon -h "$label" "$link" || die PROFILE_LINK
         [ "$(context "$link")" = "$label" ] && [ "$(node "$link")" = "$(node "$chosen")" ] || die PROFILE_LINK
+        completed=$((completed+1)); emit progress "$completed:$total:$id"
     done < "$work/rows"
     require_stopped
     # Generation is the activation unit. Immutable links reference their exact
@@ -429,7 +557,7 @@ activate() {
     library_verified || die LIBRARY_IDENTITY_CHANGED
     pid=$1; start=$2; ns=$3; generation=$4
     num "$pid" && num "$start" && ns_valid "$ns" && hex "$generation" 32 || die ACTIVATION_ARGS
-    identity && launcher_only || die LAUNCHER_ONLY
+    wait_launcher INITIAL
     [ "$(readlink /proc/self/ns/mnt)" = "$ns" ] && [ "$ns" != "$(readlink /proc/1/ns/mnt)" ] || die NAMESPACE
     exclusive || die NAMESPACE_NOT_EXCLUSIVE
     stock_safe || die STOCK_VIEW_CHANGED
@@ -445,8 +573,17 @@ activate() {
     [ ! -e "$meta/session" ] && [ ! -L "$meta/session" ] || die JOURNAL_EXISTS
     journal_write
     # Check again immediately before mount; do not proceed if Play already pressed.
-    identity && launcher_only && stock_safe && [ "$(node "$stock")" = "$original" ] &&
-        [ "$(covering_mount)" = "$cover" ] || die LAUNCH_RACE
+    wait_launcher FINAL
+    identity || die LAUNCH_PID_CHANGED_FINAL
+    stock_safe || die LAUNCH_STOCK_VIEW_CHANGED
+    [ "$(node "$stock")" = "$original" ] || die LAUNCH_STOCK_INODE_CHANGED
+    final_cover=$(covering_mount) || die LAUNCH_COVER_UNKNOWN
+    if [ "$final_cover" != "$cover" ]; then
+        emit covering_before "$cover"
+        emit covering_after "$final_cover"
+        die LAUNCH_COVER_CHANGED
+    fi
+    emit activation_guard PASS
     mount --bind "$source" "$stock" || die BIND_FAILED_RECOVER
     mountid=$(exact_mount); num "$mountid" && [ "$(node "$stock")" = "$sourceid" ] || die BIND_UNVERIFIED_RECOVER
     journal_write
@@ -484,7 +621,7 @@ recover_current() {
     journal_read
     if [ "$jboot" != "$boot" ] || namespace_gone; then retire_journal; emit status RECOVERED; return 0; fi
     [ "$juid" = "$uid" ] && identity || die RECOVERY_IDENTITY_UNKNOWN
-    nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _recover || die RECOVERY_FAILED
+    nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _recover 9>&9 || die RECOVERY_FAILED
     retire_journal; emit status RECOVERED
 }
 status_inside() {
@@ -494,11 +631,126 @@ status_inside() {
     [ "$(exact_mount)" = "$mountid" ] && [ "$(node "$stock")" = "$sourceid" ] || die SESSION_UNVERIFIED
     emit status ACTIVE; emit generation "$generation"
 }
+# Native activation uses the already verified immutable generation. No mount,
+# launcher polling, namespace entry, or mutation of existing mod slots.
+native_spec() {
+    observe_apk
+    [ -f "$native_catalog" ] && [ ! -L "$native_catalog" ] &&
+    [ "$(stat -c '%u:%g:%a' "$native_catalog")" = "0:0:644" ] || die NATIVE_CATALOG_UNKNOWN
+    [ "$(stat -c %s "$native_catalog")" -le 65536 ] || die NATIVE_CATALOG_UNKNOWN
+    row=$(awk -F '\t' -v apk="$apk" '$1==apk {if(NF!=7)bad=1; print; n++} END{if(bad||n!=1)exit 1}' "$native_catalog") ||
+        { emit installed_apk "$apk"; die NATIVE_RELEASE_UNQUALIFIED; }
+    IFS="$tab" read -r native_apk native_version native_commit native_release_tag native_archive_sha native_core_name native_core_sha <<EOF
+$row
+EOF
+    [ "$native_apk" = "$apk" ] || die NATIVE_CATALOG_UNKNOWN
+    case "$native_version" in 4.5.2.5|4.5.2.6) ;; *) die NATIVE_CATALOG_UNKNOWN;; esac
+    hex "$native_commit" 40 || die NATIVE_CATALOG_UNKNOWN
+    case "$native_release_tag" in ''|*[!A-Za-z0-9._-]*) die NATIVE_CATALOG_UNKNOWN;; esac
+    hex "$native_archive_sha" 64 && hex "$native_core_sha" 64 || die NATIVE_CATALOG_UNKNOWN
+    case "$native_core_name" in StardewModdingAPI.dll|SMAPI.dll) ;; *) die NATIVE_CATALOG_UNKNOWN;; esac
+    emit native_apk "$apk"
+    emit native_version "$native_version"
+    emit native_commit "$native_commit"
+    emit native_tag "$native_release_tag"
+    emit native_archive_sha "$native_archive_sha"
+    emit native_core_name "$native_core_name"
+    emit native_core_sha "$native_core_sha"
+}
+native_runtime_ready() {
+    [ -d "$native_loader" ] && [ ! -L "$native_loader" ] &&
+    [ "$(readlink -f "$native_loader")" = "$native_loader" ] &&
+    [ -f "$native_loader/$native_core_name" ] && [ ! -L "$native_loader/$native_core_name" ] &&
+    [ "$(digest "$native_loader/$native_core_name")" = "$native_core_sha" ]
+}
+native_install_idle() {
+    [ ! -e "${native_loader%/*}/.smapi-internal.sdvsync-stage" ] &&
+    [ ! -L "${native_loader%/*}/.smapi-internal.sdvsync-stage" ] &&
+    [ ! -e "${native_loader%/*}/.smapi-internal.sdvsync-backup" ] &&
+    [ ! -L "${native_loader%/*}/.smapi-internal.sdvsync-backup" ] &&
+    [ ! -e "$native_loader/.sdvsync-stage-ready" ] && [ ! -L "$native_loader/.sdvsync-stage-ready" ] &&
+    [ ! -e "$native_loader/.sdvsync-stage-owned" ] && [ ! -L "$native_loader/.sdvsync-stage-owned" ]
+}
+native_generation_verified() {
+    hex "$1" 32 || return 1
+    native_source=$library/profiles/$1/mods
+    root_dir "$native_source" 755 && [ "$(context "$native_source")" = "$label" ] &&
+    root_file "$meta/generation-$1" || return 1
+    IFS="$tab" read -r native_profile native_sourceid native_extra < "$meta/generation-$1" || return 1
+    safe_id "$native_profile" && node_valid "$native_sourceid" && [ -z "$native_extra" ] &&
+    [ "$(node "$native_source")" = "$native_sourceid" ]
+}
+native_marker_owned() {
+    [ -f "$native_marker" ] && [ ! -L "$native_marker" ] &&
+    [ "$(stat -c '%u:%g:%a' "$native_marker")" = "0:0:644" ] &&
+    [ "$(context "$native_marker")" = "$label" ]
+}
+native_marker_read() {
+    native_previous=
+    if [ ! -e "$native_marker" ] && [ ! -L "$native_marker" ]; then return 0; fi
+    native_marker_owned || die NATIVE_MARKER_UNKNOWN
+    [ "$(stat -c %s "$native_marker")" -le 4096 ] || die NATIVE_MARKER_UNKNOWN
+    native_value=$(cat "$native_marker") || die NATIVE_MARKER_UNKNOWN
+    case "$native_value" in "$library"/profiles/*/mods) ;; *) die NATIVE_MARKER_UNKNOWN;; esac
+    native_previous=${native_value#"$library/profiles/"}
+    native_previous=${native_previous%/mods}
+    native_generation_verified "$native_previous" || die NATIVE_MARKER_UNKNOWN
+    [ "$native_value" = "$native_source" ] || die NATIVE_MARKER_UNKNOWN
+}
+native_clear() {
+    require_stopped
+    native_marker_read
+    if [ -n "$native_previous" ]; then
+        require_stopped
+        native_marker_owned || die NATIVE_MARKER_UNKNOWN
+        rm "$native_marker" || die NATIVE_MARKER_CLEAR
+    fi
+    emit status NATIVE_CLEARED
+}
+native_publish() {
+    require_stopped
+    native_marker_read
+    native_generation_verified "$generation" || die GENERATION_IDENTITY
+    target=$native_source
+    # Same-directory rename freezes selection before Cinderbox starts.
+    tmp=$(mktemp "$parent/.cb-smapi-path.XXXXXX") || die NATIVE_MARKER_CREATE
+    if ! { printf '%s\n' "$target" > "$tmp" && chmod 644 "$tmp" &&
+           chcon "$label" "$tmp" && [ "$(context "$tmp")" = "$label" ]; }; then
+        rm "$tmp"; die NATIVE_MARKER_CREATE
+    fi
+    require_stopped
+    # Recheck prior managed marker (or absence) immediately before replacing.
+    native_marker_read
+    mv -f "$tmp" "$native_marker" || die NATIVE_MARKER_PUBLISH
+    native_marker_read
+    [ "$native_previous" = "$generation" ] || die NATIVE_MARKER_READBACK
+    emit native_generation "$generation"
+    emit native_path "$target"
+}
+native_install_guard() {
+    # Companion downloads and validates archive bytes without root. Retain the
+    # operation lock while its existing transactional installer stages and swaps.
+    require_stopped
+    emit install_guard READY
+    while IFS= read -r guard_command; do
+        case "$guard_command" in
+            CHECK) require_stopped; native_spec; emit install_guard CHECKED;;
+            VERIFY) require_stopped; native_spec; native_runtime_ready || die NATIVE_RUNTIME_UNVERIFIED; emit install_guard VERIFIED;;
+            FINISH) require_stopped; native_spec
+                native_runtime_ready || die NATIVE_RUNTIME_UNVERIFIED
+                emit status NATIVE_INSTALLED; return 0;;
+            *) die NATIVE_INSTALL_PROTOCOL;;
+        esac
+    done
+    die NATIVE_INSTALL_INTERRUPTED
+}
 # --- operational dispatch ---
 [ "$(id -u)" = 0 ] || die ROOT_REQUIRED
 [ "$#" -ge 1 ] || die COMMAND
 command=$1; shift
 emit protocol 1
+emit backend root05
+emit native_protocol 1
 case "$command" in
     status)
         [ "$#" = 0 ] || die COMMAND
@@ -514,13 +766,57 @@ case "$command" in
                 else nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _status; fi
             else emit status RECOVERY_REQUIRED; fi
         else emit status IDLE; fi;;
-    prepare|launch|refresh)
+    native_status)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec
+        if native_runtime_ready && native_install_idle; then emit native_runtime READY; else emit native_runtime UPDATE_REQUIRED; fi
+        emit status NATIVE_STATUS;;
+    native_install_guard)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec; ensure_meta; acquire; check_idle_journal; require_stopped
+        native_marker_read
+        native_install_guard;;
+    native_clear)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; ensure_meta; acquire; check_idle_journal; native_clear;;
+    native_refresh)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        read_plan
+        [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+        stage_profile refresh; emit status PREPARED;;
+    native_launch)
+        [ "$#" = 0 ] || die COMMAND
+        runtime; native_spec
+        native_runtime_ready && native_install_idle || die NATIVE_RUNTIME_UNVERIFIED
+        ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
+        library_verified || die LIBRARY_IDENTITY_CHANGED
+        native_marker_read
+        read_plan
+        [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+        stage_profile sync
+        emit phase native_activating
+        native_spec; native_runtime_ready && native_install_idle || die NATIVE_RUNTIME_UNVERIFIED
+        native_publish
+        am start -W --user 0 -n "$pkg/.launcher.LauncherActivity" || die NATIVE_LAUNCH_FAILED
+        emit session ACTIVE; emit launch READY; emit activation NATIVE;;
+    prepare|launch|sync_launch|refresh)
         [ "$#" = 0 ] || die COMMAND
         runtime; verify_apk; ensure_meta; acquire; check_idle_journal; require_stopped; ensure_library
         library_verified || die LIBRARY_IDENTITY_CHANGED
+        if [ "$command" = launch ] || [ "$command" = sync_launch ]; then
+            native_marker_read
+            [ -z "$native_previous" ] || die NATIVE_OVERRIDE_ACTIVE
+        fi
         read_plan
-        if [ "$command" = refresh ]; then stage_profile refresh; else stage_profile prepare; fi
-        if [ "$command" = launch ]; then
+        if [ "$command" = sync_launch ]; then
+            [ "$version" = 2 ] || die VERIFIED_PLAN_REQUIRED
+            stage_profile sync
+        elif [ "$command" = refresh ]; then stage_profile refresh
+        else stage_profile prepare; fi
+        if [ "$command" = launch ] || [ "$command" = sync_launch ]; then
+            emit phase activating
             require_stopped
             stock_safe || die STOCK_VIEW_CHANGED
             outside=$(node "$stock") || die STOCK_VIEW_CHANGED
@@ -535,7 +831,7 @@ case "$command" in
             start=$(proc_start "$pid"); ns=$(readlink "/proc/$pid/ns/mnt") || die LAUNCH_NAMESPACE
             num "$start" && ns_valid "$ns" || die LAUNCH_PROCESS
             # Execute root-owned module bytes, never scripts in shared storage.
-            if ! nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _activate "$pid" "$start" "$ns" "$generation"; then
+            if ! nsenter -t "$pid" -m -- /system/bin/sh -c "$(cat "$module")" -- _activate "$pid" "$start" "$ns" "$generation" 9>&9; then
                 recover_current; die ACTIVATION_FAILED
             fi
             if ! { [ "$(node "$stock")" = "$outside" ] && stock_safe; }; then

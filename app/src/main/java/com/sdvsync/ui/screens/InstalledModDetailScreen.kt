@@ -81,7 +81,7 @@ fun InstalledModDetailScreen(
         }
         val canAct = !state.isLoading && state.loadError == null && !profileBusy && request == null &&
             !profileState.profileRecoveryPending && !profileState.profileTransitionActive && profileState.deployment == null && !state.removalBusy && !state.showRemoveDialog
-        val canToggle = !state.isLoading && state.loadError == null && !profileState.profileRecoveryPending &&
+        val canToggle = !profileState.rootOperationBusy && !state.isLoading && state.loadError == null && !profileState.profileRecoveryPending &&
             !state.removalBusy && !state.showRemoveDialog && (canAct || profileState.deployment != null || profileState.membershipApplying)
         val membershipId = ModSelectionPolicy.normalized(mod.manifest.uniqueID)
         val nexusId = ProfileWorkspacePolicy.nexusId(mod)
@@ -95,16 +95,16 @@ fun InstalledModDetailScreen(
                     Text(mod.manifest.name, color = Dark.Ink, style = MaterialTheme.typography.headlineSmall)
                     Text("${mod.manifest.author.ifBlank { "Unknown author" }} · ${mod.manifest.version}",
                         color = Dark.Muted, style = MaterialTheme.typography.bodyMedium)
-                    Text(profileState.selectedProfileName, color = Dark.Muted,
+                    Text(profileState.effectiveProfileName, color = Dark.Muted,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = profileState.pendingMembership[ModSelectionPolicy.normalized(mod.manifest.uniqueID)] ?: mod.enabled, enabled = canToggle,
+                Switch(checked = profileState.effectiveEnabled(mod), enabled = canToggle,
                     onCheckedChange = { profileModel.changeWorkspaceMembership(setOf(membershipId), it, viewModel::refreshAfterMembership) },
                     modifier = Modifier.testTag("cbfinal08.detail.toggle").semantics {
                         contentDescription = "Enable ${mod.manifest.name} in active profile"
                     })
             }
-            if (membershipId in profileState.pendingMembership)
+            if (!profileState.rootWorkspace.enabled && membershipId in profileState.pendingMembership)
                 Text(if (profileState.membershipApplying) "Applying…" else "Pending deployment", color = Dark.Muted, style = MaterialTheme.typography.bodySmall)
             profileState.membershipErrors[membershipId]?.let { (requested, message) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

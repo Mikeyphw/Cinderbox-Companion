@@ -1,4 +1,4 @@
-# CB-ROOT04 A–F — opt-in private root profile backend (alpha.1)
+# CB-ROOT04 A–F — opt-in private root profile backend (alpha.4)
 
 CB-ROOT03-BIND01-HF04 physically established isolated bind + native symlink
 loading + writable probe config on Android 16, SELinux Enforcing. CB-ROOT04
@@ -9,7 +9,7 @@ previous one-probe proof or host tests as production admission.
 ## A — optional KernelSU module
 
 Build the module with `python3 scripts/bridge/package_root04_module.py --output
-CB-ROOT04-v0.1.0-alpha.1.zip`. Install it explicitly in KernelSU Manager and
+CB-ROOT04-v0.1.0-alpha.4.zip`. Install it explicitly in KernelSU Manager and
 follow the Manager's install/reboot instructions. The module provides only
 root-owned code at `/data/adb/modules/cinderbox_companion_root04/bin/cbroot04`.
 No boot service, auto-grant, SELinux policy, global remount or root shell
@@ -21,6 +21,58 @@ Companion's **Local Mods → Root profiles (optional)** action explicitly
 requests root and submits a versioned bounded UTF-8 TSV plan through stdin.
 No command is derived from mod names, no root scripts are executed from
 Download, and UI composition does not request root.
+
+### HF01 — mount namespace and app data isolation
+
+Physical qualification found that the default Companion root shell refused
+`APP_PARENT`, despite Termux root confirming the private directory was owned
+by UID/GID 10269, mode 0771, and the correct app-data MCS label.
+KernelSU's `su -M` successfully checked the backend, private directory and
+stock Mods (same device/inode as ordinary Termux root). Companion therefore
+uses the fixed `/system/bin/su -M -c` invocation for all root actions, without
+automatic fallback or retries. This selects the initial root execution view
+only; the module's separate exclusive app namespace, propagation,
+mount-ID and outside-view checks remain unchanged. No module reinstall,
+permissions repair or SELinux change is required for HF01.
+
+
+### HF02 — Android descriptor lock compatibility
+
+On the qualified phone, Android Toybox `flock -n 9` returned Bad file
+descriptor; `flock -n 9 9>&9` succeeded. Toybox accepts only an FD, not a
+path+command. Both system and KernelSU BusyBox lock executables now
+explicitly inherit FD 9. The mutating namespace helpers also inherit it,
+verify it refers to the root-owned operation lock, and verify the lock
+before proceeding. No fallback to an unlocked operation or directory lock.
+The module version is alpha.2; update the installed KernelSU module,
+following its Manager activation/reboot instructions. Companion HF01 remains
+compatible without an APK rebuild.
+
+### HF03 — portable Android plan validation
+
+The handset advanced beyond locking but the target Android awk interpreter
+rejected the slash-delimited ancestor-path regex at `PLAN_ROWS`. Replace it
+with literal component splitting and exact prefix membership. Duplicate IDs,
+duplicate paths, malformed rows, and ancestor/descendant pairs are still
+rejected (including reversed order). Distinct sibling names and dot-prefixed
+folders remain valid. Module alpha.3 is cumulative and needs no Companion
+APK rebuild. Failed plan attempts do not publish a generation or catalog.
+
+### HF04 — activation guard visibility and transient launcher records
+
+The physical alpha.3 preparation completed and the next launch reported
+28 reused slots, zero imports, then `LAUNCH_RACE` and verified rollback
+`NO_MOUNT`. The old combined guard did not identify the failing predicate.
+Alpha.4 separately reports initial/final launcher record counts and
+PID matches, and explicit errors for changed PID, activity, stock path,
+stock inode, or covering mount. Only an incomplete launcher observation
+can be retried (at most two additional observations, one second apart);
+a non-launcher Activity, duplicate Activity/app records or mismatched PID
+are terminal. Both original stock inode and complete covering mount
+comparison remain mandatory immediately before bind. No root permission
+policy change, automatic Play, global mount, or reimport is introduced.
+A subsequent physical launch is required to prove the exact cause and
+successful activation. Import performance/live progress remains separate.
 
 ## B — private library and permission policy
 

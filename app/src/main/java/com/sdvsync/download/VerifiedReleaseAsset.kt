@@ -18,7 +18,7 @@ object VerifiedReleaseAsset {
     private val digestPattern = Regex("sha256:([0-9a-fA-F]{64})")
 
     fun expectedDigest(release: GitHubReleaseInfo, repo: String): ByteArray {
-        val isSmapi = repo == GitHubReleaseChecker.SMAPI_REPO
+        val isSmapi = repo == GitHubReleaseChecker.SMAPI_REPO || repo == GitHubReleaseChecker.NATIVE_SMAPI_REPO
         require(isSmapi || repo == GitHubReleaseChecker.CINDERBOX_REPO) {
             "Unsupported release publisher"
         }

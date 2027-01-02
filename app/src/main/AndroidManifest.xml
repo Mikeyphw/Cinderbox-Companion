@@ -130,6 +130,9 @@
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
+        <service android:name=".rootprofiles.RootProfileService"
+            android:exported="false" android:foregroundServiceType="dataSync" />
+
         <!-- Widget -->
         <receiver
             android:name=".widget.SyncStatusWidgetReceiver"

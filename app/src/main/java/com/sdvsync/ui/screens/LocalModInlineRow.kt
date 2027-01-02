@@ -74,10 +74,10 @@ internal fun localModRowPresentation(mod: InstalledMod, state: ModManagerState, 
             ?.let { ModUpdateInsight.label(it.status) } ?: "Update status unknown"
     }
     return LocalModRowPresentation(state.selectionMode, id in state.selectedModIds, selectable,
-        state.pendingMembership[id] ?: mod.enabled, id in state.pendingMembership,
+        state.effectiveEnabled(mod), id in state.pendingMembership && !state.rootWorkspace.enabled,
         id in state.pendingMembership && state.membershipApplying, state.membershipErrors[id],
         !busy || state.membershipApplying || state.inventoryReconciling || state.projectionPending,
-        if (expanded) state.activeProfileName ?: "Default" else "",
+        if (expanded) state.effectiveProfileName else "",
         expanded && !busy && !state.isCheckingUpdates && anyInstalled, status,
         if (expanded) state.lastUpdateCheckMs else 0L, if (expanded) state.updateError else null)
 }

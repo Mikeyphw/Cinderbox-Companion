@@ -1,0 +1,4 @@
+# Reviewed admission records only: APK_SHA256<TAB>SMAPI_VERSION<TAB>SOURCE_COMMIT<TAB>RELEASE_TAG<TAB>ARCHIVE_SHA256<TAB>CORE_FILENAME<TAB>CORE_SHA256
+# 4.5.2.5 compatibility source is available; Android artifact/device qualification pending.
+# 4.5.2.6 compatibility source is available; matching host APK/artifact/device qualification pending.
+# No admitted records yet. Never replace these comments with guessed hashes or a version-only match.

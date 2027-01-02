@@ -15,6 +15,7 @@ import com.sdvsync.local.InstallationScanner
 import com.sdvsync.local.InstallHealth
 import com.sdvsync.local.StoragePreflight
 import com.sdvsync.local.StoragePlanner
+import com.sdvsync.rootprofiles.RootWorkspaceStore
 import com.sdvsync.logging.AppLogger
 import java.io.File
 import java.nio.file.Files
@@ -398,10 +399,18 @@ class GameDownloadManager(
         }
     }
 
+    private fun requireStockSmapiSetup() {
+        val root = RootWorkspaceStore.observe(context).value
+        check(!root.enabled || !root.nativeActivation) {
+            "Native SMAPI is managed by Local Mods Play. Disable native activation before stock SMAPI setup."
+        }
+    }
+
     suspend fun downloadSmapiZip(): File? = withContext(Dispatchers.IO) {
         _smapiProgress.value = SmapiSetupProgress(isDownloading = true)
         try {
             // Any denied target permission becomes visible in the SMAPI error card.
+            requireStockSmapiSetup()
             StoragePreflight.requireWritable(CinderboxInstallationAdapter.requireLocation(
                 InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP))
             StoragePreflight.requireWritable(context.cacheDir)
@@ -439,6 +448,7 @@ class GameDownloadManager(
         val cached = File(context.cacheDir, SMAPI_CACHE_FILENAME)
         _smapiProgress.value = SmapiSetupProgress(isRunning = true, currentFile = "Recovering installation")
         try {
+            requireStockSmapiSetup()
             // Perform recovery before touching a new archive; works offline after a crash.
             SmapiTransactionalInstaller.recover(dest)
             check(cached.isFile) { "SMAPI zip not found. Download it first." }
@@ -448,7 +458,8 @@ class GameDownloadManager(
             VerifiedReleaseAsset.verifyCached(cached, release, GitHubReleaseChecker.SMAPI_REPO)
             val activeContext = coroutineContext
             val count = SmapiTransactionalInstaller.install(
-                cached, dest, checkActive = { activeContext.ensureActive() }
+                cached, dest, checkActive = { activeContext.ensureActive() },
+                beforePromote = { requireStockSmapiSetup() }
             ) { name, completed ->
                 _smapiProgress.value = _smapiProgress.value.copy(
                     currentFile = "smapi-internal/$name",
@@ -608,6 +619,7 @@ class GameDownloadManager(
             InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP)
         if (smapiCacheFile.exists()) {
             try {
+                requireStockSmapiSetup()
                 val release = checkNotNull(releaseChecker.getLatestRelease(
                     GitHubReleaseChecker.SMAPI_REPO, GitHubReleaseChecker.SMAPI_ASSET_PATTERN
                 )) { "SMAPI release metadata unavailable" }
@@ -615,7 +627,8 @@ class GameDownloadManager(
                 val activeContext = coroutineContext
                 val count = SmapiTransactionalInstaller.install(
                     smapiCacheFile, smapiDestDir,
-                    checkActive = { activeContext.ensureActive() }
+                    checkActive = { activeContext.ensureActive() },
+                beforePromote = { requireStockSmapiSetup() }
                 ) { name, completed ->
                     _progress.value = _progress.value.copy(
                         currentFile = "smapi-internal/$name",
@@ -633,7 +646,7 @@ class GameDownloadManager(
             }
         } else {
             // Even without a cache, repair any previous interrupted SMAPI swap.
-            try { SmapiTransactionalInstaller.recover(smapiDestDir) }
+            try { requireStockSmapiSetup(); SmapiTransactionalInstaller.recover(smapiDestDir) }
             catch (e: Exception) { errors.add("SMAPI recovery: ${e.message}") }
         }
 
