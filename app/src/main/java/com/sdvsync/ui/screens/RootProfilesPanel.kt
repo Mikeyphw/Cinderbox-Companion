@@ -24,7 +24,7 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
     var details by remember { mutableStateOf(false) }
     var confirmRecovery by remember { mutableStateOf(false) }
     val busy = operation.busy || state.rootOperationBusy
-    val locked = busy || state.isLoading || state.inventoryReconciling || state.profileTransitionActive ||
+    val locked = busy || state.rootInventoryChecking || state.isLoading || state.inventoryReconciling || state.profileTransitionActive ||
         state.profileRecoveryPending || state.isApplyingBulkSelection || state.isApplyingReview ||
         state.isImportingArchive || state.localModAction != null || state.deployment != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -57,6 +57,11 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
                 Text(result.description, color = if (result.success) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)
             }
+            if (state.rootInventoryChecking) Text("Checking private inventory…", style = MaterialTheme.typography.bodySmall)
+            else state.rootInventorySummary?.let { summary ->
+                Text(summary, style = MaterialTheme.typography.bodySmall,
+                    color = if (state.rootInventoryIssue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            }
             operation.failure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Text(if (state.rootWorkspace.nativeActivation) "Play syncs changed mods, installs a qualified native SMAPI update if needed, and opens Cinderbox. The profile persists across launches." else "Play syncs changed mods and activates the profile. Press Play in Cinderbox only after Ready.",
                 style = MaterialTheme.typography.bodySmall)
@@ -81,6 +86,8 @@ internal fun RootEngineControls(model: ModManagerViewModel, state: ModManagerSta
                     Switch(checked = state.rootWorkspace.nativeActivation, onCheckedChange = model::setNativeRootActivation,
                         enabled = !locked, modifier = Modifier.testTag("cbsmapi.native"))
                 }
+                OutlinedButton(onClick = { model.refreshPrivateInventory() }, enabled = !busy && !state.rootInventoryChecking) { Text("Check private inventory") }
+                Text("External private manifest and slot changes are reported without importing, deleting or republishing mods.")
                 OutlinedButton(onClick = { model.runRootOperation(if (state.rootWorkspace.nativeActivation) RootProfileAction.NATIVE_STATUS else RootProfileAction.STATUS) },
                     enabled = !busy) { Text("Check status") }
                 if (state.rootWorkspace.nativeActivation) {

@@ -33,7 +33,7 @@ internal class LocalInventoryWatcher(private val dirty: (String) -> Unit) {
                 val valid = java.util.concurrent.atomic.AtomicBoolean(true)
                 @Suppress("DEPRECATION")
                 val observer = object : FileObserver(path, FileObserver.CREATE or FileObserver.DELETE or
-                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or
+                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or FileObserver.ATTRIB or
                     FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) {
                     override fun onEvent(event: Int, path: String?) {
                         if (relative.isEmpty() && path != null &&

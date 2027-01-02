@@ -31,6 +31,20 @@ internal object ArchiveWire {
     }
     data class Node(val path: String, val directory: Boolean)
     data class ManifestRow(val path: String, val valid: Boolean, val text: String, val hasConfig: Boolean? = null)
+    fun writeEvidence(output: DataOutputStream, evidence: InventoryEvidence) {
+        for (field in listOf(evidence.manifestKey, evidence.manifestTime, evidence.directoryKey, evidence.directoryTime)) {
+            require(field.length <= 512)
+            output.writeUTF(field)
+        }
+        require(evidence.size in 0..262144)
+        output.writeLong(evidence.size)
+    }
+    fun readEvidence(input: DataInputStream): InventoryEvidence {
+        fun field() = input.readUTF().also { require(it.length <= 512) }
+        val key = field(); val time = field(); val directory = field(); val directoryTime = field()
+        val size = input.readLong().also { require(it in 0..262144) }
+        return InventoryEvidence(key, time, size, directory, directoryTime)
+    }
     data class Target(val exists: Boolean, val nodes: List<Node>) {
         val files get() = nodes.filterNot { it.directory }.map { it.path }.toSet()
         fun validateMerge(source: File) {

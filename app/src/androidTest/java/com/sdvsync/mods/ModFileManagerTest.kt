@@ -61,6 +61,53 @@ class ModFileManagerTest {
     }
 
     @Test
+    fun exactUpdateOfNestedLegacyDisabledFolderRecordsOnlyCommittedFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = "cbmod26-fixture-" + java.util.UUID.randomUUID()
+        val store = AdvancedUpdateStore(context, prefs)
+        try {
+            assertTrue(reviewedInstall(archive("1.0.0")) is InstallResult.Success)
+            val relative = "Nested/Sub/TestMod.disabled"
+            val target = root.resolve("Mods/$relative")
+            target.parentFile!!.mkdirs()
+            assertTrue(root.resolve("Mods/TestMod").renameTo(target))
+            File(target, "config.json").writeText("""{"keep":true}""")
+            File(target, "old.txt").writeText("old")
+            val (before, binding) = manager.observeUpdateInventorySnapshot()
+            val local = before.single()
+            assertFalse(local.enabled)
+            val selection = UpdateFileSelection("test.fixture", "1.0.0", "2.0.0", relative,
+                "999999999991", "999999999992", "Fixture archive")
+            store.save(before, listOf(selection), binding)
+            // A matching manifest alone (e.g. an external update) is not the selected file.
+            val external = before.map { it.copy(manifest = it.manifest.copy(version = "2.0.0")) }
+            assertFalse(store.completed(external, selection, binding))
+            val zip = archive("2.0.0")
+            val reviewed = manager.previewFromZip(zip)
+            assertEquals(relative, reviewed.changes.single().folder)
+            assertTrue(runCatching { store.verify(before, "nexus", selection.modId, selection.fileId,
+                reviewed.copy(storageBinding = "0".repeat(64))) }.isFailure)
+            val result = store.withVerified(before, "nexus", selection.modId, selection.fileId, reviewed) {
+                manager.installFromZip(zip, reviewed.approvalKey)
+            }
+            assertTrue(result is InstallResult.Success)
+            val (after, freshBinding) = manager.observeUpdateInventorySnapshot()
+            assertEquals(binding, freshBinding)
+            assertEquals(relative, after.single().folderName)
+            assertFalse(after.single().enabled)
+            assertEquals("""{"keep":true}""", File(target, "config.json").readText())
+            assertFalse(File(target, "old.txt").exists())
+            // Reopened store observes the durable receipt; wrong root never qualifies.
+            val reopened = AdvancedUpdateStore(context, prefs)
+            assertTrue(reopened.completed(after, selection, binding))
+            assertFalse(reopened.completed(after, selection, "0".repeat(64)))
+            assertFalse(reopened.completed(before, selection, binding))
+        } finally {
+            context.getSharedPreferences(prefs, 0).edit().clear().commit()
+        }
+    }
+
+    @Test
     fun archiveTraversalIsRejected() {
         val archive = root.resolve("unsafe.zip")
         ZipOutputStream(archive.outputStream()).use { zip ->

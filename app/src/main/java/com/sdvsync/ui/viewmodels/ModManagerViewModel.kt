@@ -13,6 +13,7 @@ import com.sdvsync.rootprofiles.RootWorkspaceSelection
 import com.sdvsync.rootprofiles.RootWorkspaceStore
 import com.sdvsync.rootprofiles.RootWorkspacePolicy
 import com.sdvsync.rootprofiles.RootProfileOperations
+import com.sdvsync.rootprofiles.RootStoreInventory
 import com.sdvsync.rootprofiles.RootProfileAction
 import com.sdvsync.rootprofiles.RootProfileClient
 import com.sdvsync.rootprofiles.RootProfilePlan
@@ -204,6 +205,9 @@ data class ModManagerState(
     val selectedProfileName: String = "Default",
     val rootWorkspace: RootWorkspaceSelection = RootWorkspaceSelection(),
     val rootOperationBusy: Boolean = false,
+    val rootInventorySummary: String? = null,
+    val rootInventoryIssue: Boolean = false,
+    val rootInventoryChecking: Boolean = false,
     val deployment: WorkspaceDeployment? = null,
     val deploymentAutomatic: Boolean = true,
     val deploymentUndoAvailable: Boolean = false,
@@ -515,6 +519,9 @@ class ModManagerViewModel(
     private val deploymentGestures = kotlinx.coroutines.sync.Mutex()
     private var deploymentWorker: kotlinx.coroutines.Job? = null
     private val localInventoryVisible = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val rootInventoryAuthorized = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val rootInventoryProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastRootInventoryProbe = 0L
     private val reviewGeneration = java.util.concurrent.atomic.AtomicLong()
     private val reviewAction = java.util.concurrent.atomic.AtomicBoolean(false)
     private val autoAttempts = mutableMapOf<ModReviewQueue.Receipt, Pair<Long, Long>>()
@@ -554,7 +561,10 @@ class ModManagerViewModel(
         viewModelScope.launch {
             RootWorkspaceStore.observe(context).collect { root ->
                 if (_state.value.rootWorkspace != root) {
-                    _state.update { it.copy(rootWorkspace = root, profileMessage = null) }
+                    if (!root.enabled) rootInventoryAuthorized.set(false)
+                    _state.update { it.copy(rootWorkspace = root, profileMessage = null,
+                        rootInventorySummary = if (root.enabled) it.rootInventorySummary else null,
+                        rootInventoryIssue = root.enabled && it.rootInventoryIssue) }
                     updateDisplayedMods()
                 }
             }
@@ -562,6 +572,10 @@ class ModManagerViewModel(
         viewModelScope.launch {
             RootProfileOperations.state.collect { operation ->
                 _state.update { it.copy(rootOperationBusy = operation.busy) }
+                if (!operation.busy && operation.result?.success == true && RootWorkspaceStore.observe(context).value.enabled) {
+                    rootInventoryAuthorized.set(true)
+                    if (localInventoryVisible.get()) refreshPrivateInventory(explicit = false)
+                }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -652,13 +666,17 @@ class ModManagerViewModel(
                 kotlinx.coroutines.delay(5_000)
                 if (canReconcileExternalInventory() && fileManager.needsInventoryReconciliation())
                     loadInstalledMods(forceManifestRead = false, scoped = fileManager.hasInventoryInvalidation())
+                if (canReconcileExternalInventory() && rootInventoryAuthorized.get() &&
+                    android.os.SystemClock.elapsedRealtime() - lastRootInventoryProbe >= 30_000L)
+                    refreshPrivateInventory(explicit = false)
             }
         }
     }
 
     private fun canReconcileExternalInventory(): Boolean =
         localInventoryVisible.get() && !_state.value.membershipApplying &&
-            !_state.value.isApplyingBulkSelection && !_state.value.isApplyingReview
+            !_state.value.isApplyingBulkSelection && !_state.value.isApplyingReview &&
+            !_state.value.isImportingArchive && !_state.value.rootOperationBusy && _state.value.localModAction == null
 
     private val _health = MutableStateFlow(ModHealthState())
     val health: StateFlow<ModHealthState> = _health.asStateFlow()
@@ -846,6 +864,7 @@ class ModManagerViewModel(
 
     fun loadInstalledMods() {
         loadInstalledMods(forceManifestRead = true)
+        if (_state.value.rootWorkspace.enabled) refreshPrivateInventory()
     }
 
     fun rebuildLocalInventory() {
@@ -1312,6 +1331,14 @@ class ModManagerViewModel(
 
     suspend fun freshUpdateInventory() = kotlinx.coroutines.withContext(Dispatchers.IO) {
         fileManager.observeInstalledModsForUpdate()
+    }
+
+    suspend fun freshUpdateInventorySnapshot() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeUpdateInventorySnapshot()
+    }
+
+    suspend fun updateStorageBinding() = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        fileManager.observeUpdateStorageBinding()
     }
 
     private fun verifyDependencyFile(receipt: ModReviewQueue.Receipt, preview: ModArchivePreview,
@@ -2448,6 +2475,35 @@ class ModManagerViewModel(
         stageWorkspaceGesture(null, ids.map(ModSelectionPolicy::normalized).associateWith { enable }, {}, scope)
     }
 
+    /** A private inventory check cannot publish or synchronize a generation.
+     * Poll only after an explicit root action has authorized this process. */
+    fun refreshPrivateInventory(explicit: Boolean = true) {
+        if (!RootWorkspaceStore.observe(context).value.enabled || RootProfileOperations.state.value.busy ||
+            (!explicit && !rootInventoryAuthorized.get()) || !rootInventoryProbe.compareAndSet(false, true)) return
+        lastRootInventoryProbe = android.os.SystemClock.elapsedRealtime()
+        _state.update { it.copy(rootInventoryChecking = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = RootProfileClient().run(RootProfileAction.INVENTORY)
+                val snapshot = RootStoreInventory.from(result)
+                if (RootWorkspaceStore.observe(context).value.enabled) {
+                    rootInventoryAuthorized.set(true)
+                    _state.update { it.copy(rootInventorySummary = snapshot.message, rootInventoryIssue = snapshot.hasIssues) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                // No stale success after denied access or an old module. Avoid
+                // repeated root requests until the next explicit user action.
+                rootInventoryAuthorized.set(false)
+                if (RootWorkspaceStore.observe(context).value.enabled)
+                    _state.update { it.copy(rootInventorySummary = failure.message ?: "Private inventory unavailable", rootInventoryIssue = true) }
+            } finally {
+                rootInventoryProbe.set(false)
+                _state.update { it.copy(rootInventoryChecking = false) }
+            }
+        }
+    }
+
     fun setRootEngine(enabled: Boolean) {
         viewModelScope.launch {
             try {
@@ -2476,6 +2532,7 @@ class ModManagerViewModel(
                         }
                     }
                 }
+                if (enabled) refreshPrivateInventory()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { _state.update { it.copy(profileMessage = e.message ?: "Storage engine change refused") } }
         }
@@ -2511,7 +2568,7 @@ class ModManagerViewModel(
             try {
                 deploymentGestures.withLock {
                     val current = _state.value
-                    check(current.rootWorkspace.enabled && !RootProfileOperations.state.value.busy) { "Root engine not ready" }
+                    check(current.rootWorkspace.enabled && !RootProfileOperations.state.value.busy && !rootInventoryProbe.get()) { "Root engine not ready" }
                     val plan = if (action.needsPlan) kotlinx.coroutines.withContext(Dispatchers.Default) {
                         check(!current.isLoading && !current.inventoryReconciling && current.error == null &&
                             !current.profileTransitionActive && !current.profileRecoveryPending &&

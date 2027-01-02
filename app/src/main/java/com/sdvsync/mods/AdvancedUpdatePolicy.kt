@@ -18,10 +18,10 @@ object AdvancedUpdatePolicy {
         val byId = updates.groupBy { key(it.uniqueID) }
         return mods.filter { mod ->
             val id = key(mod.manifest.uniqueID)
-            groups[id]?.size == 1 && id !in pins && byId[id].orEmpty().any {
-                key(it.uniqueID) == id && it.installedVersion == mod.manifest.version &&
+            groups[id]?.size == 1 && id !in pins && byId[id].orEmpty().distinct().singleOrNull()?.let {
+                it.installedVersion == mod.manifest.version &&
                     ModUpdatePolicy.assess(mod.manifest.version, it.latestVersion) == UpdateAssessment.NEWER
-            }
+            } == true
         }
     }
 
@@ -59,32 +59,47 @@ object AdvancedUpdatePolicy {
     fun order(mods: List<InstalledMod>, files: List<UpdateFileSelection>): List<UpdateFileSelection> {
         val selected = files.associateBy { it.uniqueId }
         require(selected.size == files.size && files.map { it.exactKey }.distinct().size == files.size)
-        val visiting = mutableSetOf<String>()
-        val done = mutableSetOf<String>()
-        val result = mutableListOf<UpdateFileSelection>()
-        fun visit(id: String) {
-            if (id in done) return
-            check(visiting.add(id)) { "Circular selected dependencies; update individually after review" }
-            val mod = mods.single { key(it.manifest.uniqueID) == id }
-            val deps = ModDependencyPolicy.dependencies(mod.manifest).filter { it.isRequired }.map { key(it.uniqueID) } +
-                listOfNotNull(ModDependencyPolicy.contentPackFor(mod.manifest)?.let { key(it.uniqueID) })
-            deps.distinct().sorted().filter { it in selected }.forEach(::visit)
-            visiting.remove(id)
-            done.add(id)
-            result += selected.getValue(id)
+        val inventory = mods.groupBy { key(it.manifest.uniqueID) }
+        val edges = selected.keys.associateWith { id ->
+            val mod = requireNotNull(inventory[id]?.singleOrNull()) { "Missing or duplicate update identity: $id" }
+            ModDependencyPolicy.requirements(mod.manifest).filter {
+                it.isRequired || inventory[key(it.uniqueID)]?.singleOrNull()?.enabled == true
+            }.map { key(it.uniqueID) }.filter { it in selected }.toSet()
         }
-        selected.keys.sorted().forEach(::visit)
+        val reverse = edges.flatMap { (id, deps) -> deps.map { it to id } }.groupBy({ it.first }, { it.second })
+        val remaining = edges.mapValues { it.value.size }.toMutableMap()
+        val ready = java.util.PriorityQueue<String>()
+        remaining.filterValues { it == 0 }.keys.forEach { ready.add(it) }
+        val result = mutableListOf<UpdateFileSelection>()
+        while (ready.isNotEmpty()) {
+            val id = ready.remove()
+            result += selected.getValue(id)
+            reverse[id].orEmpty().forEach { dependent ->
+                val count = remaining.getValue(dependent) - 1
+                remaining[dependent] = count
+                if (count == 0) ready.add(dependent)
+            }
+        }
+        check(result.size == selected.size) { "Circular selected dependencies; update individually after review" }
         return result
     }
 
     fun installed(mods: List<InstalledMod>, file: UpdateFileSelection): InstalledMod? =
         mods.filter { key(it.manifest.uniqueID) == file.uniqueId }.singleOrNull()
 
-    internal fun sameLogicalFolder(a: String, b: String): Boolean =
-        ModTreePaths.valid(a) && ModTreePaths.valid(b) &&
-            a.split('/').map { it.removePrefix(".") } == b.split('/').map { it.removePrefix(".") }
+    private fun logicalParts(path: String): List<String> = path.split('/').let { parts ->
+        parts.mapIndexed { index, part ->
+            val normalized = part.removePrefix(".")
+            if (index == parts.lastIndex && !part.startsWith(".")) normalized.removeSuffix(".disabled")
+            else normalized
+        }
+    }
 
-    fun completed(mods: List<InstalledMod>, file: UpdateFileSelection): Boolean =
+    internal fun sameLogicalFolder(a: String, b: String): Boolean =
+        ModTreePaths.valid(a) && ModTreePaths.valid(b) && logicalParts(a) == logicalParts(b)
+
+    /** Version / folder presence is not evidence of the exact selected archive. */
+    fun targetPresent(mods: List<InstalledMod>, file: UpdateFileSelection): Boolean =
         installed(mods, file)?.let { sameLogicalFolder(it.folderName, file.folder) && it.manifest.version == file.targetVersion } == true
 
     fun validateSource(mods: List<InstalledMod>, file: UpdateFileSelection, pins: Map<String, String>) {
@@ -99,7 +114,7 @@ object AdvancedUpdatePolicy {
 
     /** Compare the actual archive, never the Nexus listing, with the replacement contract. */
     fun verify(mods: List<InstalledMod>, file: UpdateFileSelection, manifests: List<ModManifest>,
-               pins: Map<String, String> = emptyMap()) {
+               pins: Map<String, String> = emptyMap(), otherSelected: Set<String> = emptySet()) {
         val incoming = manifests.groupBy { key(it.uniqueID) }
         check(incoming.values.all { it.size == 1 } &&
             incoming[file.uniqueId]?.singleOrNull()?.version == file.targetVersion) {
@@ -112,6 +127,7 @@ object AdvancedUpdatePolicy {
             val local = installed[id]?.singleOrNull() ?: error("Unexpected or duplicate update identity: $id")
             val target = versions.single()
             if (id != file.uniqueId) {
+                check(id !in otherSelected) { "Archive also contains another selected exact-file identity: $id; review as one bundle instead" }
                 check(target.version == local.manifest.version || id !in pins &&
                     ModUpdatePolicy.assess(local.manifest.version, target.version) == UpdateAssessment.NEWER) {
                     "Unexpected companion version change: $id"
@@ -128,40 +144,8 @@ object AdvancedUpdatePolicy {
         check(introduced.isEmpty()) { "Incompatible version: ${introduced.first().second}" }
     }
 
-    private fun blockers(mods: List<InstalledMod>): Set<Pair<String, String>> {
-        val groups = mods.groupBy { key(it.manifest.uniqueID) }
-        val enabled = mods.filter { it.enabled }
-        val problems = mutableSetOf<Pair<String, String>>()
-        val edges = mutableMapOf<String, List<String>>()
-        for (mod in enabled) {
-            val id = key(mod.manifest.uniqueID)
-            val required = ModDependencyPolicy.dependencies(mod.manifest).filter { it.isRequired }.map { it.uniqueID to it.minimumVersion } +
-                listOfNotNull(ModDependencyPolicy.contentPackFor(mod.manifest)?.let { it.uniqueID to it.minimumVersion })
-            edges[id] = required.map { key(it.first) }
-            for ((providerId, minimum) in required) {
-                val provider = groups[key(providerId)]?.singleOrNull()
-                if (provider == null || !provider.enabled) {
-                    problems += id to "$id requires enabled, unique $providerId"
-                } else if (minimum != null && ModUpdatePolicy.assess(minimum, provider.manifest.version) !in
-                    setOf(UpdateAssessment.CURRENT, UpdateAssessment.NEWER)) {
-                    problems += id to "$id requires $providerId ≥ $minimum (found ${provider.manifest.version})"
-                }
-            }
-        }
-        // Bound cycle detection to the observed directed graph, with no recursive stack.
-        for (start in edges.keys) {
-            val visited = mutableSetOf<String>()
-            val pending = ArrayDeque<String>()
-            edges[start].orEmpty().forEach(pending::addLast)
-            while (pending.isNotEmpty()) {
-                val node = pending.removeFirst()
-                if (node == start) {
-                    problems += start to "Circular required dependencies involving $start"
-                    break
-                }
-                if (visited.add(node)) edges[node].orEmpty().forEach(pending::addLast)
-            }
-        }
-        return problems
-    }
+    private fun blockers(mods: List<InstalledMod>): Set<Pair<String, String>> =
+        ModCompatibility.audit(mods).filter { it.blocking }.mapNotNull { issue ->
+            issue.uniqueId?.let { key(it) to issue.message }
+        }.toSet()
 }

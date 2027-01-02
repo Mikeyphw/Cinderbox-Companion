@@ -11,7 +11,14 @@ class Final11C(unittest.TestCase):
         self.assertIn("displayCache: Boolean = false", manager)
         self.assertIn("if (displayCache) displayManifestCache.parse", manager)
         display = manager.split("fun listInstalledModsForDisplay()", 1)[1].split("fun previewRemoval", 1)[0]
-        self.assertIn("displayCache = true", display)
+        # CB-MOD24 replaces the privileged display full-manifest path with
+        # bounded evidence reconciliation. Neither display cache is a write witness.
+        self.assertIn("backend.reconcileDisplayInventory(modsDir.absolutePath, prior, forceManifestRead, audit.paths)", display)
+        self.assertIn("DirectInventoryObservation.observe(modsDir, prior, forceManifestRead, changedPaths, audit.paths, canScope)", display)
+        strict = manager.split("fun observeInstalledModsForInstallReview", 1)[1].split("private fun parseMod", 1)[0]
+        self.assertIn("scanInventoryForReview(", strict)
+        self.assertNotIn("displayCache = true", strict)
+        self.assertNotIn("reconcileDisplayInventory", strict)
         self.assertIn("recoverArchiveBatch()", display)
         self.assertIn("SHA-256", read("mods/LocalManifestCache.kt"))
         vm = read("ui/viewmodels/ModManagerViewModel.kt")

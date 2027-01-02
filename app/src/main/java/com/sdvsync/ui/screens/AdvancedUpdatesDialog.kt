@@ -40,6 +40,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     val nexus: NexusModSource = koinInject()
     val downloads: com.sdvsync.mods.ModDownloadManager = koinInject()
     var pins by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var storageBinding by remember { mutableStateOf<String?>(null) }
     var queue by remember { mutableStateOf<List<UpdateFileSelection>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var bindings by remember { mutableStateOf<Map<String, UpdateFileSelection>>(emptyMap()) }
@@ -51,7 +52,12 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     var resultMessage by remember { mutableStateOf<String?>(null) }
     suspend fun refresh() {
         val snapshot = withContext(Dispatchers.IO) { store.pins() to store.active() }
-        pins = snapshot.first; queue = snapshot.second; loaded = true
+        pins = snapshot.first; queue = snapshot.second
+        storageBinding = runCatching { model.updateStorageBinding() }.getOrElse {
+            if (it is CancellationException) throw it
+            null
+        }
+        loaded = true
     }
     fun operation(action: suspend () -> Unit) {
         busy = true; error = null; resultMessage = null
@@ -71,7 +77,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
     val eligible = AdvancedUpdatePolicy.eligible(state.installedMods, state.updates.values, pins)
     val eligibleIds = eligible.map { AdvancedUpdatePolicy.key(it.manifest.uniqueID) }.toSet()
     val groups = state.installedMods.groupBy { AdvancedUpdatePolicy.key(it.manifest.uniqueID) }
-    val next = queue.firstOrNull { !AdvancedUpdatePolicy.completed(state.installedMods, it) }
+    val next = queue.firstOrNull { !store.completed(state.installedMods, it, storageBinding) }
     val rows = state.installedMods.filter { it.manifest.name.contains(query, true) || it.manifest.uniqueID.contains(query, true) }
         .sortedWith(compareBy<InstalledMod> { AdvancedUpdatePolicy.key(it.manifest.uniqueID) !in eligibleIds }
             .thenBy { it.manifest.name.lowercase(java.util.Locale.ROOT) })
@@ -93,22 +99,24 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 resultMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (queue.isNotEmpty()) {
-                    Text("Saved queue · ${queue.count { AdvancedUpdatePolicy.completed(state.installedMods, it) }}/${queue.size} installed")
+                    Text("Saved queue · ${queue.count { store.completed(state.installedMods, it, storageBinding) }}/${queue.size} installed")
                     next?.let { file ->
                         Text("Next: ${file.uniqueId} · ${file.installedVersion} → ${file.targetVersion}")
+                        if (AdvancedUpdatePolicy.targetPresent(state.installedMods, file))
+                            Text("Target version present, but no matching installation receipt. Rebuild the queue.", style = MaterialTheme.typography.bodySmall)
                         Button(enabled = loaded && !busy, onClick = {
                             operation {
-                                val fresh = model.freshUpdateInventory()
-                                val url = withContext(Dispatchers.IO) { store.nextUrl(fresh, file) }
+                                val (fresh, binding) = model.freshUpdateInventorySnapshot()
+                                val url = withContext(Dispatchers.IO) { store.nextUrl(fresh, file, binding) }
                                 NexusBrowserLauncher.open(context, url)
                             }
                         }) { Text("Open next exact download") }
                     }
                     Button(enabled = loaded && !busy && next != null, onClick = {
                         operation {
-                            val fresh = model.freshUpdateInventory()
-                            val queued = com.sdvsync.mods.BulkUpdateDispatch.enqueue(context, store, fresh, nexus, downloads)
-                            resultMessage = "$queued exact downloads queued; approve in dependency order in Downloads."
+                            val (fresh, binding) = model.freshUpdateInventorySnapshot()
+                            val queued = com.sdvsync.mods.BulkUpdateDispatch.enqueue(context, store, fresh, nexus, downloads, binding)
+                            resultMessage = queued.message()
                         }
                     }) { Text("Queue exact downloads (Premium)") }
                     TextButton(enabled = loaded && !busy, onClick = {
@@ -118,8 +126,10 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                 OutlinedTextField(query, { query = it }, singleLine = true,
                     label = { Text("Find installed mod") }, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    TextButton(enabled = loaded && !busy && !state.isLoading && eligibleIds.size in 1..32,
-                        onClick = { selected = eligibleIds; bindings = emptyMap() }) { Text("Select all eligible (${eligible.size})") }
+                    TextButton(enabled = loaded && !busy && !state.isLoading && eligibleIds.isNotEmpty(),
+                        onClick = { selected = eligibleIds.sorted().take(32).toSet(); bindings = emptyMap() }) {
+                        Text(if (eligibleIds.size <= 32) "Select all eligible (${eligible.size})" else "Select next 32 of ${eligible.size}")
+                    }
                     TextButton(enabled = !busy, onClick = { selected = emptySet(); bindings = emptyMap() }) { Text("Clear selection") }
                 }
                 TextButton(enabled = loaded && !busy && selected.any { it in eligibleIds && it !in bindings }, onClick = {
@@ -161,6 +171,8 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                                 Text(mod.manifest.name, style = MaterialTheme.typography.titleMedium)
                                 Text("Installed ${mod.manifest.version} · Available ${candidate ?: "unknown"}",
                                     style = MaterialTheme.typography.bodySmall)
+                                Text("${if (mod.enabled) "Enabled" else "Disabled"} · ${mod.folderName}",
+                                    style = MaterialTheme.typography.bodySmall)
                                 Text(when {
                                     duplicate -> "Duplicate UniqueID — resolve first"
                                     id in pins -> "Pinned to ${pins[id]} (planning only)"
@@ -185,7 +197,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                                     }
                                     if (id in eligibleIds) {
                                         Row {
-                                            Checkbox(checked = id in selected, enabled = loaded && !busy, onCheckedChange = {
+                                            Checkbox(checked = id in selected, enabled = loaded && !busy && (id in selected || selected.size < 32), onCheckedChange = {
                                                 if (it) selected = selected + id else { selected = selected - id; bindings = bindings - id }
                                             })
                                             TextButton(enabled = loaded && !busy && id in selected, onClick = { chooser = mod to candidate }) {
@@ -193,7 +205,7 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                                             }
                                         }
                                     }
-                                    TextButton(enabled = loaded && !busy && id !in pins, onClick = { chooser = mod to null }) {
+                                    TextButton(enabled = loaded && !busy && id !in pins && (id in selected || selected.size < 32), onClick = { chooser = mod to null }) {
                                         Text("Choose older version")
                                     }
                                     if (id in selected && id !in eligibleIds && bindings[id] != null) {
@@ -215,8 +227,8 @@ internal fun AdvancedUpdatesDialog(model: ModManagerViewModel, onClose: () -> Un
                                 ModUpdatePolicy.assess(binding.installedVersion, binding.targetVersion) == UpdateAssessment.INSTALLED_AHEAD)
                     }, onClick = {
                         operation {
-                            val fresh = model.freshUpdateInventory()
-                            withContext(Dispatchers.IO) { store.save(fresh, selected.map { bindings.getValue(it) }) }
+                            val (fresh, binding) = model.freshUpdateInventorySnapshot()
+                            withContext(Dispatchers.IO) { store.save(fresh, selected.map { bindings.getValue(it) }, binding) }
                             selected = emptySet(); bindings = emptyMap()
                         }
                     }) { Text("Save queue · ${selected.count { it in bindings }}/${selected.size} files") }

@@ -130,6 +130,9 @@ class ModFileManager(
     private var indexDurable = false
     private var forceIndexRewrite = false
     @Volatile private var lastInventoryScan = 0L
+    @Volatile private var lastInventoryCoverage = 0L
+    private var auditAfter: String? = null
+    private var auditBinding: InventoryBinding? = null
     private val inventoryDirty = java.util.concurrent.atomic.AtomicBoolean(true)
     private val inventoryEventGeneration = java.util.concurrent.atomic.AtomicLong()
     private val _inventoryInvalidations = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -238,7 +241,7 @@ class ModFileManager(
 
     fun needsInventoryReconciliation(): Boolean = inventoryDirty.get() || displaySnapshot == null ||
         displayBinding?.preference != providerPreference() ||
-        android.os.SystemClock.elapsedRealtime() - lastInventoryScan >= 30_000L
+        InventoryReconcilePolicy.coverageDue(android.os.SystemClock.elapsedRealtime(), lastInventoryCoverage)
 
     @Synchronized fun invalidateDisplayInventory() = publishInventoryChange()
 
@@ -513,6 +516,16 @@ class ModFileManager(
 
     @Synchronized fun observeInstalledModsForUpdate(): List<InstalledMod> =
         scanInventoryForReview(emptySet(), archiveBackend() as? PrivilegedArchiveBackend).mods
+
+    @Synchronized fun observeUpdateStorageBinding(): String =
+        ModBatchTransaction(context.filesDir, modsDir, archiveBackend()).storageBinding()
+
+    @Synchronized fun observeUpdateInventorySnapshot(): Pair<List<InstalledMod>, String> {
+        val binding = observeUpdateStorageBinding()
+        val mods = observeInstalledModsForUpdate()
+        check(observeUpdateStorageBinding() == binding) { "Mods storage changed; refresh the update plan" }
+        return mods to binding
+    }
 
     /** Version context is advisory, sourced from the actual last local runtime log. */
     fun offlineBatchMetadata(manifest: com.sdvsync.mods.models.ModManifest) = OfflineBatchCatalog(context).read(manifest)
@@ -1237,9 +1250,10 @@ class ModFileManager(
         val previous = cachedDisplayInventory()
         val eventGeneration = inventoryEventGeneration.get()
         return try {
-            val changedPaths = if (scoped && !forceManifestRead) dirtyInventoryPaths.entries
+            val coverageDue = InventoryReconcilePolicy.coverageDue(android.os.SystemClock.elapsedRealtime(), lastInventoryCoverage)
+            val changedPaths = if (!forceManifestRead) dirtyInventoryPaths.entries
                 .filter { it.value <= eventGeneration }.map { it.key }.toSet() else emptySet()
-            val observation = readInstalledModsForDisplay(forceManifestRead, changedPaths)
+            val observation = readInstalledModsForDisplay(forceManifestRead, changedPaths, scoped && !coverageDue)
             val mods = observation.records.map { it.mod }
             val binding = observation.binding
             val indexed = binding?.let {
@@ -1257,6 +1271,7 @@ class ModFileManager(
             } else displaySnapshot = DisplaySnapshot(_inventoryChanges.value.revision, rows, categories)
             displayBinding = binding
             lastInventoryScan = android.os.SystemClock.elapsedRealtime()
+            if (!observation.scoped) lastInventoryCoverage = lastInventoryScan
             dirtyInventoryPaths.entries.forEach { entry ->
                 if (entry.value <= eventGeneration) dirtyInventoryPaths.remove(entry.key,entry.value)
             }
@@ -1275,15 +1290,15 @@ class ModFileManager(
         }
     }
 
-    private data class DisplayObservation(val binding: InventoryBinding?, val records: List<InventoryRecord>, val categories: Set<String> = emptySet())
+    private data class DisplayObservation(val binding: InventoryBinding?, val records: List<InventoryRecord>, val categories: Set<String> = emptySet(), val scoped: Boolean = false)
 
-    private fun readInstalledModsForDisplay(forceManifestRead: Boolean, changedPaths: Set<String>): DisplayObservation {
+    private fun readInstalledModsForDisplay(forceManifestRead: Boolean, changedPaths: Set<String>, allowScope: Boolean): DisplayObservation {
         check(recoverArchiveBatch()) { "Mod transaction recovery requires manual inspection" }
         val backend = runCatching { archiveBackend() }.getOrElse { failure ->
             // Readable storage need not grant write authority.
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.READABLE) {
                 check(pendingStorageRecovery().isEmpty()) { "Storage recovery requires the original provider" }
-                return observeDirectDisplay(DirectBatchPhysicalBackend(modsDir), forceManifestRead, changedPaths)
+                return observeDirectDisplay(DirectBatchPhysicalBackend(modsDir), forceManifestRead, changedPaths, allowScope)
             }
             if (LocalFolderReadPolicy.state(modsDir) == LocalFolderState.MISSING &&
                 !bulkTransactions.hasPendingRecovery() && !profileTransactions.hasPendingRecovery() && !profileFolderJournal.hasPendingRecovery() &&
@@ -1293,32 +1308,43 @@ class ModFileManager(
         return if (backend is PrivilegedArchiveBackend) {
             check(recoverProfileTransactions()) { "Profile recovery requires manual inspection" }
             val binding = bindingFor(backend)
-            val display = scanInventoryForReview(emptySet(), backend, displayCache = true)
-            val rows = display.mods.map { InventoryRecord(it) }
+            val prior = binding?.let(::readIndex)
+            val audit = auditPaths(binding, prior, forceManifestRead)
+            val display = backend.reconcileDisplayInventory(modsDir.absolutePath, prior, forceManifestRead, audit.paths)
             check(bindingFor(backend) == binding) { "Mods provider changed during observation" }
-            DisplayObservation(binding, rows, display.categories)
+            auditAfter = audit.next
+            inventoryWork.directDisplay(false, display.manifestsRead, display.reused, display.manifestReadBytes)
+            LocalLibraryTrace.counters(inventoryWork.snapshot())
+            DisplayObservation(binding, display.records, display.categories)
         } else {
             check(bulkTransactions.recover() && recoverProfileTransactions() && safety.recover()) {
                 "Mod transaction recovery requires manual inspection"
             }
-            observeDirectDisplay(backend, forceManifestRead, changedPaths)
+            observeDirectDisplay(backend, forceManifestRead, changedPaths, allowScope)
         }
     }
 
-    private fun observeDirectDisplay(backend: BatchPhysicalBackend, forceManifestRead: Boolean, changedPaths: Set<String>): DisplayObservation {
+    private fun auditPaths(binding: InventoryBinding?, prior: InventoryImage?, force: Boolean): InventoryReconcilePolicy.Audit {
+        if (auditBinding != binding) { auditBinding = binding; auditAfter = null }
+        if (force) return InventoryReconcilePolicy.Audit(emptySet(), null)
+        return InventoryReconcilePolicy.audit(prior?.records.orEmpty().map { it.mod.folderName }, auditAfter)
+    }
+
+    private fun observeDirectDisplay(backend: BatchPhysicalBackend, forceManifestRead: Boolean, changedPaths: Set<String>, allowScope: Boolean): DisplayObservation {
         val binding = bindingFor(backend)
         val prior = binding?.let(::readIndex)
-        val scopedPaths = changedPaths.takeIf {
+        val canScope = allowScope &&
             binding != null && displayBinding == binding && prior != null && cachedDisplayInventory()?.mods == prior.mods
-        } ?: emptySet()
-        val observation = DirectInventoryObservation.observe(modsDir, prior, forceManifestRead, scopedPaths) {
+        val audit = if (!canScope || changedPaths.isEmpty()) auditPaths(binding, prior, forceManifestRead) else InventoryReconcilePolicy.Audit(emptySet(), auditAfter)
+        val observation = DirectInventoryObservation.observe(modsDir, prior, forceManifestRead, changedPaths, audit.paths, canScope) {
             displayManifestCache.parse(it, parser::parse)
         }
         inventoryWork.directDisplay(observation.scoped, observation.manifestsRead, observation.reused, observation.manifestReadBytes)
         LocalLibraryTrace.counters(inventoryWork.snapshot())
         check(bindingFor(backend) == binding) { "Mods root changed during observation" }
         // Legacy suffix folders remain disabled; display never migrates/renames them.
-        return DisplayObservation(binding, observation.records, observation.categories)
+        auditAfter = audit.next
+        return DisplayObservation(binding, observation.records, observation.categories, observation.scoped)
     }
 
     /** Direct command authorization is separate from process observation.
@@ -1524,7 +1550,7 @@ class ModFileManager(
             check(expectedDigest == null || preview.sha256 == expectedDigest) { "Archive checksum changed" }
             val updates = AdvancedUpdateStore(context)
             val dependencies = DependencyQueue(context)
-            return updates.withRequestedBinding(source, modId, fileId, plan.inventory) { exactUpdate, waiting, pins ->
+            return updates.withRequestedBinding(source, modId, fileId, plan.inventory, preview.storageBinding) { exactUpdate, waiting, pins ->
                 if (waiting) return@withRequestedBinding RequestedArchiveOutcome.Deferred("Finish earlier update queue entries first.", true)
                 dependencies.withExactBinding(source, modId, fileId) { dependency, previous ->
                     val block = AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,
@@ -1535,7 +1561,9 @@ class ModFileManager(
                         check(workspaceDeploymentScope() == expectedScope) { "Mods storage changed during install" }
                         beforeCommit()
                         committing = true
-                        RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))
+                        val installed = commitArchivePlan(plan, stopped = false)
+                        updates.recordCommitted(source, modId, fileId, preview, installed)
+                        RequestedArchiveOutcome.Installed(installed)
                     }
                 }
             }

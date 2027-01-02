@@ -1,6 +1,6 @@
 id=cinderbox_companion_root04
 name=Cinderbox Companion - Root Profiles
-version=0.3.0-alpha.1
-versionCode=6
+version=0.3.0-alpha.2
+versionCode=7
 author=Cinderbox Companion
-description=Native SMAPI profile publication and retained bind compatibility. No boot mounts or SELinux policy changes.
+description=Native SMAPI and read-only private inventory reconciliation; retained bind compatibility. No boot mounts or SELinux policy changes.

@@ -36,7 +36,9 @@ required_tokens('app/src/main/java/com/sdvsync/mods/ModFileManager.kt',
                  'AutomaticArchivePolicy.check(preview, plan.inventory, source, modId,',
                  'updates.verify(plan.inventory, source, modId, fileId, preview)',
                  'check(workspaceDeploymentScope() == expectedScope)',
-                 'RequestedArchiveOutcome.Installed(commitArchivePlan(plan, stopped = false))'])
+                 'val installed = commitArchivePlan(plan, stopped = false)',
+                 'updates.recordCommitted(source, modId, fileId, preview, installed)',
+                 'RequestedArchiveOutcome.Installed(installed)'])
 required_tokens('app/src/test/java/com/sdvsync/mods/api/CbNx01HandoffTest.kt',
                 ['selectedModAndFileRemainInBrowserHandoff', 'onlyValidNxmMayStartDownload'])
 # Q01 HF02 ID navigation: source-only contract; Kotlin JVM tests verify parsing.
