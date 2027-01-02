@@ -23,6 +23,15 @@ class ModUpdatePolicyTest {
         assertEquals(false, ModCompatibility.atLeast("2.0-alpha", "2.0-beta"))
         assertNull(ModCompatibility.atLeast("nightly build", "2.0-beta"))
     }
+    @Test fun cinderboxVersionExtensionsAndMalformedMinimums() {
+        assertEquals(1, ModUpdatePolicy.compare("4.5.2.6", "4.5.2.5"))
+        assertEquals(0, ModUpdatePolicy.compare(" 1.2.0+local ", "1.2"))
+        assertEquals(0, ModUpdatePolicy.compare("1.2-beta.01", "1.2-beta.1"))
+        assertEquals(0, ModUpdatePolicy.compare("1.2-BETA.1", "1.2-beta.9"))
+        assertNull(ModCompatibility.atLeast("custom", "custom"))
+        assertNull(ModUpdatePolicy.compare("1", "1.0"))
+        assertNull(ModUpdatePolicy.compare("2147483648.0", "1.0"))
+    }
     @Test fun nonSemverAndUnknownAreNotUpdates() {
         assertEquals(UpdateAssessment.UNCOMPARABLE, status("1.0", "v2"))
         assertEquals(UpdateAssessment.UNCOMPARABLE, status("nightly", "next"))

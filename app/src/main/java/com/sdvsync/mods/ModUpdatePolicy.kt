@@ -8,7 +8,8 @@ enum class UpdateAssessment { NEWER, CURRENT, INSTALLED_AHEAD, UNCOMPARABLE, UNK
 
 /** Pure metadata policy; never installs, downloads, or reads local mod files. */
 object ModUpdatePolicy {
-    private val format = Regex("^[0-9]+(?:\\.[0-9]+){0,3}(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z.-]+)?$")
+    // SMAPI accepts two to four numeric parts (the fourth is the platform release).
+    private val format = Regex("^[0-9]+(?:\\.[0-9]+){1,3}(?:-[\\p{L}\\p{Nd}.-]+)?(?:\\+[\\p{L}\\p{Nd}.-]+)?$")
     private data class Parsed(val numbers: List<Int>, val prerelease: List<String>?)
 
     fun normalizedId(uniqueID: String): String {
@@ -23,8 +24,9 @@ object ModUpdatePolicy {
     }
 
     private fun parse(raw: String): Parsed? {
-        if (!format.matches(raw)) return null
-        val withoutBuild = raw.substringBefore('+')
+        val trimmed = raw.trim()
+        if (!format.matches(trimmed)) return null
+        val withoutBuild = trimmed.substringBefore('+')
         val numberPart = withoutBuild.substringBefore('-')
         val parts = numberPart.split('.')
         if (parts.any { it.length > 1 && it[0] == '0' }) return null
@@ -32,8 +34,6 @@ object ModUpdatePolicy {
         if (numbers.size > 4) return null
         val pre = withoutBuild.substringAfter('-', "").takeIf { it.isNotEmpty() }
             ?.split('.', '-')
-        if (pre?.any { it.isBlank() || (it.all(Char::isDigit) &&
-                    it.length > 1 && it[0] == '0') } == true) return null
         return Parsed(numbers + List(4 - numbers.size) { 0 }, pre)
     }
 
@@ -43,15 +43,13 @@ object ModUpdatePolicy {
         if (a == null || b == null) return 0
         for (i in 0 until minOf(a.size, b.size)) {
             val x = a[i]; val y = b[i]
-            val xn = x.toLongOrNull(); val yn = y.toLongOrNull()
-            val diff = when {
-                xn != null && yn != null -> xn.compareTo(yn)
-                x.equals(y, ignoreCase = true) -> 0
-                x.equals("unofficial", ignoreCase = true) -> -1
-                y.equals("unofficial", ignoreCase = true) -> 1
-                else -> x.compareTo(y, ignoreCase = true)
-            }
-            if (diff != 0) return diff
+            if (x == y) continue
+            // Mirror SMAPI: the first differing segment determines precedence,
+            // including numeric aliases and case-insensitive equal spellings.
+            if (y.equals("unofficial", ignoreCase = true)) return 1
+            if (x.equals("unofficial", ignoreCase = true)) return -1
+            val xn = x.toIntOrNull(); val yn = y.toIntOrNull()
+            return if (xn != null && yn != null) xn.compareTo(yn) else x.compareTo(y, ignoreCase = true)
         }
         return a.size.compareTo(b.size)
     }

@@ -52,6 +52,10 @@ object LocalFolderHierarchy {
         val byId = all.groupBy { id(it.manifest.uniqueID) }
         fun desired(mod: InstalledMod) = if (byId[id(mod.manifest.uniqueID)]?.size == 1)
             pending[id(mod.manifest.uniqueID)] ?: mod.enabled else mod.enabled
+        val dependencyBlockers = if (grouping == LocalFolderGrouping.DEPENDENCIES)
+            ModCompatibility.audit(all, all.filter(::desired).map { id(it.manifest.uniqueID) }.toSet())
+                .filter { it.blocking }.mapNotNull { it.uniqueId?.let(::id) }.toSet()
+            else emptySet()
         fun physical(path: String): List<Segment> {
             if (path.isEmpty()) return emptyList()
             var parent = ""
@@ -81,6 +85,8 @@ object LocalFolderHierarchy {
             LocalFolderGrouping.DEPENDENCIES -> {
                 val required = ModDependencyPolicy.requirements(mod.manifest).filter { it.isRequired }
                 when {
+                    desired(mod) && id(mod.manifest.uniqueID) in dependencyBlockers ->
+                        virtual("blocked", "Missing or incompatible requirements")
                     required.isEmpty() -> virtual("none", "No required dependencies")
                     required.any { edge ->
                         val provider = byId[id(edge.uniqueID)]?.singleOrNull()

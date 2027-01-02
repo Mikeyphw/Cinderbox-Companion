@@ -2,6 +2,7 @@ package com.sdvsync.rootprofiles
 
 import com.sdvsync.mods.AdvancedLoadoutPolicy
 import com.sdvsync.mods.ModTreePaths
+import com.sdvsync.mods.ModCompatibility
 import com.sdvsync.mods.models.InstalledMod
 import com.sdvsync.mods.models.ModProfile
 import java.nio.charset.StandardCharsets
@@ -67,6 +68,8 @@ internal data class RootProfilePlan(
                 (proposed.issues + proposed.missing.map { "Missing: $it" } + proposed.ambiguous.map { "Duplicate: $it" })
                     .distinct().take(5).joinToString("; ").ifBlank { "Root profile cannot resolve dependencies" }
             }
+            val blockers = ModCompatibility.audit(inventory, AdvancedLoadoutPolicy.ids(proposed.target)).filter { it.blocking }
+            require(blockers.isEmpty()) { blockers.take(5).joinToString("; ") { it.message } }
             val byId = inventory.groupBy { AdvancedLoadoutPolicy.key(it.manifest.uniqueID) }
             val rows = AdvancedLoadoutPolicy.ids(proposed.target).sorted().map { id ->
                 require(AdvancedLoadoutPolicy.validId(id) && id != "." && id != "..") { "Invalid mod ID" }

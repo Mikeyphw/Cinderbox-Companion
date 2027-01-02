@@ -2591,7 +2591,10 @@ class ModManagerViewModel(
                             val desired = draft.desired.ids(selected.profiles)
                             val (plan, current) = fileManager.previewWorkspaceDeployment(source, desired, draft.scope)
                             check(plan.canSwitch) { plan.preview.blockers.joinToString("; ") { it.message }.ifBlank { "Folder identities block deployment" } }
-                            val closure = com.sdvsync.mods.RequiredDependencyGraph(current).resolve(desired.associateWith { true })
+                            if (draft.desired.profileId != selected.activeId && plan.membershipErrors.isNotEmpty()) {
+                                error(plan.membershipErrors.entries.joinToString("; ") { "${it.key}: ${it.value}" })
+                            }
+                            val closure = com.sdvsync.mods.RequiredDependencyGraph(current).resolve(desired.associateWith { true }, targetOnly = true)
                             WorkspaceProfileReview(source, plan, selected.activeId, observed = current, deployment = draft,
                                 logicalIds = desired + closure.changes.filterValues { it }.keys + closure.unchangedPrerequisites)
                         }

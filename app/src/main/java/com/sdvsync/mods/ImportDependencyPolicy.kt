@@ -14,6 +14,10 @@ internal object ImportDependencyPolicy {
         }
         val ids = incoming.map { ModUpdatePolicy.normalizedId(it.manifest.uniqueID) }.toSet()
         val projected = current.filterNot { ModUpdatePolicy.normalizedId(it.manifest.uniqueID) in ids } + incoming
+        val previousIssues = ModCompatibility.audit(current).filter { it.blocking }.toSet()
+        ModCompatibility.audit(projected).firstOrNull { it.blocking && it !in previousIssues }?.let {
+            return "${it.message}. Review dependencies or move this archive to the end."
+        }
         val graph = RequiredDependencyGraph(projected)
         val impacted = graph.dependentClosure(ids)
         val enabled = projected.filter { it.enabled && ModUpdatePolicy.normalizedId(it.manifest.uniqueID) in impacted }

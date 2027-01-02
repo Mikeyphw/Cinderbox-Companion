@@ -60,7 +60,7 @@ internal object WorkspaceDeploymentPolicy {
      * interpreted as a successful deployment. Invalid roots remain in desired state. */
     fun difference(mods: List<InstalledMod>, desired: Set<String>): RequiredDependencyGraph.Result {
         val graph = RequiredDependencyGraph(mods)
-        val enable = graph.resolve(desired.associateWith { true })
+        val enable = graph.resolve(desired.associateWith { true }, targetOnly = true)
         val effective = enable.changes.filterValues { it }.keys + enable.unchangedPrerequisites
         val actual = ProfileWorkspacePolicy.enabled(mods)
         // Do not disable an already loaded unresolved root or its installed requirements
@@ -69,7 +69,7 @@ internal object WorkspaceDeploymentPolicy {
         val disable = graph.resolve((actual - effective - preserved).associateWith { false })
         val safeDisables = disable.changes.filterKeys { it !in effective && it !in preserved }
         return RequiredDependencyGraph.Result(safeDisables + enable.changes,
-            enable.errors + disable.errors, graph.resolve(enable.changes.keys.associateWith { true }).unchangedPrerequisites,
+            enable.errors + disable.errors, if (safeDisables.isEmpty() && enable.changes.isEmpty()) emptySet() else enable.unchangedPrerequisites,
             enable.warnings + disable.warnings)
     }
 }

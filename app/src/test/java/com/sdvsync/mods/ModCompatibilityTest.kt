@@ -39,6 +39,22 @@ class ModCompatibilityTest {
         val m = mod("addon", deps = listOf(ModDependency("optional", isRequired = false)))
         assertTrue(ModCompatibility.preview(listOf(m), ModProfile("x", setOf("addon"))).blockers.isEmpty())
     }
+    @Test fun optionalMinimumOnlyAppliesWhenProviderSelected() {
+        val addon = mod("addon", deps = listOf(ModDependency("optional", "2.0", false)))
+        val provider = mod("optional", "1.0")
+        assertTrue(ModCompatibility.audit(listOf(addon, provider), setOf("addon")).isEmpty())
+        assertTrue(ModCompatibility.audit(listOf(addon, provider)).any { it.blocking && it.uniqueId == "addon" })
+    }
+    @Test fun exactCycleAndTransitiveFailure() {
+        val a = mod("a", deps = listOf(ModDependency("b")))
+        val b = mod("b", deps = listOf(ModDependency("a")))
+        val c = mod("c", deps = listOf(ModDependency("a")))
+        val d = mod("d", deps = listOf(ModDependency("a", isRequired = false)))
+        val issues = ModCompatibility.audit(listOf(a, b, c, d))
+        assertEquals(setOf("a", "b"), issues.filter { it.message.startsWith("Dependency cycle:") }.map { it.uniqueId }.toSet())
+        assertTrue(issues.any { it.uniqueId == "c" && it.message.startsWith("Required dependency cannot load:") })
+        assertFalse(issues.any { it.uniqueId == "d" })
+    }
     @Test fun insufficientVersionBlocksAndEqualVersionPasses() {
         val addon = mod("addon", deps = listOf(ModDependency("base", "2.0.0")))
         assertTrue(ModCompatibility.preview(listOf(addon, mod("base", "1.9.9")),
