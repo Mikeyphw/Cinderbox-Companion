@@ -88,6 +88,8 @@ class GameDownloadService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var depotDownloader: DepotDownloader? = null
     private var downloadJob: Job? = null
+    private val notificationLock = Any()
+    @Volatile private var timedOut = false
     private val lastSpeedUpdateMs = AtomicLong(0L)
     private val lastSpeedBytes = AtomicLong(0L)
 
@@ -107,6 +109,7 @@ class GameDownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (timedOut) { stopSelfResult(startId); return START_NOT_STICKY }
         val branch = intent?.getStringExtra(EXTRA_BRANCH) ?: "public"
         val password = intent?.getStringExtra(EXTRA_PASSWORD)
         val installDir = intent?.getStringExtra(EXTRA_INSTALL_DIR) ?: return START_NOT_STICKY
@@ -122,6 +125,22 @@ class GameDownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Keep staged data/recovery records intact; this is not an explicit
+        // user cancel and must not be reported as a successful download.
+        try {
+            synchronized(notificationLock) {
+                timedOut = true
+                if (GameDownloadManager._progress.value.state != DownloadState.COMPLETED)
+                    GameDownloadManager._progress.value = timeoutProgress()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        } finally {
+            downloadJob?.cancel()
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         AppLogger.d(TAG, "Service destroying, cancelling download")
         downloadJob?.cancel()
@@ -132,9 +151,10 @@ class GameDownloadService : Service() {
         serviceScope.cancel()
 
         val currentState = GameDownloadManager._progress.value.state
-        if (currentState == DownloadState.DOWNLOADING ||
+        if (!timedOut && (currentState == DownloadState.DOWNLOADING ||
             currentState == DownloadState.PREPARING ||
-            currentState == DownloadState.VERIFYING
+            currentState == DownloadState.VERIFYING ||
+            currentState == DownloadState.COPYING)
         ) {
             GameDownloadManager._progress.value = DownloadProgress(
                 state = DownloadState.CANCELLED,
@@ -142,7 +162,27 @@ class GameDownloadService : Service() {
             )
         }
 
+        if (timedOut && GameDownloadManager._progress.value.state != DownloadState.COMPLETED)
+            GameDownloadManager._progress.value = timeoutProgress()
         super.onDestroy()
+    }
+
+    private fun timeoutProgress() = DownloadProgress(
+        state = DownloadState.ERROR,
+        errorMessage = "Android transfer time limit reached. Reopen Companion and review the download before retrying.")
+
+    private var reportedProgress: DownloadProgress
+        get() = GameDownloadManager._progress.value
+        set(value) {
+            synchronized(notificationLock) {
+                if (!timedOut) GameDownloadManager._progress.value = value
+            }
+        }
+
+    private fun updateReportedProgress(transform: (DownloadProgress) -> DownloadProgress) {
+        synchronized(notificationLock) {
+            if (!timedOut) GameDownloadManager._progress.update(transform)
+        }
     }
 
     private suspend fun runDownload(
@@ -254,7 +294,7 @@ class GameDownloadService : Service() {
                 publishPrivileged(installRoot, stageRoot, recovery, privileged)
                 return
             }
-            GameDownloadManager._progress.value = DownloadProgress(state = DownloadState.PREPARING)
+            reportedProgress = DownloadProgress(state = DownloadState.PREPARING)
             updateNotification(getString(R.string.download_preparing))
 
             val licenses = clientManager.licenses.value
@@ -311,7 +351,7 @@ class GameDownloadService : Service() {
                     try {
                         AppLogger.d(TAG, "Download started for item")
                         // A second item can start after other depots already transferred data.
-                        GameDownloadManager._progress.update { it.copy(
+                        updateReportedProgress { it.copy(
                             state = DownloadState.DOWNLOADING,
                             depotPhase = "Locating Steam depots and requesting content…"
                         ) }
@@ -351,7 +391,7 @@ class GameDownloadService : Service() {
                             }
                         }
 
-                        GameDownloadManager._progress.update { current ->
+                        updateReportedProgress { current ->
                             current.copy(
                                 // Do not misrepresent one depot's progress as game-wide progress.
                                 currentDepotId = depotId,
@@ -370,7 +410,7 @@ class GameDownloadService : Service() {
                         depotContentObserved.set(true)
                         lastDepotContentMs.set(SystemClock.elapsedRealtime())
                         completedFiles.add(fileName)
-                        GameDownloadManager._progress.update { current ->
+                        updateReportedProgress { current ->
                             current.copy(
                                 currentFile = fileName,
                                 filesDownloaded = completedFiles.size,
@@ -395,7 +435,7 @@ class GameDownloadService : Service() {
                         depotBytes.compute(depotId) { _, previous ->
                             maxOf(previous ?: 0L, uncompressedBytes.coerceAtLeast(0L))
                         }
-                        GameDownloadManager._progress.update { current ->
+                        updateReportedProgress { current ->
                             current.copy(downloadedBytes = maxOf(current.downloadedBytes, depotBytes.values.sum()))
                         }
                         // A completed depot does not reveal the total size of all depots.
@@ -412,7 +452,7 @@ class GameDownloadService : Service() {
                     failedItems.set(true)
                     try {
                         AppLogger.e(TAG, "Download failed", error)
-                        GameDownloadManager._progress.value = DownloadProgress(
+                        reportedProgress = DownloadProgress(
                             state = DownloadState.ERROR,
                             errorMessage = error.message ?: getString(R.string.download_error)
                         )
@@ -431,7 +471,7 @@ class GameDownloadService : Service() {
                     // The SDK can include actual file paths in its status messages.
                     // Use an allowlist of static labels, never raw SDK status text.
                     val phase = M24DepotHandoffPolicy.safePhase(message) ?: return
-                    GameDownloadManager._progress.update { it.copy(depotPhase = phase) }
+                    updateReportedProgress { it.copy(depotPhase = phase) }
                     AppLogger.d(TAG, "Depot phase: $phase")
                 }
             })
@@ -498,13 +538,13 @@ class GameDownloadService : Service() {
                 })
         } catch (e: CancellationException) {
             AppLogger.d(TAG, "Download cancelled")
-            GameDownloadManager._progress.value = DownloadProgress(
+            if (!timedOut) reportedProgress = DownloadProgress(
                 state = DownloadState.CANCELLED,
                 errorMessage = getString(R.string.download_cancelled)
             )
         } catch (e: Exception) {
             AppLogger.e(TAG, "Download error", e)
-            GameDownloadManager._progress.value = DownloadProgress(
+            if (!timedOut) reportedProgress = DownloadProgress(
                 state = DownloadState.ERROR,
                 errorMessage = e.message ?: getString(R.string.download_error_unknown)
             )
@@ -525,7 +565,7 @@ class GameDownloadService : Service() {
 
     private fun verifyingStage(phase: String, done: Int = 0, total: Int = 0,
                                name: String = "") {
-        GameDownloadManager._progress.update { current ->
+        updateReportedProgress { current ->
             current.copy(state = DownloadState.VERIFYING, verificationPhase = phase,
                 verifiedFiles = done, totalFilesToVerify = total, currentFile = name,
                 // This is a per-stage percentage, never overall verification.
@@ -551,7 +591,7 @@ class GameDownloadService : Service() {
         check(report.passed) { "Promoted files failed local SHA-256 verification" }
         verifyingStage("Completing recovery journal")
         GameDownloadRecovery(filesDir).completed()
-        GameDownloadManager._progress.value = DownloadProgress(
+        reportedProgress = DownloadProgress(
             state = DownloadState.COMPLETED, overallPercent = 1f,
             verifiedFiles = report.files, totalFilesToVerify = report.files,
             verificationPassed = true,
@@ -578,7 +618,7 @@ class GameDownloadService : Service() {
                 verifyingStage("Local integrity: $phase", done, total, name)
             }, persistLedger = false)
         if (!report.passed) {
-            GameDownloadManager._progress.value = DownloadProgress(
+            reportedProgress = DownloadProgress(
                 state = DownloadState.ERROR, verificationPassed = false,
                 verifiedFiles = report.files, totalFilesToVerify = report.files,
                 verificationErrors = report.errors,
@@ -616,7 +656,7 @@ class GameDownloadService : Service() {
             check(installed.passed && installed.files > 0) {
                 "Published update receipt did not verify"
             }
-            GameDownloadManager._progress.value = DownloadProgress(
+            reportedProgress = DownloadProgress(
                 state = DownloadState.COMPLETED, overallPercent = 1f,
                 verifiedFiles = installed.files, totalFilesToVerify = installed.files,
                 verificationPassed = true,
@@ -651,7 +691,7 @@ class GameDownloadService : Service() {
         // is read-only; a disappeared/edited destination must never be republished here.
         backend.verifyPublished(checkNotNull(checkpoint.deploymentRootKey), checkpoint.token, digest)
         recovery.completedPrivileged(checkpoint.token, digest)
-        GameDownloadManager._progress.value = DownloadProgress(
+        reportedProgress = DownloadProgress(
             state = DownloadState.COMPLETED, overallPercent = 1f,
             verifiedFiles = report.files, totalFilesToVerify = report.files,
             verificationPassed = true, integrityScope = "PICS_BOUND_DEPOT_SHA1_UNSIGNED")
@@ -688,7 +728,8 @@ class GameDownloadService : Service() {
             getString(R.string.download_notification_title),text,pendingIntent,null,ongoing = active)
     }
 
-    private fun updateNotification(text: String) {
+    private fun updateNotification(text: String) = synchronized(notificationLock) {
+        if (timedOut) return@synchronized
         try {
             val notification = buildNotification(text)
             val manager = getSystemService(NotificationManager::class.java)

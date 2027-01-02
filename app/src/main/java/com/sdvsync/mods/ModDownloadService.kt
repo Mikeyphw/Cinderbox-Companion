@@ -22,6 +22,10 @@ import java.util.ArrayDeque
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import com.sdvsync.notifications.OperationNotifications
+import com.sdvsync.mods.TransferNotificationPolicy.Action
+import com.sdvsync.mods.TransferNotificationPolicy.Phase
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +47,7 @@ class ModDownloadService : Service() {
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_FILE_ID = "file_id"
         private const val EXTRA_JOB_ID = "job_id"
+        private const val EXTRA_CONTROL_TOKEN = "control_token"
         private const val EXTRA_FORCE_REVIEW = "force_review"
         private const val ACTION_PAUSE_JOB = "com.sdvsync.mods.PAUSE_JOB"
         private const val ACTION_RESUME_JOB = "com.sdvsync.mods.RESUME_JOB"
@@ -85,7 +90,8 @@ class ModDownloadService : Service() {
     }
 
     private data class Work(val id: String, val url: String, val name: String,
-        val modId: String, val source: String, val fileId: String, val forceReview: Boolean = false)
+        val modId: String, val source: String, val fileId: String, val forceReview: Boolean = false,
+        val controlToken: String = java.util.UUID.randomUUID().toString())
     private val httpClient: OkHttpClient by inject()
     private val fileManager: ModFileManager by inject()
     private val dataStore: ModDataStore by inject()
@@ -101,6 +107,10 @@ class ModDownloadService : Service() {
     private var worker: Job? = null
     private var lastStartId = 0
     private var activeId: String? = null
+    private var activeWork: Work? = null
+    private var terminating = false
+    private var progressText = "Preparing mod downloads"
+    private var progressPercent: Int? = null
     private val journal by lazy { ModDownloadJournal(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -108,11 +118,19 @@ class ModDownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        startForeground(FOREGROUND_ID, progressNotification("Preparing mod downloads", null))
+        startForeground(FOREGROUND_ID, progressNotification(progressText, null))
+        scope.launch {
+            OperationNotifications.presentationChanges.collect {
+                synchronized(workLock) { if (!terminating) publishProgressLocked() }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        synchronized(workLock) { lastStartId = startId }
+        synchronized(workLock) {
+            if (terminating) { stopSelfResult(startId); return START_NOT_STICKY }
+            lastStartId = startId
+        }
         if (intent?.action == ACTION_CANCEL_ALL) {
             cancelAllTransfers()
             synchronized(workLock) {
@@ -123,7 +141,7 @@ class ModDownloadService : Service() {
         if (intent?.action in setOf(ACTION_PAUSE_JOB, ACTION_RESUME_JOB,
                 ACTION_CANCEL_JOB, ACTION_MOVE_UP, ACTION_MOVE_DOWN)) {
             val id = intent?.getStringExtra(EXTRA_JOB_ID).orEmpty()
-            if (id.isNotBlank()) handleControl(intent?.action.orEmpty(), id)
+            if (id.isNotBlank()) handleControl(intent?.action.orEmpty(), id, intent?.getStringExtra(EXTRA_CONTROL_TOKEN))
             synchronized(workLock) {
                 if (queue.isEmpty() && activeId == null && paused.isEmpty()) stopSelfResult(startId)
             }
@@ -162,16 +180,21 @@ class ModDownloadService : Service() {
     private suspend fun drain() {
         while (true) {
             val next = synchronized(workLock) {
-                if (queue.isEmpty()) { worker = null; null }
+                if (terminating || queue.isEmpty()) { worker = null; null }
                 else queue.removeFirst().also {
                     activeId = it.id
+                    activeWork = it
                     activePhase = "DOWNLOADING"
+                    progressText = "Downloading ${it.name.take(60)}"
+                    progressPercent = null
+                    publishProgressLocked()
                 }
             } ?: break
             runTransfer(next)
             synchronized(workLock) {
                 activeCall = null
                 activeId = null
+                activeWork = null
                 activePhase = "IDLE"
                 pauseRequested = null
                 cancelRequested = null
@@ -180,6 +203,7 @@ class ModDownloadService : Service() {
         // A new start command can create a new worker before this point.
         synchronized(workLock) {
             if (worker == null && queue.isEmpty() && paused.isEmpty()) stopSelfResult(lastStartId)
+            else if (worker == null && !terminating) publishProgressLocked()
         }
     }
 
@@ -196,11 +220,22 @@ class ModDownloadService : Service() {
                 pauseRequested = null
                 activeCall?.cancel()
             }
+            publishProgressLocked()
         }
     }
 
-    private fun handleControl(action: String, id: String) {
+    private fun handleControl(action: String, id: String, token: String? = null) {
         synchronized(workLock) {
+            if (terminating) return
+            if (token != null) {
+                val requested = when (action) {
+                    ACTION_PAUSE_JOB -> Action.PAUSE
+                    ACTION_RESUME_JOB -> Action.RESUME
+                    ACTION_CANCEL_JOB -> Action.CANCEL
+                    else -> return
+                }
+                if (!TransferNotificationPolicy.permits(notificationTargetLocked(), id, token, requested)) return
+            }
             val waiting = queue.toMutableList()
             val index = waiting.indexOfFirst { it.id == id }
             val activeTransfer = activeId == id && activePhase == "DOWNLOADING"
@@ -209,12 +244,12 @@ class ModDownloadService : Service() {
                     index >= 0 -> {
                         val work = waiting.removeAt(index)
                         queue.clear(); waiting.forEach(queue::addLast)
-                        paused[id] = work
+                        paused[id] = work.copy(controlToken = java.util.UUID.randomUUID().toString())
                         journal.update(id, "PAUSED", received = 0L, total = 0L,
                             detail = "Paused. Resume restarts from byte zero")
                     }
                     activeTransfer -> {
-                        pauseRequested = id
+                        if (cancelRequested != id) pauseRequested = id
                         activeCall?.cancel()
                     }
                 }
@@ -236,7 +271,7 @@ class ModDownloadService : Service() {
                     val work = paused[id]
                     if (work != null && journal.resumePaused(id)) {
                         paused.remove(id)
-                        queue.addLast(work)
+                        queue.addLast(work.copy(controlToken = java.util.UUID.randomUUID().toString()))
                         if (worker?.isActive != true) worker = scope.launch { drain() }
                     } else if (work == null && journal.list().any {
                         it.id == id && it.status == "PAUSED"
@@ -255,24 +290,48 @@ class ModDownloadService : Service() {
                     }
                 }
             }
+            publishProgressLocked()
         }
     }
 
-    override fun onDestroy() {
-        synchronized(workLock) { activeCall?.cancel() }
-        worker?.cancel()
-        synchronized(workLock) {
-            for ((id, _) in paused) journal.update(id, "INTERRUPTED",
-                received = 0L, total = 0L, detail = "Session ended; fresh Nexus authorization needed")
-            paused.clear()
-            // Android shutdown is not user cancellation. Preserve exact identity for reauthorization.
-            for (job in queue) journal.markJobInterrupted(job.id)
-            queue.clear()
+    /** On Android 15+ a dataSync foreground service has a system time budget.
+     * Mark recovery state before cancelling I/O; never treat timeout as user cancel. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        try { interruptService() } finally {
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } finally { stopSelf() }
         }
-        activeId?.let { journal.markJobInterrupted(it) }
+    }
+
+    private fun interruptService() {
+        synchronized(workLock) {
+            if (terminating) return
+            terminating = true
+            // One journal write, scoped to this service's admitted jobs.
+            runCatching {
+                journal.markJobsInterrupted((queue.map { it.id } + paused.keys + listOfNotNull(activeId)).toSet())
+            }.onFailure { AppLogger.e(TAG, "Transfer interruption journal unavailable; startup recovery required") }
+            queue.clear()
+            paused.clear()
+            activeCall?.cancel()
+        }
+        worker?.cancel()
         scope.cancel()
+        ModDownloadManager._progress.value = ModDownloadProgress()
+    }
+
+    override fun onDestroy() {
+        interruptService()
+        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
+
+    private var reportedProgress: ModDownloadProgress
+        get() = ModDownloadManager._progress.value
+        set(value) {
+            synchronized(workLock) {
+                if (!terminating) ModDownloadManager._progress.value = value
+            }
+        }
 
     private suspend fun runTransfer(item: Work) {
         val tmp = File(cacheDir, "mod_download_${item.id}.zip")
@@ -286,15 +345,17 @@ class ModDownloadService : Service() {
             fileManager.requireDownloadStorage()
             val authorizedScope = fileManager.workspaceDeploymentScope()
             phase = "transfer"
-            if (!journal.update(item.id, "DOWNLOADING", detail = "Downloading archive")) return
-            ModDownloadManager._progress.value = ModDownloadProgress(
+            synchronized(workLock) {
+                if (terminating || !journal.update(item.id, "DOWNLOADING", detail = "Downloading archive")) return
+            }
+            reportedProgress = ModDownloadProgress(
                 state = ModDownloadState.DOWNLOADING, modName = item.name)
             updateProgressNotification("Downloading ${item.name.take(60)}")
             fetch(item, tmp)
             // The control and phase transition share a lock: no pause/cancel may
             // be accepted once validation or installation has begun.
             synchronized(workLock) {
-                if (pauseRequested == item.id || cancelRequested == item.id) {
+                if (terminating || pauseRequested == item.id || cancelRequested == item.id) {
                     throw IOException("User stopped transfer")
                 }
                 // Phase and journal transition are locked together: a stale worker cannot
@@ -331,6 +392,7 @@ class ModDownloadService : Service() {
                     val currentProfile = runBlocking { dataStore.profileSelection.first() }
                     if (currentProfile.pending || currentProfile.deployment != null) throw ArchiveProfileDeferred()
                     synchronized(workLock) {
+                        check(!terminating) { "Transfer service interrupted" }
                         check(journal.update(item.id, "INSTALLING",
                             detail = "Validated; installing with rollback protection")) {
                             "Installation state changed; manual verification required"
@@ -338,7 +400,7 @@ class ModDownloadService : Service() {
                         activePhase = "INSTALLING"
                         phase = "installation"
                     }
-                    ModDownloadManager._progress.value = ModDownloadProgress(
+                    reportedProgress = ModDownloadProgress(
                         state = ModDownloadState.INSTALLING, modName = item.name)
                     runCatching { updateProgressNotification("Installing ${item.name.take(60)}") }
                 }
@@ -355,7 +417,7 @@ class ModDownloadService : Service() {
                             mods = outcome.inventory, archivePrerequisites = true)
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (e: Exception) { AppLogger.e(TAG, "Prerequisite deployment deferred", e) }
-                    ModDownloadManager._progress.value = ModDownloadProgress(
+                    reportedProgress = ModDownloadProgress(
                         state = ModDownloadState.REVIEW_REQUIRED, modName = item.name)
                     postResultNotification(item.id, "Mod archive ready", outcome.message)
                 }
@@ -374,7 +436,7 @@ class ModDownloadService : Service() {
                         AppLogger.e(TAG, "Install succeeded, metadata update failed", metadataError)
                     }
                     ModReplacementChoices.forget(item.id)
-                    ModDownloadManager._progress.value = ModDownloadProgress(
+                    reportedProgress = ModDownloadProgress(
                         state = ModDownloadState.COMPLETED, modName = item.name)
                     postResultNotification(item.id, "Mod installed", "Open Downloads for details")
                 }
@@ -387,28 +449,33 @@ class ModDownloadService : Service() {
             journal.update(item.id, if (advancedPhase) "VERIFY_REQUIRED" else "INTERRUPTED",
                 detail = if (advancedPhase) "Installation interrupted; verify Mods before retry"
                 else "Transfer interrupted; reopen the exact Nexus file")
-            ModDownloadManager._progress.value = ModDownloadProgress(state = ModDownloadState.ERROR,
-                modName = item.name, errorMessage = "Download cancelled")
+            synchronized(workLock) {
+                if (!terminating) reportedProgress = ModDownloadProgress(state = ModDownloadState.ERROR,
+                    modName = item.name, errorMessage = "Download interrupted")
+            }
             throw cancelled
         } catch (e: Exception) {
             val controlled = synchronized(workLock) {
-                when {
+                if (terminating) return
+                val outcome = when {
                     cancelRequested == item.id -> "CANCELLED"
                     pauseRequested == item.id -> "PAUSED"
                     else -> null
                 }
+                if (outcome != null && !downloaded) {
+                    if (outcome == "PAUSED") {
+                        if (journal.update(item.id, "PAUSED", received = 0L, total = 0L,
+                                detail = "Paused. Resume restarts from byte zero")) {
+                            paused[item.id] = item.copy(controlToken = java.util.UUID.randomUUID().toString())
+                        }
+                    } else journal.update(item.id, "CANCELLED", received = 0L, total = 0L,
+                        detail = "Transfer cancelled individually")
+                    activePhase = "STOPPING"
+                }
+                outcome
             }
             if (controlled != null && !downloaded) {
-                if (controlled == "PAUSED") {
-                    synchronized(workLock) { paused[item.id] = item }
-                    journal.update(item.id, "PAUSED", received = 0L, total = 0L,
-                        detail = "Paused. Resume restarts from byte zero")
-                    updateProgressNotification("Paused ${item.name.take(60)}")
-                } else {
-                    journal.update(item.id, "CANCELLED", received = 0L, total = 0L,
-                        detail = "Transfer cancelled individually")
-                }
-                ModDownloadManager._progress.value = ModDownloadProgress()
+                reportedProgress = ModDownloadProgress()
                 return
             }
             // A fully downloaded but unsafe/rejected archive remains private for explicit
@@ -436,7 +503,7 @@ class ModDownloadService : Service() {
             journal.update(item.id, if (uncertain) "VERIFY_REQUIRED"
                 else if (retainedForReview) "BLOCKED" else "FAILED",
                 detail = if (uncertain) "Outcome uncertain; inspect Mods and operations before retry" else safeFailure)
-            ModDownloadManager._progress.value = ModDownloadProgress(state = ModDownloadState.ERROR,
+            reportedProgress = ModDownloadProgress(state = ModDownloadState.ERROR,
                 modName = item.name,
                 errorMessage = if (retainedForReview) "Review downloaded archive" else "Download failed")
             postResultNotification(item.id, "Mod needs attention", "Open Downloads for details")
@@ -451,7 +518,7 @@ class ModDownloadService : Service() {
         val call = httpClient.newCall(request)
         synchronized(workLock) {
             activeCall = call
-            if (pauseRequested == item.id || cancelRequested == item.id) call.cancel()
+            if (terminating || pauseRequested == item.id || cancelRequested == item.id) call.cancel()
         }
         try { call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Provider HTTP error")
@@ -471,8 +538,11 @@ class ModDownloadService : Service() {
                         output.write(buffer, 0, count)
                         received += count
                         if (received > MAX_ARCHIVE_BYTES) throw IOException("Archive exceeds download budget")
-                        ModDownloadManager._progress.update {
-                            it.copy(downloadedBytes = received, totalBytes = total)
+                        synchronized(workLock) {
+                            if (terminating) throw IOException("Transfer service interrupted")
+                            ModDownloadManager._progress.update {
+                                it.copy(downloadedBytes = received, totalBytes = total)
+                            }
                         }
                         val now = android.os.SystemClock.elapsedRealtime()
                         if ((received - lastReported >= 262144 && now - lastReportedAt >= 400) ||
@@ -515,33 +585,76 @@ class ModDownloadService : Service() {
             "Mod download results", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    private fun progressNotification(text: String, percent: Int?): Notification {
-        // Exact-job controls only while transfer cancellation is safe. PendingIntent
-        // identity includes both job and action; a stale chip cannot cancel a later job.
-        val controls = synchronized(workLock) {
-            val id = activeId
-            if (id == null || activePhase != "DOWNLOADING") emptyList()
-            else listOf(ACTION_PAUSE_JOB to "Pause", ACTION_CANCEL_JOB to "Cancel").map { (actionId, label) ->
+    private fun notificationTargetLocked(): TransferNotificationPolicy.Target? {
+        val active = activeWork
+        if (active != null) {
+            val phase = when {
+                activePhase == "DOWNLOADING" && pauseRequested == null && cancelRequested == null -> Phase.TRANSFER
+                activePhase == "VALIDATING" || activePhase == "INSTALLING" -> Phase.PROTECTED
+                else -> Phase.STOPPING
+            }
+            return TransferNotificationPolicy.Target(active.id, active.controlToken, phase)
+        }
+        // When the queue is idle expose only the exact paused transfer; never
+        // show a promoted progress chip for a transfer that is not running.
+        if (queue.isEmpty()) paused.values.firstOrNull()?.let {
+            return TransferNotificationPolicy.Target(it.id, it.controlToken, Phase.PAUSED)
+        }
+        return null
+    }
+
+    private fun progressNotification(text: String, percent: Int?): Notification = synchronized(workLock) {
+        val target = notificationTargetLocked()
+        val phase = target?.phase ?: Phase.IDLE
+        val controls = target?.let { selected ->
+            TransferNotificationPolicy.actions(selected.phase).map { control ->
+                val (actionId, label) = when (control) {
+                    Action.PAUSE -> ACTION_PAUSE_JOB to "Pause"
+                    Action.RESUME -> ACTION_RESUME_JOB to "Resume"
+                    Action.CANCEL -> ACTION_CANCEL_JOB to "Cancel"
+                }
                 val intent = Intent(this, ModDownloadService::class.java).apply {
                     action = actionId
-                    data = android.net.Uri.parse("cinderbox-transfer://control/$id/$actionId")
-                    putExtra(EXTRA_JOB_ID, id)
+                    data = android.net.Uri.parse("cinderbox-transfer://control/${selected.jobId}/${selected.token}/$actionId")
+                    putExtra(EXTRA_JOB_ID, selected.jobId)
+                    putExtra(EXTRA_CONTROL_TOKEN, selected.token)
                 }
                 val pi = PendingIntent.getForegroundService(this, 0, intent,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                com.sdvsync.notifications.OperationNotifications.Control(label, pi)
+                OperationNotifications.Control(label, pi)
             }
+        }.orEmpty()
+        val detail = when (phase) {
+            Phase.PAUSED -> "Paused ${paused[target?.jobId]?.name?.take(50).orEmpty()} · ${paused.size} paused"
+            Phase.STOPPING -> "Stopping transfer"
+            Phase.IDLE -> "Preparing mod downloads"
+            else -> text
         }
-        return com.sdvsync.notifications.OperationNotifications.build(this, CHANNEL,
-            "Cinderbox downloads", text, contentIntent(), percent, controls = controls)
+        OperationNotifications.build(this, CHANNEL, "Cinderbox downloads", detail,
+            contentIntent(target?.jobId), percent, controls = controls,
+            promote = TransferNotificationPolicy.promoted(phase),
+            showProgress = TransferNotificationPolicy.promoted(phase))
+    }
+
+    // The same lock serializes actions, phase transitions and notification
+    // publication, so an older progress tick cannot resurrect transfer controls.
+    private fun publishProgressLocked() {
+        if (terminating || lastStartId != 0 && activeId == null && queue.isEmpty() && paused.isEmpty()) return
+        runCatching { getSystemService(NotificationManager::class.java)
+            .notify(FOREGROUND_ID, progressNotification(progressText, progressPercent)) }
     }
 
     private fun updateProgressNotification(text: String, percent: Int? = null) {
-        runCatching { getSystemService(NotificationManager::class.java)
-            .notify(FOREGROUND_ID, progressNotification(text, percent)) }
+        synchronized(workLock) {
+            if (terminating) return
+            progressText = text
+            progressPercent = percent
+            publishProgressLocked()
+        }
     }
 
-    private fun postResultNotification(jobId: String, title: String, description: String) {
+    private fun postResultNotification(jobId: String, title: String, description: String): Unit = synchronized(workLock) {
+        if (terminating) return@synchronized
         runCatching {
             getSystemService(NotificationManager::class.java).notify(resultIdFor(jobId),
                 NotificationCompat.Builder(this, RESULTS_CHANNEL)
@@ -550,5 +663,6 @@ class ModDownloadService : Service() {
                     .setContentIntent(contentIntent(jobId)).setAutoCancel(true)
                     .setOngoing(false).build())
         }
+        Unit
     }
 }

@@ -24,7 +24,7 @@ internal fun OperationNotificationSettings() {
     fun refresh() {
         enabled = manager.areNotificationsEnabled()
         OperationNotifications.refreshPresentation()
-        promoted = Build.VERSION.SDK_INT < 36 || manager.canPostPromotedNotifications()
+        promoted = Build.VERSION.SDK_INT < 36 || runCatching { manager.canPostPromotedNotifications() }.getOrDefault(false)
     }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
     LifecycleResumeEffect(context) {
@@ -39,7 +39,9 @@ internal fun OperationNotificationSettings() {
         else openSettings(context, false)
     }) { Text("Enable operation notifications") }
         TextButton(onClick = { openSettings(context, false) }) { Text("Notification settings") }
-    } else if (!promoted) TextButton(onClick = { openSettings(context, true) }) { Text("Enable Android Live Updates") }
+    } else if (Build.VERSION.SDK_INT >= 36) TextButton(onClick = { openSettings(context, true) }) {
+        Text(if (promoted) "Live Updates settings" else "Enable Android Live Updates")
+    }
 }
 
 private fun openSettings(context: Context, promoted: Boolean) {

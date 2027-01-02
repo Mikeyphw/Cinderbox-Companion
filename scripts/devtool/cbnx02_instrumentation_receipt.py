@@ -28,7 +28,10 @@ ROSTER = {
         "multipleJournalInstancesAdmitSameFileOnlyOnce",
         "crashDuringInstallationIsVerifyOnlyEvenWithApprovalOff",
         "durableReviewReceiptBlocksAdmissionEvenWithoutJournalRow",
-        "terminalAndUncertainStatesRejectLateWorkerWrites",
+        "terminalAndUncertainStatesRejectLateWorkerWrites", "timeoutReconcilesOnlyOwnedJobsAndNeverReplaysCommit",
+    },
+    "com.sdvsync.notifications.CbLive03NotificationDeviceTest": {
+        "platformProgressPauseResumeAndRemoval",
     },
 }
 EXPECTED = {(c, t) for c, tests in ROSTER.items() for t in tests}

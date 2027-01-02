@@ -20,6 +20,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.sdvsync.download.GameDownloadManager
 
 /** Platform-owned Live Updates; foreground service and transaction authority are unchanged. */
@@ -34,22 +38,25 @@ internal object OperationNotifications {
     private val importProgress = MutableStateFlow<ImportProgress?>(null)
     private val settingsRevision = MutableStateFlow(0L)
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
-    fun refreshPresentation() { settingsRevision.value++ }
+    val presentationChanges = settingsRevision.asStateFlow()
+    fun refreshPresentation() { settingsRevision.update { it + 1L } }
     data class Control(val title: String, val intent: PendingIntent)
     private const val SMAPI_ID = 409
     private const val CINDERBOX_ID = 410
 
     fun build(context: Context, channel: String, title: String, detail: String,
-              intent: PendingIntent, percent: Int?, ongoing: Boolean = true, controls: List<Control> = emptyList()): Notification {
+              intent: PendingIntent, percent: Int?, ongoing: Boolean = true, controls: List<Control> = emptyList(),
+              promote: Boolean = ongoing, showProgress: Boolean = ongoing): Notification {
         val p = percent?.coerceIn(0,100)
-        return if (Build.VERSION.SDK_INT >= 36 && ongoing) {
-            Api36.build(context,channel,title,detail,intent,p,controls)
+        return if (Build.VERSION.SDK_INT >= 36 && ongoing && showProgress) {
+            Api36.build(context,channel,title,detail,intent,p,controls,promote)
         } else NotificationCompat.Builder(context,channel)
             .setContentTitle(title).setContentText(detail)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(intent).setOngoing(ongoing).setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setShowWhen(false)
             .apply {
-                if (ongoing) setProgress(if (p == null) 0 else 100,p ?: 0,p == null)
+                if (ongoing && showProgress) setProgress(if (p == null) 0 else 100,p ?: 0,p == null)
                 controls.forEach { addAction(0, it.title, it.intent) }
             }
             .build()
@@ -58,7 +65,7 @@ internal object OperationNotifications {
     @RequiresApi(36)
     private object Api36 {
         fun build(context: Context, channel: String, title: String, detail: String,
-                  intent: PendingIntent, p: Int?, controls: List<Control>): Notification {
+                  intent: PendingIntent, p: Int?, controls: List<Control>, promote: Boolean): Notification {
             val style = Notification.ProgressStyle().apply {
                 setProgressIndeterminate(p == null)
                 if (p != null) {
@@ -70,7 +77,8 @@ internal object OperationNotifications {
                 .setContentTitle(title).setContentText(detail)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentIntent(intent).setOngoing(true).setOnlyAlertOnce(true)
-                .addExtras(Bundle().apply { putBoolean(PROMOTION,true) })
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setShowWhen(false)
+                .addExtras(Bundle().apply { putBoolean(PROMOTION,promote) })
                 .setStyle(style).apply { controls.forEach {
                     addAction(Notification.Action.Builder(null, it.title, it.intent).build())
                 } }.build()
@@ -114,32 +122,28 @@ internal object OperationNotifications {
                 }
             }
         }
+        // Bytes can arrive far faster than Android accepts notification updates.
+        // Deduplicate by visible phase and percent, not raw byte/file counters.
         scope.launch {
-            GameDownloadManager._smapiProgress.combine(settingsRevision) { p, _ -> p }.collect { p ->
-                runCatching {
-                    val manager = manager(app)
-                    if (p.isDownloading || p.isRunning) {
-                        val percent = when {
-                            p.isDownloading && p.totalDownloadBytes > 0 -> (p.downloadedBytes.toDouble() * 100 / p.totalDownloadBytes).toInt()
-                            p.isRunning && p.totalFiles > 0 -> (p.extractedFiles.toDouble() * 100 / p.totalFiles).toInt()
-                            else -> null
-                        }
-                        manager.notify(SMAPI_ID,build(app,CHANNEL,
-                            if (p.isDownloading) "Downloading SMAPI" else "Installing SMAPI",
-                            if (p.isDownloading) "Downloading archive" else "Preparing game setup",destination(app),percent))
-                    } else manager.cancel(SMAPI_ID)
-                }
+            GameDownloadManager._smapiProgress.map { p ->
+                if (!p.isDownloading && !p.isRunning) null else ProgressNotice(
+                    if (p.isDownloading) "Downloading SMAPI" else "Installing SMAPI",
+                    if (p.isDownloading) "Downloading archive" else "Preparing game setup",
+                    when {
+                        p.isDownloading && p.totalDownloadBytes > 0 -> percent(p.downloadedBytes, p.totalDownloadBytes)
+                        p.isRunning && p.totalFiles > 0 -> percent(p.extractedFiles.toLong(), p.totalFiles.toLong())
+                        else -> null
+                    })
+            }.distinctUntilChanged().combine(settingsRevision) { p, _ -> p }.collect { p ->
+                runCatching { publishNotice(app, SMAPI_ID, p) }
             }
         }
         scope.launch {
-            GameDownloadManager._cinderboxProgress.combine(settingsRevision) { p, _ -> p }.collect { p ->
-                runCatching {
-                    val manager = manager(app)
-                    if (p.isDownloading) manager.notify(CINDERBOX_ID,build(app,CHANNEL,"Downloading Cinderbox",
-                        "Transferring APK",destination(app),if (p.totalBytes > 0)
-                            (p.downloadedBytes.toDouble() * 100 / p.totalBytes).toInt() else null))
-                    else manager.cancel(CINDERBOX_ID)
-                }
+            GameDownloadManager._cinderboxProgress.map { p ->
+                if (p.isDownloading) ProgressNotice("Downloading Cinderbox", "Transferring APK",
+                    percent(p.downloadedBytes, p.totalBytes)) else null
+            }.distinctUntilChanged().combine(settingsRevision) { p, _ -> p }.collect { p ->
+                runCatching { publishNotice(app, CINDERBOX_ID, p) }
             }
         }
         scope.launch {
@@ -159,6 +163,16 @@ internal object OperationNotifications {
             }
         }
     }
+    private data class ProgressNotice(val title: String, val detail: String, val percent: Int?)
+    private fun percent(done: Long, total: Long): Int? =
+        if (total <= 0) null else (done.toDouble() * 100 / total).toInt().coerceIn(0,100)
+
+    private fun publishNotice(context: Context, id: Int, notice: ProgressNotice?) {
+        val manager = manager(context)
+        if (notice == null) manager.cancel(id)
+        else manager.notify(id, build(context, CHANNEL, notice.title, notice.detail, destination(context), notice.percent))
+    }
+
     fun importProgress(context: Context, done: Int?, total: Int?) {
         importProgress.value = ImportProgress(done,total)
     }
