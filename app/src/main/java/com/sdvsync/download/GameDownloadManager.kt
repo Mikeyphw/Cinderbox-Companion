@@ -409,8 +409,8 @@ class GameDownloadManager(
     suspend fun downloadSmapiZip(): File? = withContext(Dispatchers.IO) {
         _smapiProgress.value = SmapiSetupProgress(isDownloading = true)
         try {
-            requireStockSmapiSetup()
             // Any denied target permission becomes visible in the SMAPI error card.
+            requireStockSmapiSetup()
             StoragePreflight.requireWritable(CinderboxInstallationAdapter.requireLocation(
                 InstallationLocation.LOADER, InstallationCapability.LOADER_SETUP))
             StoragePreflight.requireWritable(context.cacheDir)
